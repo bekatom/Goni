@@ -13,7 +13,7 @@ use tauri_specta::Event;
 use tokio::sync::mpsc;
 
 use crate::events::{ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RunsChanged};
-use crate::state::{AppState, config_dir, expand_home, with_store};
+use crate::state::{AppState, account_config, expand_home, with_store};
 
 /// How many unseen room messages an agent gets with each prompt.
 const CONTEXT_LIMIT: u32 = 30;
@@ -340,15 +340,18 @@ async fn finish(
 }
 
 fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
-    let (program, args) = goni_agents::adapter::command(&state.runtime_dir()).ok_or_else(|| {
-        "The Claude adapter is not installed. Open Accounts and choose Install to set it up.".to_owned()
+    let adapter = goni_agents::adapter::for_provider(account.provider);
+    let (program, args) = adapter.command(&state.runtime_dir()).ok_or_else(|| {
+        format!("The {} adapter is not installed. Open Accounts and choose Install to set it up.", adapter.name)
     })?;
     let cwd = expand_home(&agent.working_dir);
     Ok(AgentSpec {
         agent_id: agent.id.clone(),
-        process: ProcessSpec { program, args, env: config_dir(account).env(), cwd: cwd.clone() },
+        provider: account.provider,
+        process: ProcessSpec { program, args, env: account_config(account).env(), cwd: cwd.clone() },
         cwd,
         system_prompt: system_prompt(agent),
+        model: agent.model.clone(),
     })
 }
 
@@ -423,6 +426,7 @@ mod tests {
             account_id: "acc".into(),
             instructions: String::new(),
             working_dir: "~/Goni".into(),
+            model: None,
             created_at: 0,
         }
     }

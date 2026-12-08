@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goni_core::{PermissionOption, StepStatus};
+use goni_core::{ModelChoice, PermissionOption, Provider, StepStatus};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -20,12 +20,18 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub agent_id: String,
+    pub provider: Provider,
     pub process: ProcessSpec,
     /// Folder the agent's sessions work in.
     pub cwd: PathBuf,
     /// Added to the agent's own system prompt.
     pub system_prompt: String,
+    /// Model to switch each new session to; `None` keeps the account's default.
+    pub model: Option<String>,
 }
+
+/// The ACP session config option that picks the model (both adapters use this id).
+const MODEL_OPTION: &str = "model";
 
 /// What happens while an agent answers a prompt.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +70,8 @@ pub enum PoolError {
     Spawn(String),
     #[error("the agent did not start in time")]
     StartTimeout,
+    #[error("could not switch to the model \"{model}\": {detail}")]
+    Model { model: String, detail: String },
     #[error(transparent)]
     Acp(#[from] AcpError),
 }
@@ -87,9 +95,13 @@ struct Conn {
     runs: Runs,
 }
 
+/// One agent's connection. Its own lock is held while the process starts, so a slow start
+/// never holds up other agents.
+type Slot = Arc<tokio::sync::Mutex<Option<Arc<Conn>>>>;
+
 #[derive(Default)]
 pub struct AgentPool {
-    conns: tokio::sync::Mutex<HashMap<String, Arc<Conn>>>,
+    conns: tokio::sync::Mutex<HashMap<String, Slot>>,
     permissions: Permissions,
 }
 
@@ -132,7 +144,7 @@ impl AgentPool {
     /// Asks the agent to stop its turn in this room. The running [`prompt`](Self::prompt) then
     /// returns, normally with [`Outcome::Cancelled`].
     pub async fn cancel(&self, agent_id: &str, room_id: &str) {
-        let Some(conn) = self.conns.lock().await.get(agent_id).cloned() else { return };
+        let Some(conn) = self.existing(agent_id).await else { return };
         let Some(session_id) = conn.sessions.lock().await.get(room_id).cloned() else { return };
         // ACP: the client must answer pending permission requests with "cancelled".
         self.withdraw_permissions(&session_id);
@@ -156,15 +168,26 @@ impl AgentPool {
 
     /// Stops an agent's process (after its settings change, or when it is deleted).
     pub async fn stop_agent(&self, agent_id: &str) {
-        if let Some(conn) = self.conns.lock().await.remove(agent_id) {
+        let slot = self.conns.lock().await.remove(agent_id);
+        if let Some(slot) = slot
+            && let Some(conn) = slot.lock().await.take()
+        {
             conn.process.kill();
         }
     }
 
     pub async fn shutdown(&self) {
-        for (_, conn) in self.conns.lock().await.drain() {
-            conn.process.kill();
+        let slots: Vec<Slot> = self.conns.lock().await.drain().map(|(_, slot)| slot).collect();
+        for slot in slots {
+            if let Some(conn) = slot.lock().await.take() {
+                conn.process.kill();
+            }
         }
+    }
+
+    async fn existing(&self, agent_id: &str) -> Option<Arc<Conn>> {
+        let slot = self.conns.lock().await.get(agent_id).cloned()?;
+        slot.lock().await.clone()
     }
 
     fn withdraw_permissions(&self, session_id: &str) {
@@ -185,16 +208,17 @@ impl AgentPool {
 
     /// The running connection for this agent, started (or restarted) as needed.
     async fn conn_for(&self, spec: &AgentSpec) -> Result<Arc<Conn>, PoolError> {
-        let mut conns = self.conns.lock().await;
-        if let Some(conn) = conns.get(&spec.agent_id) {
+        let slot = Arc::clone(self.conns.lock().await.entry(spec.agent_id.clone()).or_default());
+        let mut slot = slot.lock().await;
+        if let Some(conn) = slot.take() {
             if conn.process.is_alive() && conn.spec == *spec {
-                return Ok(Arc::clone(conn));
+                *slot = Some(Arc::clone(&conn));
+                return Ok(conn);
             }
             conn.process.kill();
-            conns.remove(&spec.agent_id);
         }
         let conn = self.start(spec).await?;
-        conns.insert(spec.agent_id.clone(), Arc::clone(&conn));
+        *slot = Some(Arc::clone(&conn));
         Ok(conn)
     }
 
@@ -202,27 +226,108 @@ impl AgentPool {
         let (process, inbound) = AcpProcess::spawn(&spec.process).map_err(|e| PoolError::Spawn(e.to_string()))?;
         let runs: Runs = Arc::default();
         tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::clone(&runs), Arc::clone(&self.permissions)));
-
-        let init = process.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-                "clientInfo": { "name": "goni", "title": "Goni", "version": env!("CARGO_PKG_VERSION") },
-            }),
-        );
-        match tokio::time::timeout(START_TIMEOUT, init).await {
-            Ok(result) => {
-                result?;
-            }
-            Err(_) => {
-                process.kill();
-                return Err(PoolError::StartTimeout);
-            }
-        }
+        initialize(&process).await?;
         tracing::info!(agent = %spec.agent_id, "agent process started");
         Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs }))
     }
+}
+
+async fn initialize(process: &AcpProcess) -> Result<(), PoolError> {
+    let init = process.request(
+        "initialize",
+        json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientInfo": { "name": "goni", "title": "Goni", "version": env!("CARGO_PKG_VERSION") },
+        }),
+    );
+    match tokio::time::timeout(START_TIMEOUT, init).await {
+        Ok(result) => result.map(|_| ()).map_err(PoolError::from),
+        Err(_) => {
+            process.kill();
+            Err(PoolError::StartTimeout)
+        }
+    }
+}
+
+/// `session/new` parameters, with the extra system prompt where each adapter reads it.
+fn new_session_params(provider: Provider, cwd: &std::path::Path, system_prompt: &str) -> Value {
+    let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+    if !system_prompt.trim().is_empty() {
+        match provider {
+            Provider::Claude => params["_meta"] = json!({ "systemPrompt": { "append": system_prompt } }),
+            Provider::Codex => {
+                params["systemPrompt"] =
+                    json!({ "mode": "append", "content": [{ "type": "text", "text": system_prompt }] });
+            }
+        }
+    }
+    params
+}
+
+fn new_session_id(response: &Value) -> Result<String, AcpError> {
+    response.get("sessionId").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| AcpError::Rpc {
+        code: -32603,
+        message: "the agent did not return a session".into(),
+        data: None,
+    })
+}
+
+/// The model option of a `session/new` (or `session/set_config_option`) response: the current
+/// model and the choices, when the adapter offers one.
+pub fn model_option(response: &Value) -> Option<(Option<String>, Vec<ModelChoice>)> {
+    let option = response
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|o| o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION))?;
+    let current = option.get("currentValue").and_then(Value::as_str).map(str::to_owned);
+    let choices = option
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                // Options may also come in groups: { group, name, options: [...] }.
+                .flat_map(|o| match o.get("options").and_then(Value::as_array) {
+                    Some(grouped) => grouped.iter().collect::<Vec<_>>(),
+                    None => vec![o],
+                })
+                .filter_map(|o| {
+                    let id = o.get("value")?.as_str()?.to_owned();
+                    Some(ModelChoice {
+                        name: o.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned(),
+                        description: o.get("description").and_then(Value::as_str).map(str::to_owned),
+                        id,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((current, choices))
+}
+
+/// Starts the adapter once, opens a session in `cwd` and reads the models it offers, then stops
+/// it. Used to fill the model picker before an agent exists.
+pub async fn list_models(
+    process: &ProcessSpec,
+    provider: Provider,
+    cwd: &std::path::Path,
+) -> Result<Vec<ModelChoice>, PoolError> {
+    let (process, inbound) = AcpProcess::spawn(process).map_err(|e| PoolError::Spawn(e.to_string()))?;
+    let permissions: Permissions = Arc::default();
+    tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions));
+    let result = async {
+        initialize(&process).await?;
+        let response =
+            tokio::time::timeout(START_TIMEOUT, process.request("session/new", new_session_params(provider, cwd, "")))
+                .await
+                .map_err(|_| PoolError::StartTimeout)??;
+        Ok(model_option(&response).map(|(_, choices)| choices).unwrap_or_default())
+    }
+    .await;
+    process.kill();
+    result
 }
 
 impl Conn {
@@ -231,20 +336,21 @@ impl Conn {
         if let Some(id) = sessions.get(room_id) {
             return Ok(id.clone());
         }
-        let mut params = json!({ "cwd": self.spec.cwd, "mcpServers": [] });
-        if !self.spec.system_prompt.trim().is_empty() {
-            params["_meta"] = json!({ "systemPrompt": { "append": self.spec.system_prompt } });
-        }
+        let params = new_session_params(self.spec.provider, &self.spec.cwd, &self.spec.system_prompt);
         let response = self.process.request("session/new", params).await?;
-        let id = response
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AcpError::Rpc {
-                code: -32603,
-                message: "the agent did not return a session".into(),
-                data: None,
-            })?
-            .to_owned();
+        let id = new_session_id(&response)?;
+        if let Some(model) = &self.spec.model {
+            let current = model_option(&response).and_then(|(current, _)| current);
+            if current.as_deref() != Some(model.as_str()) {
+                self.process
+                    .request(
+                        "session/set_config_option",
+                        json!({ "sessionId": id, "configId": MODEL_OPTION, "value": model }),
+                    )
+                    .await
+                    .map_err(|e| PoolError::Model { model: model.clone(), detail: e.to_string() })?;
+            }
+        }
         sessions.insert(room_id.to_owned(), id.clone());
         Ok(id)
     }
@@ -408,6 +514,36 @@ mod tests {
             session_update_events(&update),
             [RunEvent::Step { id: "t1".into(), title: None, kind: None, status: Some(StepStatus::Completed) }]
         );
+    }
+
+    #[test]
+    fn reads_the_model_option() {
+        let response = json!({
+            "sessionId": "s1",
+            "configOptions": [
+                { "id": "mode", "currentValue": "default", "options": [] },
+                { "id": "model", "currentValue": "default", "options": [
+                    { "value": "default", "name": "Default (recommended)", "description": "Opus" },
+                    { "group": "more", "name": "More", "options": [{ "value": "haiku", "name": "Haiku" }] },
+                    { "name": "no value" }
+                ] }
+            ]
+        });
+        let (current, choices) = model_option(&response).unwrap();
+        assert_eq!(current.as_deref(), Some("default"));
+        assert_eq!(choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["default", "haiku"]);
+        assert_eq!(choices[0].description.as_deref(), Some("Opus"));
+        assert!(model_option(&json!({ "sessionId": "s1" })).is_none());
+    }
+
+    #[test]
+    fn puts_the_system_prompt_where_each_adapter_reads_it() {
+        let cwd = std::path::Path::new("/tmp");
+        let claude = new_session_params(Provider::Claude, cwd, "Be brief.");
+        assert_eq!(claude["_meta"]["systemPrompt"]["append"], "Be brief.");
+        let codex = new_session_params(Provider::Codex, cwd, "Be brief.");
+        assert_eq!(codex["systemPrompt"]["content"][0]["text"], "Be brief.");
+        assert!(new_session_params(Provider::Codex, cwd, " ").get("systemPrompt").is_none());
     }
 
     #[test]

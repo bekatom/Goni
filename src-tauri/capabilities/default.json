@@ -29,6 +29,7 @@
     "allow-sign-out-account",
     "allow-runtime-status",
     "allow-install-adapter",
+    "allow-list-models",
     "allow-open-link",
     "allow-list-agents",
     "allow-default-working-dir",

@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "sign_out_account",
     "runtime_status",
     "install_adapter",
+    "list_models",
     "open_link",
     "list_agents",
     "default_working_dir",

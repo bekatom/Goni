@@ -7,10 +7,10 @@ import { type DotTone, StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
-import type { Account, AccountStatus } from "@/lib/types";
+import type { Account, AccountStatus, AdapterStatus, Provider } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
-import { asksForCode, findLink, useWorkspace } from "@/state/workspace";
+import { asksForCode, findLink, PROVIDERS, providerName, useWorkspace } from "@/state/workspace";
 
 export function AccountsPage() {
   const accounts = useWorkspace((s) => s.accounts);
@@ -28,9 +28,10 @@ export function AccountsPage() {
       <div className="mx-auto max-w-2xl space-y-6 px-5 py-6">
         <RuntimeCard />
         <section>
-          <h2 className="text-[13px] font-semibold">Claude accounts</h2>
+          <h2 className="text-[13px] font-semibold">Your accounts</h2>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
-            Each account is one sign-in to a Claude plan. Agents on different accounts run side by side.
+            Each account is one sign-in to a Claude or ChatGPT plan. Agents on different accounts run side by
+            side.
           </p>
           <div className="mt-3 space-y-2">
             {accounts.map((account) => (
@@ -44,7 +45,7 @@ export function AccountsPage() {
                   className="font-medium text-primary hover:underline"
                   onClick={() => setAdding(true)}
                 >
-                  Add your first Claude account
+                  Add your first account
                 </button>
               </div>
             )}
@@ -59,16 +60,15 @@ export function AccountsPage() {
 function RuntimeCard() {
   const runtime = useWorkspace((s) => s.runtime);
   const install = useWorkspace((s) => s.install);
-  const installAdapter = useWorkspace((s) => s.installAdapter);
   const refreshRuntime = useWorkspace((s) => s.refreshRuntime);
 
   if (!runtime) return null;
-  const ready = runtime.claudeCli && !runtime.nodeProblem && runtime.adapterInstalled;
-  if (ready && !install.running && install.lines.length === 0) {
+  const busy = PROVIDERS.some((p) => install[p].running || install[p].lines.length > 0 || install[p].error);
+  const ready = runtime.claudeCli && !runtime.nodeProblem && runtime.adapters.every((a) => a.installed);
+  if (ready && !busy) {
     return (
       <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground">
-        <CheckCircle2 className="size-4 text-emerald-500" /> Claude Code and its adapter (v
-        {runtime.adapterVersion}) are ready.
+        <CheckCircle2 className="size-4 text-emerald-500" /> Claude and ChatGPT agents are ready to run.
       </div>
     );
   }
@@ -77,7 +77,7 @@ function RuntimeCard() {
     <section className="rounded-xl border border-border p-4">
       <div className="flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-[13px] font-semibold">
-          <Wrench className="size-4 text-muted-foreground" /> Set up Claude agents
+          <Wrench className="size-4 text-muted-foreground" /> Set up agents
         </h2>
         <Button variant="ghost" size="icon" onClick={() => void refreshRuntime()} title="Check again">
           <RefreshCw />
@@ -85,32 +85,57 @@ function RuntimeCard() {
         </Button>
       </div>
       <ul className="mt-3 space-y-2 text-[13px]">
-        <Requirement ok={runtime.claudeCli} label="Claude Code">
-          Install it in Terminal:{" "}
-          <code className="font-mono text-[12px]">curl -fsSL https://claude.ai/install.sh | bash</code>
-        </Requirement>
         <Requirement ok={!runtime.nodeProblem} label="Node.js 22 or newer">
           {runtime.nodeProblem}
         </Requirement>
-        <Requirement ok={runtime.adapterInstalled} label={`Claude adapter v${runtime.adapterVersion}`}>
-          Goni installs its own copy with npm.
-          <Button
-            size="sm"
-            className="ml-2"
-            disabled={install.running || !!runtime.nodeProblem}
-            onClick={() => void installAdapter()}
-          >
-            {install.running ? "Installing…" : "Install"}
-          </Button>
+        <Requirement ok={runtime.claudeCli} label="Claude Code (for Claude accounts)">
+          Install it in Terminal:{" "}
+          <code className="font-mono text-[12px]">curl -fsSL https://claude.ai/install.sh | bash</code>
         </Requirement>
+        {runtime.adapters.map((adapter) => (
+          <AdapterRequirement key={adapter.provider} adapter={adapter} nodeProblem={!!runtime.nodeProblem} />
+        ))}
       </ul>
-      {(install.lines.length > 0 || install.error) && (
-        <pre className="selectable mt-3 max-h-40 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap">
-          {install.lines.join("\n")}
-          {install.error && <span className="text-destructive">{`\n${install.error}`}</span>}
-        </pre>
-      )}
+      {PROVIDERS.map((provider) => (
+        <InstallLog key={provider} provider={provider} />
+      ))}
     </section>
+  );
+}
+
+function AdapterRequirement({ adapter, nodeProblem }: { adapter: AdapterStatus; nodeProblem: boolean }) {
+  const install = useWorkspace((s) => s.install[adapter.provider]);
+  const installAdapter = useWorkspace((s) => s.installAdapter);
+  return (
+    <Requirement
+      ok={adapter.installed}
+      label={`${providerName(adapter.provider)} adapter v${adapter.version}`}
+    >
+      {adapter.provider === "codex"
+        ? "Runs OpenAI Codex with your ChatGPT plan. Goni installs its own copy with npm."
+        : "Goni installs its own copy with npm."}
+      <Button
+        size="sm"
+        className="ml-2"
+        disabled={install.running || nodeProblem}
+        onClick={() => void installAdapter(adapter.provider)}
+        aria-label={`Install the ${providerName(adapter.provider)} adapter`}
+      >
+        {install.running ? "Installing…" : "Install"}
+      </Button>
+    </Requirement>
+  );
+}
+
+function InstallLog({ provider }: { provider: Provider }) {
+  const install = useWorkspace((s) => s.install[provider]);
+  if (install.lines.length === 0 && !install.error) return null;
+  return (
+    <pre className="selectable mt-3 max-h-40 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap">
+      {`${providerName(provider)} adapter\n`}
+      {install.lines.join("\n")}
+      {install.error && <span className="text-destructive">{`\n${install.error}`}</span>}
+    </pre>
   );
 }
 
@@ -133,13 +158,17 @@ function statusView(status: AccountStatus | undefined, loggingIn: boolean): { to
   if (!status) return { tone: "idle", text: "Checking…" };
   switch (status.state) {
     case "ready": {
-      const plan = status.plan ? `${status.plan[0]?.toUpperCase()}${status.plan.slice(1)} plan` : "Signed in";
+      const plan = status.plan
+        ? `${status.plan[0]?.toUpperCase()}${status.plan.slice(1)} plan`
+        : status.method
+          ? `Signed in with ${status.method}`
+          : "Signed in";
       return { tone: "ok", text: [plan, status.email].filter(Boolean).join(" · ") };
     }
     case "signedOut":
       return { tone: "warn", text: "Signed out" };
     case "missingCli":
-      return { tone: "error", text: "Claude Code is not installed" };
+      return { tone: "error", text: status.detail ?? "A required tool is not installed" };
     default:
       return { tone: "error", text: status.detail ?? "Could not check" };
   }
@@ -166,10 +195,14 @@ function AccountCard({ account }: { account: Account }) {
       <div className="flex items-center gap-3">
         <StatusDot tone={view.tone} label={view.text} />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[14px] font-medium">{account.label}</h3>
+          <h3 className="flex items-center gap-2 truncate text-[14px] font-medium">
+            {account.label}
+            <ProviderBadge provider={account.provider} />
+          </h3>
           <p className="truncate text-[12px] text-muted-foreground">
             {view.text}
-            {account.sharedConfig && " · This Mac's Claude login"}
+            {account.sharedConfig &&
+              ` · This Mac's ${account.provider === "codex" ? "Codex" : "Claude Code"} login`}
             {agents.length > 0 && ` · ${agents.map((a) => `@${a.name}`).join(", ")}`}
           </p>
         </div>
@@ -210,12 +243,20 @@ function AccountCard({ account }: { account: Account }) {
           </Button>
         </div>
       </div>
-      {login && <LoginPanel accountId={account.id} />}
+      {login && <LoginPanel accountId={account.id} provider={account.provider} />}
     </article>
   );
 }
 
-function LoginPanel({ accountId }: { accountId: string }) {
+export function ProviderBadge({ provider }: { provider: Provider }) {
+  return (
+    <span className="rounded-full bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground">
+      {providerName(provider)}
+    </span>
+  );
+}
+
+function LoginPanel({ accountId, provider }: { accountId: string; provider: Provider }) {
   const login = useWorkspace((s) => s.logins[accountId]);
   const { sendLoginInput, cancelLogin } = useWorkspace.getState();
   const setError = useApp((s) => s.setError);
@@ -237,7 +278,7 @@ function LoginPanel({ accountId }: { accountId: string }) {
     <div className="mt-3 space-y-2 border-t border-border pt-3">
       <p className="text-[13px] text-muted-foreground">
         {login.running
-          ? "Finish signing in in your browser. Choose the Claude account this sign-in is for."
+          ? `Finish signing in in your browser. Choose the ${providerName(provider)} account this sign-in is for.`
           : "Sign-in finished."}
       </p>
       {login.lines.length > 0 && (
@@ -287,27 +328,50 @@ function LoginPanel({ accountId }: { accountId: string }) {
 
 function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const accounts = useWorkspace((s) => s.accounts);
+  const runtime = useWorkspace((s) => s.runtime);
   const createAccount = useWorkspace((s) => s.createAccount);
   const startLogin = useWorkspace((s) => s.startLogin);
-  const sharedTaken = accounts.some((a) => a.sharedConfig);
+  const installAdapter = useWorkspace((s) => s.installAdapter);
+  const install = useWorkspace((s) => s.install);
+  const [provider, setProvider] = useState<Provider>("claude");
   const [label, setLabel] = useState("");
+  const [labelTouched, setLabelTouched] = useState(false);
   const [shared, setShared] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const name = providerName(provider);
+  const sameProvider = accounts.filter((a) => a.provider === provider);
+  const sharedTaken = sameProvider.some((a) => a.sharedConfig);
+  const adapter = runtime?.adapters.find((a) => a.provider === provider);
+  // ChatGPT sign-in uses the Codex CLI that comes with its adapter.
+  const needsAdapter = provider === "codex" && adapter !== undefined && !adapter.installed;
+  const defaultLabel = sameProvider.length === 0 ? name : `${name} ${sameProvider.length + 1}`;
+
   useEffect(() => {
     if (open) {
-      setLabel(accounts.length === 0 ? "Claude" : `Claude ${accounts.length + 1}`);
+      setProvider("claude");
+      setLabelTouched(false);
       setShared(false);
       setError(null);
     }
-  }, [open, accounts.length]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!labelTouched) setLabel(defaultLabel);
+  }, [defaultLabel, labelTouched]);
+
+  function choose(next: Provider) {
+    setProvider(next);
+    setShared(false);
+    setError(null);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
     try {
-      const account = await createAccount(label, shared);
+      const account = await createAccount(provider, label, shared);
       onOpenChange(false);
       if (!shared) await startLogin(account.id);
     } catch (e) {
@@ -321,17 +385,46 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Add a Claude account"
-      description="Sign in with a Claude Pro or Max plan. Goni never sees your password or tokens; Claude Code keeps them."
+      title="Add an account"
+      description="Goni never sees your password or tokens; the provider's own tool keeps them."
     >
       <form onSubmit={submit} className="space-y-3.5">
+        <fieldset>
+          <legend className="mb-1.5 text-[13px] font-medium">Provider</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {PROVIDERS.map((p) => (
+              <label
+                key={p}
+                className={`cursor-default rounded-lg border px-3 py-2 text-[13px] transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${
+                  provider === p ? "border-primary bg-primary/5" : "border-border hover:bg-muted"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="provider"
+                  value={p}
+                  checked={provider === p}
+                  onChange={() => choose(p)}
+                  className="sr-only"
+                />
+                <span className="block font-medium">{providerName(p)}</span>
+                <span className="block text-[12px] text-muted-foreground">
+                  {p === "codex" ? "Plus, Pro or Team plan" : "Pro or Max plan"}
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <div>
           <Label htmlFor="account-label">Name</Label>
           <Input
             id="account-label"
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="e.g. Claude Max — work"
+            onChange={(e) => {
+              setLabel(e.target.value);
+              setLabelTouched(true);
+            }}
+            placeholder={`e.g. ${name} — work`}
             maxLength={60}
             autoFocus
           />
@@ -345,12 +438,26 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
               className="mt-0.5 accent-[var(--primary)]"
             />
             <span>
-              Use this Mac's existing Claude Code login
+              {provider === "codex"
+                ? "Use this Mac's existing Codex login"
+                : "Use this Mac's existing Claude Code login"}
               <span className="block text-muted-foreground">
                 Skips signing in. Leave off to add a separate account.
               </span>
             </span>
           </label>
+        )}
+        {needsAdapter && (
+          <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px]">
+            <span className="flex-1">ChatGPT accounts need the ChatGPT adapter first.</span>
+            <Button
+              size="sm"
+              disabled={install.codex.running || !!runtime?.nodeProblem}
+              onClick={() => void installAdapter("codex")}
+            >
+              {install.codex.running ? "Installing…" : "Install"}
+            </Button>
+          </div>
         )}
         {error && (
           <p role="alert" className="text-[13px] text-destructive">
@@ -361,7 +468,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" disabled={saving || !label.trim()}>
+          <Button type="submit" disabled={saving || !label.trim() || needsAdapter}>
             {shared ? "Add account" : "Add and sign in"}
           </Button>
         </div>

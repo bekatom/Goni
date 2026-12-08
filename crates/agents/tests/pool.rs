@@ -4,14 +4,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentPool, AgentSpec, Outcome, PoolError, RunEvent};
-use goni_core::StepStatus;
+use goni_agents::pool::{AgentPool, AgentSpec, Outcome, PoolError, RunEvent, list_models};
+use goni_core::{Provider, StepStatus};
 use tokio::sync::mpsc;
 
 fn spec(agent_id: &str, system_prompt: &str) -> AgentSpec {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
     AgentSpec {
         agent_id: agent_id.into(),
+        provider: Provider::Claude,
         process: ProcessSpec {
             program: "python3".into(),
             args: vec![dir.join("fake_agent.py").to_string_lossy().into_owned()],
@@ -20,7 +21,12 @@ fn spec(agent_id: &str, system_prompt: &str) -> AgentSpec {
         },
         cwd: dir,
         system_prompt: system_prompt.into(),
+        model: None,
     }
+}
+
+fn text_of(events: &[RunEvent]) -> String {
+    events.iter().filter_map(|e| if let RunEvent::Text(t) = e { Some(t.as_str()) } else { None }).collect()
 }
 
 async fn drain(mut rx: mpsc::UnboundedReceiver<RunEvent>) -> Vec<RunEvent> {
@@ -138,4 +144,35 @@ async fn missing_program_is_a_spawn_error() {
     bad.process.program = "/nonexistent/agent".into();
     let (tx, _rx) = mpsc::unbounded_channel();
     assert!(matches!(pool.prompt(&bad, "r1", "hello".into(), tx).await, Err(PoolError::Spawn(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_switch_to_the_agents_model() {
+    let pool = AgentPool::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    pool.prompt(&spec("a1", ""), "r1", "model?".into(), tx).await.unwrap();
+    assert_eq!(text_of(&drain(rx).await), "default");
+
+    // A new model is a new spec: the agent restarts and its sessions use the model.
+    let mut fast = spec("a1", "");
+    fast.model = Some("fast".into());
+    let (tx, rx) = mpsc::unbounded_channel();
+    pool.prompt(&fast, "r1", "model?".into(), tx).await.unwrap();
+    assert_eq!(text_of(&drain(rx).await), "fast");
+
+    let mut unknown = spec("a1", "");
+    unknown.model = Some("huge".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let err = pool.prompt(&unknown, "r1", "model?".into(), tx).await.unwrap_err();
+    assert!(matches!(err, PoolError::Model { .. }), "{err:?}");
+    assert!(err.to_string().contains("Unknown model huge"), "{err}");
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_an_accounts_models() {
+    let spec = spec("probe", "");
+    let models = list_models(&spec.process, Provider::Claude, &spec.cwd).await.unwrap();
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["default", "fast"]);
+    assert_eq!(models[1].name, "Fast");
 }

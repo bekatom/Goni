@@ -127,28 +127,33 @@ pub struct PermissionOption {
 // Accounts and agents
 
 /// Which subscription an account signs in to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
+    /// A Claude subscription, through Claude Code.
     Claude,
+    /// A ChatGPT subscription, through OpenAI Codex.
+    Codex,
 }
 
 impl Provider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Codex => "codex",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
 }
 
-/// One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`).
+/// One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
 /// Goni never reads or stores the provider's tokens; the provider's CLI owns them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -176,8 +181,20 @@ pub struct Agent {
     pub instructions: String,
     /// Folder the agent works in (its tools read and edit files here).
     pub working_dir: String,
+    /// Model id the agent asks its provider for; `None` uses the account's default.
+    pub model: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub created_at: TimestampMs,
+}
+
+/// A model an account offers, as its agent adapter lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    /// What Goni stores on the agent and sends back to the adapter.
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -196,6 +213,8 @@ pub const ACCOUNT_LABEL_MAX: usize = 60;
 pub const AGENT_NAME_MAX: usize = 32;
 /// Longest agent instructions, in characters.
 pub const AGENT_INSTRUCTIONS_MAX: usize = 8_000;
+/// Longest model id, in characters.
+pub const AGENT_MODEL_MAX: usize = 100;
 
 fn check(field: &'static str, value: &str, max: usize, allow_empty: bool) -> Result<String, ValidationError> {
     let trimmed = value.trim();
@@ -237,6 +256,26 @@ pub fn account_label(value: &str) -> Result<String, ValidationError> {
 
 pub fn agent_instructions(value: &str) -> Result<String, ValidationError> {
     check("Instructions", value, AGENT_INSTRUCTIONS_MAX, true)
+}
+
+/// A model id as the provider names it (e.g. `opus`, `gpt-5.5`, `claude-opus-5-5[1m]`).
+/// Blank means the account's default model.
+pub fn agent_model(value: &str) -> Result<Option<String>, ValidationError> {
+    let model = value.trim();
+    if model.is_empty() {
+        return Ok(None);
+    }
+    if model.chars().count() > AGENT_MODEL_MAX {
+        return Err(ValidationError::TooLong { field: "Model", max: AGENT_MODEL_MAX });
+    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "-_.:/[]@".contains(c);
+    if !model.chars().all(allowed) {
+        return Err(ValidationError::Format {
+            field: "Model",
+            reason: "can only use letters, digits and - _ . : / [ ] @",
+        });
+    }
+    Ok(Some(model.to_owned()))
 }
 
 fn is_handle_char(c: char) -> bool {
@@ -326,6 +365,16 @@ mod tests {
         assert!(agent_name("2fast").is_err());
         assert!(agent_name("no spaces").is_err());
         assert!(agent_name("ზოგადი").is_err());
+    }
+
+    #[test]
+    fn checks_models() {
+        assert_eq!(agent_model("  ").unwrap(), None);
+        assert_eq!(agent_model(" gpt-5.5 ").unwrap().as_deref(), Some("gpt-5.5"));
+        assert_eq!(agent_model("claude-opus-5-5[1m]").unwrap().as_deref(), Some("claude-opus-5-5[1m]"));
+        assert!(agent_model("rm -rf").is_err());
+        assert!(agent_model(&"x".repeat(101)).is_err());
+        assert_eq!(Provider::parse(Provider::Codex.as_str()), Some(Provider::Codex));
     }
 
     #[test]

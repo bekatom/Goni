@@ -1,12 +1,12 @@
 //! Shared state behind every command.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use goni_agents::claude::{ConfigDir, LoginSession};
+use goni_agents::account::{AccountConfig, ConfigDir, LoginSession};
 use goni_agents::pool::AgentPool;
-use goni_core::Account;
+use goni_core::{Account, ModelChoice, Provider};
 use goni_store::{Store, StoreError};
 
 use crate::error::CommandError;
@@ -18,7 +18,10 @@ pub struct AppState {
     pub runs: Arc<Runs>,
     pub data_dir: PathBuf,
     pub logins: Mutex<HashMap<String, Arc<LoginSession>>>,
-    pub installing: std::sync::atomic::AtomicBool,
+    /// Adapters being installed right now.
+    pub installing: Mutex<HashSet<Provider>>,
+    /// account id → the models its adapter offered, cached until I ask again.
+    pub models: Mutex<HashMap<String, Vec<ModelChoice>>>,
 }
 
 impl AppState {
@@ -29,11 +32,12 @@ impl AppState {
             runs: Arc::default(),
             data_dir,
             logins: Mutex::default(),
-            installing: std::sync::atomic::AtomicBool::new(false),
+            installing: Mutex::default(),
+            models: Mutex::default(),
         }
     }
 
-    /// Folder for Goni-managed runtimes (the Claude adapter).
+    /// Folder for Goni-managed runtimes (the Claude and Codex adapters).
     pub fn runtime_dir(&self) -> PathBuf {
         self.data_dir.join("runtimes")
     }
@@ -59,8 +63,10 @@ where
     .map_err(|e| CommandError::internal(format!("store task failed: {e}")))?
 }
 
-pub fn config_dir(account: &Account) -> ConfigDir {
-    if account.shared_config { ConfigDir::Shared } else { ConfigDir::Dir(PathBuf::from(&account.config_dir)) }
+pub fn account_config(account: &Account) -> AccountConfig {
+    let dir =
+        if account.shared_config { ConfigDir::Shared } else { ConfigDir::Dir(PathBuf::from(&account.config_dir)) };
+    AccountConfig { provider: account.provider, dir }
 }
 
 /// `~/x` → `$HOME/x`.

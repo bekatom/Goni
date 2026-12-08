@@ -14,12 +14,22 @@ type Backend = {
   messages: Message[];
   accounts: Account[];
   agents: Agent[];
+  /** Whether the ChatGPT adapter is installed. */
+  codexAdapter: boolean;
   calls: { cmd: string; args: Record<string, unknown> }[];
 };
 
 /** A small in-memory stand-in for the Rust commands. */
 function mockBackend(seed: Partial<Backend> = {}): Backend {
-  const db: Backend = { rooms: [], messages: [], accounts: [], agents: [], calls: [], ...seed };
+  const db: Backend = {
+    rooms: [],
+    messages: [],
+    accounts: [],
+    agents: [],
+    codexAdapter: true,
+    calls: [],
+    ...seed,
+  };
   let seq = 0;
   const id = () => `id-${String(++seq).padStart(4, "0")}`;
   const message = (roomId: string, body: string): Message => ({
@@ -68,15 +78,41 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "list_agents":
           return structuredClone(db.agents);
         case "account_status":
-          return { accountId: a.id, state: "ready", email: null, plan: "max", detail: null };
+          return { accountId: a.id, state: "ready", email: null, plan: "max", method: null, detail: null };
         case "runtime_status":
           return {
             claudeCli: true,
             nodeProblem: null,
-            adapterInstalled: true,
-            adapterVersion: "0.115.1",
-            installing: false,
+            adapters: [
+              { provider: "claude", installed: true, version: "0.115.1", installing: false },
+              { provider: "codex", installed: db.codexAdapter, version: "2.13.0", installing: false },
+            ],
           };
+        case "list_models":
+          return db.accounts.find((x) => x.id === a.accountId)?.provider === "codex"
+            ? [
+                { id: "gpt-5.5", name: "GPT-5.5", description: "Frontier model" },
+                { id: "gpt-5.5-mini", name: "GPT-5.5 mini", description: null },
+              ]
+            : [
+                { id: "default", name: "Default (recommended)", description: "Opus 5.5" },
+                { id: "sonnet", name: "Sonnet", description: "Fast everyday work" },
+              ];
+        case "default_working_dir":
+          return "~/Goni";
+        case "create_agent": {
+          const created: Agent = {
+            id: id(),
+            name: String(a.name),
+            accountId: String(a.accountId),
+            instructions: String(a.instructions),
+            workingDir: String(a.workingDir),
+            model: a.model ? String(a.model) : null,
+            createdAt: Date.now(),
+          };
+          db.agents.push(created);
+          return created;
+        }
         case "list_active_runs":
         case "list_permissions":
           return [];
@@ -87,7 +123,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "create_account": {
           const account: Account = {
             id: id(),
-            provider: "claude",
+            provider: a.provider as Account["provider"],
             label: String(a.label),
             configDir: "/tmp/x",
             sharedConfig: Boolean(a.shared),
@@ -121,6 +157,7 @@ const agent = (id: string, name: string): Agent => ({
   accountId: account.id,
   instructions: "",
   workingDir: "~/Goni",
+  model: null,
   createdAt: 1,
 });
 
@@ -135,7 +172,15 @@ beforeEach(() => {
     permissions: {},
     error: null,
   });
-  useWorkspace.setState({ accounts: [], agents: [], statuses: {}, logins: {}, runtime: null, loaded: false });
+  useWorkspace.setState({
+    accounts: [],
+    agents: [],
+    statuses: {},
+    logins: {},
+    runtime: null,
+    models: {},
+    loaded: false,
+  });
 });
 
 async function createRoom(user: ReturnType<typeof userEvent.setup>, name: string) {
@@ -313,6 +358,81 @@ describe("accounts", () => {
     expect(await screen.findByText("Claude Max — personal")).toBeTruthy();
     await waitFor(() => expect(db.calls.some((c) => c.cmd === "start_login")).toBe(true));
     expect(await screen.findByText(/Finish signing in in your browser/)).toBeTruthy();
+    expect(db.calls.find((c) => c.cmd === "create_account")?.args.provider).toBe("claude");
+  });
+
+  it("adds a ChatGPT account", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /ChatGPT/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("ChatGPT");
+    expect(within(dialog).getByText("Use this Mac's existing Codex login")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Add and sign in" }));
+
+    await waitFor(() => expect(db.calls.some((c) => c.cmd === "start_login")).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "create_account")?.args).toMatchObject({
+      provider: "codex",
+      label: "ChatGPT",
+      shared: false,
+    });
+    expect(await screen.findByText(/Choose the ChatGPT account this sign-in is for/)).toBeTruthy();
+  });
+
+  it("asks to install the ChatGPT adapter before adding a ChatGPT account", async () => {
+    const db = mockBackend({ codexAdapter: false });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    expect(await screen.findByRole("button", { name: "Install the ChatGPT adapter" })).toBeTruthy();
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /ChatGPT/ }));
+    expect(within(dialog).getByText("ChatGPT accounts need the ChatGPT adapter first.")).toBeTruthy();
+    expect(
+      (within(dialog).getByRole("button", { name: "Add and sign in" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(db.calls.some((c) => c.cmd === "create_account")).toBe(false);
+  });
+});
+
+describe("agents", () => {
+  it("creates an agent with a model from its account", async () => {
+    const codex: Account = { ...account, id: "acc-2", provider: "codex", label: "ChatGPT Pro" };
+    const db = mockBackend({ accounts: [account, codex] });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Add an agent" }));
+    await user.click(await screen.findByRole("button", { name: "New agent" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // Claude models first; "default" is what "Account default" already means.
+    const modelSelect = (await within(dialog).findByLabelText("Model")) as HTMLSelectElement;
+    await waitFor(() => expect(modelSelect.disabled).toBe(false));
+    expect([...modelSelect.options].map((o) => o.value)).toEqual(["", "sonnet"]);
+    expect(modelSelect.options[0]?.textContent).toBe("Account default (Opus 5.5)");
+
+    // Switching to the ChatGPT account lists its models.
+    await user.selectOptions(within(dialog).getByLabelText("Account"), "acc-2");
+    await waitFor(() =>
+      expect([...modelSelect.options].map((o) => o.value)).toEqual(["", "gpt-5.5", "gpt-5.5-mini"]),
+    );
+    await user.selectOptions(modelSelect, "gpt-5.5");
+    const name = within(dialog).getByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "gpt");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+
+    await waitFor(() => expect(db.calls.some((c) => c.cmd === "create_agent")).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "create_agent")?.args).toMatchObject({
+      name: "gpt",
+      accountId: "acc-2",
+      model: "gpt-5.5",
+    });
+    expect(await screen.findByText(/ChatGPT Pro \(ChatGPT\) · gpt-5.5/)).toBeTruthy();
   });
 });
 

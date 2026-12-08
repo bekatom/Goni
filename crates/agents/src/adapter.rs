@@ -1,48 +1,99 @@
-//! The official Claude ACP adapter (`@agentclientprotocol/claude-agent-acp`), which runs
-//! Claude Code behind the Agent Client Protocol. Goni installs a pinned copy into its own data
-//! folder with npm, so it never depends on what else is installed globally.
+//! The official ACP adapters: `@agentclientprotocol/claude-agent-acp` runs Claude Code, and
+//! `@agentclientprotocol/codex-acp` runs OpenAI Codex (it bundles the `codex` CLI). Goni installs
+//! pinned copies into its own data folder with npm, so it never depends on what else is
+//! installed globally.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use goni_core::Provider;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::env;
 
-pub const CLAUDE_ADAPTER_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
-pub const CLAUDE_ADAPTER_VERSION: &str = "0.115.1";
-/// The adapter needs Node 22 or newer.
+/// One provider's adapter package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Adapter {
+    /// Shown to me, e.g. "Claude".
+    pub name: &'static str,
+    pub package: &'static str,
+    pub version: &'static str,
+    /// Folder under the runtime folder.
+    dir: &'static str,
+    /// Entry script, relative to that folder.
+    entry: &'static str,
+}
+
+pub const CLAUDE: Adapter = Adapter {
+    name: "Claude",
+    package: "@agentclientprotocol/claude-agent-acp",
+    version: "0.115.1",
+    dir: "claude-agent-acp",
+    entry: "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+};
+
+pub const CODEX: Adapter = Adapter {
+    name: "ChatGPT",
+    package: "@agentclientprotocol/codex-acp",
+    version: "2.13.0",
+    dir: "codex-acp",
+    entry: "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+};
+
+/// The `codex` CLI that the Codex adapter bundles, relative to its folder.
+const CODEX_CLI: &str = "node_modules/@openai/codex/bin/codex.js";
+
+/// The adapters need Node 22 or newer.
 pub const MIN_NODE_MAJOR: u32 = 22;
+
+pub fn for_provider(provider: Provider) -> &'static Adapter {
+    match provider {
+        Provider::Claude => &CLAUDE,
+        Provider::Codex => &CODEX,
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
-    #[error("Node.js {MIN_NODE_MAJOR} or newer is needed to run Claude agents. Install it from https://nodejs.org")]
+    #[error("Node.js {MIN_NODE_MAJOR} or newer is needed to run agents. Install it from https://nodejs.org")]
     MissingNode,
-    #[error("Node.js {found} is too old; Claude agents need {MIN_NODE_MAJOR} or newer.")]
+    #[error("Node.js {found} is too old; agents need {MIN_NODE_MAJOR} or newer.")]
     OldNode { found: String },
-    #[error("npm could not install the Claude adapter: {0}")]
-    Install(String),
+    #[error("npm could not install the {name} adapter: {detail}")]
+    Install { name: &'static str, detail: String },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-/// `<runtime_dir>/claude-agent-acp`, where Goni keeps its copy.
-pub fn install_dir(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("claude-agent-acp")
+impl Adapter {
+    /// `<runtime_dir>/<adapter folder>`, where Goni keeps its copy.
+    pub fn install_dir(&self, runtime_dir: &Path) -> PathBuf {
+        runtime_dir.join(self.dir)
+    }
+
+    /// The adapter's entry script in Goni's copy, if installed.
+    pub fn installed_entry(&self, runtime_dir: &Path) -> Option<PathBuf> {
+        let entry = self.install_dir(runtime_dir).join(self.entry);
+        entry.is_file().then_some(entry)
+    }
+
+    /// How to start the adapter: `node <entry>`.
+    pub fn command(&self, runtime_dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        let entry = self.installed_entry(runtime_dir)?;
+        let node = env::find_program("node")?;
+        Some((node, vec![entry.to_string_lossy().into_owned()]))
+    }
 }
 
-/// The adapter's entry script in Goni's copy, if installed.
-pub fn installed_entry(runtime_dir: &Path) -> Option<PathBuf> {
-    let entry = install_dir(runtime_dir).join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
-    entry.is_file().then_some(entry)
-}
-
-/// How to start the adapter: `node <entry>`.
-pub fn command(runtime_dir: &Path) -> Option<(PathBuf, Vec<String>)> {
-    let entry = installed_entry(runtime_dir)?;
+/// How to run the `codex` CLI bundled with Goni's Codex adapter: `node <codex.js>`.
+pub fn codex_cli(runtime_dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let script = CODEX.install_dir(runtime_dir).join(CODEX_CLI);
+    if !script.is_file() {
+        return None;
+    }
     let node = env::find_program("node")?;
-    Some((node, vec![entry.to_string_lossy().into_owned()]))
+    Some((node, vec![script.to_string_lossy().into_owned()]))
 }
 
 /// `node --version`, checked against [`MIN_NODE_MAJOR`].
@@ -58,10 +109,14 @@ pub async fn check_node() -> Result<(), AdapterError> {
 }
 
 /// Installs (or updates to) the pinned adapter version, reporting npm's output line by line.
-pub async fn install(runtime_dir: &Path, on_line: impl Fn(String) + Send + Sync + 'static) -> Result<(), AdapterError> {
+pub async fn install(
+    adapter: &Adapter,
+    runtime_dir: &Path,
+    on_line: impl Fn(String) + Send + Sync + 'static,
+) -> Result<(), AdapterError> {
     check_node().await?;
     let npm = env::find_program("npm").ok_or(AdapterError::MissingNode)?;
-    let dir = install_dir(runtime_dir);
+    let dir = adapter.install_dir(runtime_dir);
     tokio::fs::create_dir_all(&dir).await?;
     // A package.json keeps npm from walking up to an unrelated project.
     let manifest = dir.join("package.json");
@@ -75,7 +130,7 @@ pub async fn install(runtime_dir: &Path, on_line: impl Fn(String) + Send + Sync 
             "--no-fund",
             "--omit=dev",
             "--save-exact",
-            &format!("{CLAUDE_ADAPTER_PACKAGE}@{CLAUDE_ADAPTER_VERSION}"),
+            &format!("{}@{}", adapter.package, adapter.version),
         ])
         .current_dir(&dir)
         .env("PATH", env::search_path())
@@ -113,10 +168,11 @@ pub async fn install(runtime_dir: &Path, on_line: impl Fn(String) + Send + Sync 
     for task in tasks {
         let _ = task.await;
     }
-    if status.success() && installed_entry(runtime_dir).is_some() {
+    if status.success() && adapter.installed_entry(runtime_dir).is_some() {
         Ok(())
     } else {
         let last = last_line.lock().map(|l| l.clone()).unwrap_or_default();
-        Err(AdapterError::Install(if last.is_empty() { format!("npm exited with {status}") } else { last }))
+        let detail = if last.is_empty() { format!("npm exited with {status}") } else { last };
+        Err(AdapterError::Install { name: adapter.name, detail })
     }
 }

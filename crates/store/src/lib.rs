@@ -24,6 +24,29 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// What I fill in when creating or editing an agent.
+#[derive(Debug, Clone, Default)]
+pub struct AgentInput {
+    pub name: String,
+    pub account_id: String,
+    pub instructions: String,
+    pub working_dir: String,
+    /// Blank for the account's default model.
+    pub model: String,
+}
+
+impl AgentInput {
+    pub fn new(name: &str, account_id: &str, instructions: &str, working_dir: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            account_id: account_id.to_owned(),
+            instructions: instructions.to_owned(),
+            working_dir: working_dir.to_owned(),
+            model: String::new(),
+        }
+    }
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -91,7 +114,7 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at";
+const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model";
 
 fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -100,6 +123,7 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         account_id: row.get(2)?,
         instructions: row.get(3)?,
         working_dir: row.get(4)?,
+        model: row.get(6)?,
         created_at: row.get(5)?,
     })
 }
@@ -329,18 +353,16 @@ impl Store {
 
     fn check_agent_input(
         &self,
-        name: &str,
-        account_id: &str,
-        instructions: &str,
-        working_dir: &str,
+        input: &AgentInput,
         except_id: Option<&str>,
-    ) -> Result<(String, String)> {
-        let name = goni_core::agent_name(name)?;
-        let instructions = goni_core::agent_instructions(instructions)?;
-        if working_dir.trim().is_empty() {
+    ) -> Result<(String, String, Option<String>)> {
+        let name = goni_core::agent_name(&input.name)?;
+        let instructions = goni_core::agent_instructions(&input.instructions)?;
+        let model = goni_core::agent_model(&input.model)?;
+        if input.working_dir.trim().is_empty() {
             return Err(ValidationError::Empty { field: "Working folder" }.into());
         }
-        self.get_account(account_id)?;
+        self.get_account(&input.account_id)?;
         let taken: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM agents WHERE name = ?1 AND id != COALESCE(?2, ''))",
             params![name, except_id],
@@ -349,32 +371,26 @@ impl Store {
         if taken {
             return Err(StoreError::Conflict(format!("An agent called @{name} already exists.")));
         }
-        Ok((name, instructions))
+        Ok((name, instructions, model))
     }
 
-    pub fn create_agent(&self, name: &str, account_id: &str, instructions: &str, working_dir: &str) -> Result<Agent> {
-        let (name, instructions) = self.check_agent_input(name, account_id, instructions, working_dir, None)?;
+    pub fn create_agent(&self, input: &AgentInput) -> Result<Agent> {
+        let (name, instructions, model) = self.check_agent_input(input, None)?;
         let id = new_id();
         self.conn.execute(
-            "INSERT INTO agents (id, name, account_id, instructions, working_dir, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, account_id, instructions, working_dir.trim(), now_ms()],
+            "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, now_ms()],
         )?;
         self.get_agent(&id)
     }
 
-    pub fn update_agent(
-        &self,
-        id: &str,
-        name: &str,
-        account_id: &str,
-        instructions: &str,
-        working_dir: &str,
-    ) -> Result<Agent> {
-        let (name, instructions) = self.check_agent_input(name, account_id, instructions, working_dir, Some(id))?;
+    pub fn update_agent(&self, id: &str, input: &AgentInput) -> Result<Agent> {
+        let (name, instructions, model) = self.check_agent_input(input, Some(id))?;
         let changed = self.conn.execute(
-            "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5 WHERE id = ?1",
-            params![id, name, account_id, instructions, working_dir.trim()],
+            "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6
+             WHERE id = ?1",
+            params![id, name, input.account_id, instructions, input.working_dir.trim(), model],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound("Agent"));
@@ -530,7 +546,7 @@ mod tests {
 
     fn account_and_agent(store: &Store) -> (Account, Agent) {
         let account = store.create_account(Provider::Claude, "Claude Max — work", "/tmp/claude-a", false).unwrap();
-        let agent = store.create_agent("@Claude", &account.id, "Be brief.", "/tmp/work").unwrap();
+        let agent = store.create_agent(&AgentInput::new("@Claude", &account.id, "Be brief.", "/tmp/work")).unwrap();
         (account, agent)
     }
 
@@ -539,11 +555,26 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (account, agent) = account_and_agent(&store);
         assert_eq!(agent.name, "claude");
-        assert!(matches!(store.create_agent("claude", &account.id, "", "/tmp"), Err(StoreError::Conflict(_))));
-        assert!(matches!(store.create_agent("other", "missing", "", "/tmp"), Err(StoreError::NotFound(_))));
-        assert!(matches!(store.create_agent("other", &account.id, "", "  "), Err(StoreError::Invalid(_))));
+        assert!(matches!(
+            store.create_agent(&AgentInput::new("claude", &account.id, "", "/tmp")),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(matches!(
+            store.create_agent(&AgentInput::new("other", "missing", "", "/tmp")),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.create_agent(&AgentInput::new("other", &account.id, "", "  ")),
+            Err(StoreError::Invalid(_))
+        ));
         // Renaming to its own name is fine.
-        store.update_agent(&agent.id, "claude", &account.id, "", "/tmp").unwrap();
+        store.update_agent(&agent.id, &AgentInput::new("claude", &account.id, "", "/tmp")).unwrap();
+        // A model is kept, and a blank one means the default.
+        let mut input = AgentInput::new("claude", &account.id, "", "/tmp");
+        input.model = " opus ".into();
+        assert_eq!(store.update_agent(&agent.id, &input).unwrap().model.as_deref(), Some("opus"));
+        input.model = String::new();
+        assert_eq!(store.update_agent(&agent.id, &input).unwrap().model, None);
     }
 
     #[test]

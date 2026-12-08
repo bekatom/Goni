@@ -57,6 +57,8 @@ const STEPS: &[&str] = &[
         working_dir  TEXT NOT NULL,
         created_at   INTEGER NOT NULL
     ) STRICT;",
+    // 3: the model each agent asks for (NULL: the account's default).
+    "ALTER TABLE agents ADD COLUMN model TEXT;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

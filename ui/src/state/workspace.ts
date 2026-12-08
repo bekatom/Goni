@@ -1,12 +1,24 @@
 import { create } from "zustand";
 import { commands, events } from "@/bindings";
-import type { Account, AccountStatus, Agent, RuntimeStatus } from "@/lib/types";
+import type { Account, AccountStatus, Agent, ModelChoice, Provider, RuntimeStatus } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
 /** Keep this many lines of a sign-in or install log. */
 const LOG_LINES = 200;
 
 type Login = { lines: string[]; running: boolean };
+type Install = { lines: string[]; running: boolean; error: string | null };
+/** An account's models, as its adapter lists them. */
+export type Models = { list: ModelChoice[]; loading: boolean; error: string | null };
+
+export const PROVIDERS: Provider[] = ["claude", "codex"];
+
+/** What I call each provider: the subscription, not the tool behind it. */
+export function providerName(provider: Provider): string {
+  return provider === "codex" ? "ChatGPT" : "Claude";
+}
+
+const idleInstall: Install = { lines: [], running: false, error: null };
 
 type WorkspaceState = {
   accounts: Account[];
@@ -16,22 +28,24 @@ type WorkspaceState = {
   statuses: Record<string, AccountStatus>;
   logins: Record<string, Login>;
   runtime: RuntimeStatus | null;
-  install: { lines: string[]; running: boolean; error: string | null };
+  install: Record<Provider, Install>;
+  models: Record<string, Models>;
 
   load: () => Promise<void>;
   refreshStatus: (accountId: string) => Promise<void>;
   refreshRuntime: () => Promise<void>;
-  createAccount: (label: string, shared: boolean) => Promise<Account>;
+  createAccount: (provider: Provider, label: string, shared: boolean) => Promise<Account>;
   renameAccount: (id: string, label: string) => Promise<void>;
   deleteAccount: (id: string) => Promise<void>;
   startLogin: (id: string) => Promise<void>;
   sendLoginInput: (id: string, text: string) => Promise<void>;
   cancelLogin: (id: string) => Promise<void>;
   signOut: (id: string) => Promise<void>;
-  installAdapter: () => Promise<void>;
+  installAdapter: (provider: Provider) => Promise<void>;
+  loadModels: (accountId: string, refresh?: boolean) => Promise<void>;
   saveAgent: (
     id: string | null,
-    fields: { name: string; accountId: string; instructions: string; workingDir: string },
+    fields: { name: string; accountId: string; instructions: string; workingDir: string; model: string },
   ) => Promise<Agent>;
   deleteAgent: (id: string) => Promise<void>;
 };
@@ -45,7 +59,8 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   statuses: {},
   logins: {},
   runtime: null,
-  install: { lines: [], running: false, error: null },
+  install: { claude: idleInstall, codex: idleInstall },
+  models: {},
 
   async load() {
     const [accounts, agents] = await Promise.all([commands.listAccounts(), commands.listAgents()]);
@@ -66,7 +81,14 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
       set((s) => ({
         statuses: {
           ...s.statuses,
-          [accountId]: { accountId, state: "error", email: null, plan: null, detail: errorMessage(error) },
+          [accountId]: {
+            accountId,
+            state: "error",
+            email: null,
+            plan: null,
+            method: null,
+            detail: errorMessage(error),
+          },
         },
       }));
     }
@@ -75,14 +97,20 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   async refreshRuntime() {
     try {
       const runtime = await commands.runtimeStatus();
-      set((s) => ({ runtime, install: { ...s.install, running: runtime.installing } }));
+      set((s) => {
+        const install = { ...s.install };
+        for (const adapter of runtime.adapters) {
+          install[adapter.provider] = { ...install[adapter.provider], running: adapter.installing };
+        }
+        return { runtime, install };
+      });
     } catch {
       // Shown as "checking" until the next refresh.
     }
   },
 
-  async createAccount(label, shared) {
-    const account = await commands.createAccount(label, shared);
+  async createAccount(provider, label, shared) {
+    const account = await commands.createAccount(provider, label, shared);
     set((s) => ({ accounts: [...s.accounts, account] }));
     void get().refreshStatus(account.id);
     return account;
@@ -121,22 +149,47 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
 
   async signOut(id) {
     await commands.signOutAccount(id);
+    set((s) => {
+      const { [id]: _stale, ...models } = s.models;
+      return { models };
+    });
     await get().refreshStatus(id);
   },
 
-  async installAdapter() {
-    set({ install: { lines: [], running: true, error: null } });
+  async installAdapter(provider) {
+    set((s) => ({ install: { ...s.install, [provider]: { lines: [], running: true, error: null } } }));
     try {
-      await commands.installAdapter();
+      await commands.installAdapter(provider);
     } catch (error) {
-      set({ install: { lines: [], running: false, error: errorMessage(error) } });
+      set((s) => ({
+        install: { ...s.install, [provider]: { lines: [], running: false, error: errorMessage(error) } },
+      }));
     }
   },
 
-  async saveAgent(id, { name, accountId, instructions, workingDir }) {
+  async loadModels(accountId, refresh = false) {
+    const current = get().models[accountId];
+    if (current?.loading || (current && !current.error && !refresh)) return;
+    set((s) => ({
+      models: { ...s.models, [accountId]: { list: current?.list ?? [], loading: true, error: null } },
+    }));
+    try {
+      const list = await commands.listModels(accountId, refresh);
+      set((s) => ({ models: { ...s.models, [accountId]: { list, loading: false, error: null } } }));
+    } catch (error) {
+      set((s) => ({
+        models: {
+          ...s.models,
+          [accountId]: { list: current?.list ?? [], loading: false, error: errorMessage(error) },
+        },
+      }));
+    }
+  },
+
+  async saveAgent(id, { name, accountId, instructions, workingDir, model }) {
     const agent = id
-      ? await commands.updateAgent(id, name, accountId, instructions, workingDir)
-      : await commands.createAgent(name, accountId, instructions, workingDir);
+      ? await commands.updateAgent(id, name, accountId, instructions, workingDir, model)
+      : await commands.createAgent(name, accountId, instructions, workingDir, model);
     set((s) => ({ agents: [...s.agents.filter((a) => a.id !== agent.id), agent].sort(byName) }));
     return agent;
   },
@@ -156,16 +209,28 @@ export async function subscribeToWorkspace(): Promise<() => void> {
         const lines = payload.line ? [...login.lines, payload.line].slice(-LOG_LINES) : login.lines;
         return { logins: { ...s.logins, [payload.accountId]: { lines, running: !payload.finished } } };
       });
-      if (payload.finished) void useWorkspace.getState().refreshStatus(payload.accountId);
+      if (payload.finished) {
+        useWorkspace.setState((s) => {
+          const { [payload.accountId]: _stale, ...models } = s.models;
+          return { models };
+        });
+        void useWorkspace.getState().refreshStatus(payload.accountId);
+      }
     }),
     events.installProgress.listen(({ payload }) => {
-      useWorkspace.setState((s) => ({
-        install: {
-          lines: payload.line ? [...s.install.lines, payload.line].slice(-LOG_LINES) : s.install.lines,
-          running: !payload.finished,
-          error: payload.error ?? null,
-        },
-      }));
+      useWorkspace.setState((s) => {
+        const install = s.install[payload.provider];
+        return {
+          install: {
+            ...s.install,
+            [payload.provider]: {
+              lines: payload.line ? [...install.lines, payload.line].slice(-LOG_LINES) : install.lines,
+              running: !payload.finished,
+              error: payload.error ?? null,
+            },
+          },
+        };
+      });
       if (payload.finished) void useWorkspace.getState().refreshRuntime();
     }),
   ]);

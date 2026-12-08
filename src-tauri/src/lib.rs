@@ -41,6 +41,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             accounts::sign_out_account,
             accounts::runtime_status,
             accounts::install_adapter,
+            accounts::list_models,
             accounts::open_link,
             agents::list_agents,
             agents::default_working_dir,

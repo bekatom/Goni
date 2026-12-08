@@ -1,6 +1,6 @@
 //! Events the Rust side pushes to the UI. Typed in `ui/src/bindings.ts` as `events.*`.
 
-use goni_core::{Message, PermissionRequest};
+use goni_core::{Message, PermissionRequest, Provider};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
@@ -18,7 +18,7 @@ pub struct PermissionClosed {
     pub id: String,
 }
 
-/// Output of `claude auth login` for an account, line by line, then `finished`.
+/// Output of an account's sign-in (`claude auth login` or `codex login`), line by line, then `finished`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginProgress {
@@ -27,10 +27,11 @@ pub struct LoginProgress {
     pub finished: bool,
 }
 
-/// Output of installing the Claude adapter, line by line, then `finished` with an error if it failed.
+/// Output of installing a provider's adapter, line by line, then `finished` with an error if it failed.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallProgress {
+    pub provider: Provider,
     pub line: Option<String>,
     pub finished: bool,
     pub error: Option<String>,

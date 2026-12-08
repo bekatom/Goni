@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A tiny ACP agent for tests. Prompt text picks the behaviour:
 hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
-slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr."""
+slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr;
+model -> says the session's model. Sessions offer the models "default" and "fast"."""
 import json, sys
 
 def send(msg):
@@ -17,6 +18,12 @@ sessions = 0
 waiting = {}  # our request id -> (prompt request id, session)
 cancellable = {}  # session -> prompt request id
 next_id = 1000
+MODELS = ["default", "fast"]
+models = {}  # session -> model
+
+def model_options(session):
+    return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": models[session],
+             "options": [{"value": m, "name": m.title()} for m in MODELS]}]
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -26,7 +33,16 @@ for line in sys.stdin:
     elif method == "session/new":
         sessions += 1
         prompt = (params.get("_meta") or {}).get("systemPrompt", {}).get("append", "")
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": f"s{sessions}:{prompt}"}})
+        session = f"s{sessions}:{prompt}"
+        models[session] = "default"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
+    elif method == "session/set_config_option":
+        session, value = params["sessionId"], params["value"]
+        if params["configId"] != "model" or value not in MODELS:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown model {value}"}})
+        else:
+            models[session] = value
+            send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": model_options(session)}})
     elif method == "session/prompt":
         session = params["sessionId"]; text = params["prompt"][0]["text"]
         if "crash" in text:
@@ -39,6 +55,9 @@ for line in sys.stdin:
                 "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`"},
                 "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        elif "model" in text:
+            chunk(session, models[session])
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif "slow" in text:
             chunk(session, "working")
             cancellable[session] = mid

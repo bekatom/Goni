@@ -8,14 +8,15 @@ Claude and GPT agents run on your own subscriptions (several accounts at once) a
 
 ## Status
 
-Milestone 2 of 6: Claude agents. Add Claude accounts, create agents on them, and @mention
-agents in rooms; replies stream in with their tool steps and ask before running commands or editing files.
+Milestone 3 of 6, in progress: Claude and ChatGPT agents. Add Claude and ChatGPT accounts, create agents
+on them with the model you pick, and @mention agents in rooms; replies stream in with their tool steps and
+ask before running commands or editing files.
 
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |
 | 2 | Accounts + Claude agent over ACP | done |
-| 3 | Codex agent, several accounts and agents in parallel | next |
+| 3 | Codex agent, several accounts and agents in parallel | ChatGPT accounts and per-agent models done |
 | 4 | Agent-to-agent hand-off | |
 | 5 | Shared memory (MCP) | |
 | 6 | Search, command palette, signed macOS build | |
@@ -24,21 +25,26 @@ agents in rooms; replies stream in with their tool steps and ask before running 
 
 - Rust stable (`rustup`), Node 22+ and pnpm 9+
 - macOS 12+ (Windows and Linux later)
-- [Claude Code](https://claude.ai/install.sh) and a Claude Pro or Max plan, for agents
+- For Claude agents: [Claude Code](https://claude.ai/install.sh) and a Claude Pro or Max plan
+- For ChatGPT agents: a ChatGPT Plus, Pro or Team plan (the Codex CLI comes with Goni's adapter)
 
 ## Using agents
 
-1. **Accounts → Install** sets up the official Claude ACP adapter
-   (`@agentclientprotocol/claude-agent-acp`, pinned) in Goni's data folder.
-2. **Add account**: sign in with a Claude plan (`claude auth login` runs with its own
-   `CLAUDE_CONFIG_DIR`), or tick "Use this Mac's existing Claude Code login".
+1. **Accounts → Install** sets up each provider's official ACP adapter, pinned, in Goni's data folder:
+   `@agentclientprotocol/claude-agent-acp` for Claude and `@agentclientprotocol/codex-acp` (OpenAI Codex)
+   for ChatGPT.
+2. **Add account**: choose Claude or ChatGPT, then sign in in the browser. Claude runs
+   `claude auth login` with its own `CLAUDE_CONFIG_DIR`; ChatGPT runs `codex login` with its own
+   `CODEX_HOME`. Or tick "Use this Mac's existing … login" to reuse `~/.claude` or `~/.codex`.
    Add more accounts to run agents on several plans at once.
-3. **Agents → New agent**: a name (`@claude`), an account, a working folder, optional instructions.
+3. **Agents → New agent**: a name (`@claude`, `@gpt`), an account, a model, a working folder and optional
+   instructions. The model list comes from the account's adapter (what your plan offers); "Account
+   default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.
 4. In a room, write `@claude …`. One run per agent and room at a time; mention it again while it
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop
    button, or ⌘.
 
-Goni never reads or stores your Claude credentials: the `claude` CLI keeps them per account folder.
+Goni never reads or stores your credentials: the `claude` and `codex` CLIs keep them per account folder.
 
 ## Run
 
@@ -56,7 +62,7 @@ pnpm test         # Vitest (UI) + cargo test (core, store, bindings)
 pnpm lint         # Biome + rustfmt + clippy (-D warnings)
 pnpm format       # Biome + rustfmt, writing fixes
 pnpm bindings     # regenerate ui/src/bindings.ts from the Rust commands
-cargo run -p goni-agents --example smoke -- <runtime dir> <dir>   # one real prompt, uses your Claude plan
+cargo run -p goni-agents --example smoke -- <runtime dir> <dir> [claude|codex] [model]   # one real prompt on your plan
 pnpm build        # release .app and .dmg in target/release/bundle
 ```
 
@@ -65,7 +71,7 @@ pnpm build        # release .app and .dmg in target/release/bundle
 ```
 crates/core/     domain types + validation, @mention parsing (no I/O)
 crates/store/    SQLite (bundled, WAL, FTS5), migrations, rooms, messages, accounts, agents
-crates/agents/   ACP client over stdio, Claude sign-in, adapter install, agent process pool
+crates/agents/   ACP client over stdio, Claude and ChatGPT sign-in, adapter install, agent process pool
 src-tauri/       Tauri 2 app: typed commands, capability allow-list, window
 ui/              React 19 + TypeScript + Tailwind 4 (shadcn-style components)
 ```

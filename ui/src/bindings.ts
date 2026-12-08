@@ -29,32 +29,37 @@ export const commands = {
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
 	/**
-	 *  Adds a Claude account. `shared` uses this Mac's existing Claude login (`~/.claude`) instead
-	 *  of a new, separate sign-in.
+	 *  Adds an account. `shared` uses this Mac's existing login for the provider (`~/.claude` or
+	 *  `~/.codex`) instead of a new, separate sign-in.
 	 */
-	createAccount: (label: string, shared: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Account>("create_account", { label, shared }, options),
+	createAccount: (provider: Provider, label: string, shared: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Account>("create_account", { provider, label, shared }, options),
 	renameAccount: (id: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<Account>("rename_account", { id, label }, options),
 	/**
 	 *  Removes an account no agent uses. A separate sign-in is signed out and its folder deleted;
-	 *  the shared `~/.claude` login is left alone.
+	 *  a shared login (`~/.claude`, `~/.codex`) is left alone.
 	 */
 	deleteAccount: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_account", { id }, options),
-	/**  Starts `claude auth login` for an account. Output arrives as `LoginProgress` events. */
+	/**  Starts the provider's browser sign-in for an account. Output arrives as `LoginProgress` events. */
 	startLogin: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_login", { id }, options),
 	/**  Sends a pasted code (or other answer) to a running login. */
 	sendLoginInput: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("send_login_input", { id, text }, options),
 	cancelLogin: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_login", { id }, options),
 	signOutAccount: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out_account", { id }, options),
 	runtimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RuntimeStatus_Serialize>("runtime_status", undefined, options),
-	/**  Installs the pinned Claude adapter with npm. Output arrives as `InstallProgress` events. */
-	installAdapter: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_adapter", undefined, options),
+	/**  Installs a provider's pinned adapter with npm. Output arrives as `InstallProgress` events. */
+	installAdapter: (provider: Provider, options?: InvokeOptions) => __TAURI_INVOKE<null>("install_adapter", { provider }, options),
+	/**
+	 *  The models an account offers, as its adapter lists them. Starts the adapter briefly the first
+	 *  time; later calls use the cached list unless `refresh` is set.
+	 */
+	listModels: (accountId: string, refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ModelChoice_Serialize[]>("list_models", { accountId, refresh }, options),
 	/**  Opens a sign-in or help page in the default browser. Only https links to known hosts. */
 	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
-	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent[]>("list_agents", undefined, options),
+	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize[]>("list_agents", undefined, options),
 	defaultWorkingDir: (options?: InvokeOptions) => __TAURI_INVOKE<string>("default_working_dir", undefined, options),
-	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent>("create_agent", { name, accountId, instructions, workingDir }, options),
-	/**  Saves an agent. Its process restarts with the new settings on its next run. */
-	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent>("update_agent", { id, name, accountId, instructions, workingDir }, options),
+	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { name, accountId, instructions, workingDir, model }, options),
+	/**  Saves an agent. Its process restarts with the new settings (and model) on its next run. */
+	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model }, options),
 	/**  Deletes an agent and stops it. Its messages stay in their rooms. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
 };
@@ -71,7 +76,7 @@ export const events = {
 
 /* Types */
 /**
- *  One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`).
+ *  One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
  *  Goni never reads or stores the provider's tokens; the provider's CLI owns them.
  */
 export type Account = {
@@ -99,6 +104,8 @@ export type AccountStatus_Deserialize = {
 	email?: string | null,
 	/**  e.g. "max", "pro". */
 	plan?: string | null,
+	/**  How it is signed in, when the CLI says, e.g. "ChatGPT". */
+	method?: string | null,
 	detail?: string | null,
 };
 
@@ -109,6 +116,8 @@ export type AccountStatus_Serialize = {
 	email: string | null,
 	/**  e.g. "max", "pro". */
 	plan: string | null,
+	/**  How it is signed in, when the CLI says, e.g. "ChatGPT". */
+	method: string | null,
 	detail: string | null,
 };
 
@@ -118,8 +127,19 @@ export type ActiveRun = {
 	roomId: string,
 };
 
+/**  One provider's adapter. */
+export type AdapterStatus = {
+	provider: Provider,
+	installed: boolean,
+	version: string,
+	installing: boolean,
+};
+
 /**  An AI member of rooms, bound to one account. */
-export type Agent = {
+export type Agent = Agent_Serialize | Agent_Deserialize;
+
+/**  An AI member of rooms, bound to one account. */
+export type Agent_Deserialize = {
 	id: string,
 	/**  The @handle, e.g. `claude` or `reviewer`. */
 	name: string,
@@ -128,6 +148,23 @@ export type Agent = {
 	instructions: string,
 	/**  Folder the agent works in (its tools read and edit files here). */
 	workingDir: string,
+	/**  Model id the agent asks its provider for; `None` uses the account's default. */
+	model?: string | null,
+	createdAt: number,
+};
+
+/**  An AI member of rooms, bound to one account. */
+export type Agent_Serialize = {
+	id: string,
+	/**  The @handle, e.g. `claude` or `reviewer`. */
+	name: string,
+	accountId: string,
+	/**  Extra instructions added to the agent's system prompt. */
+	instructions: string,
+	/**  Folder the agent works in (its tools read and edit files here). */
+	workingDir: string,
+	/**  Model id the agent asks its provider for; `None` uses the account's default. */
+	model: string | null,
 	createdAt: number,
 };
 
@@ -142,34 +179,36 @@ export type CommandError = {
 
 export type ErrorKind = "invalid" | "notFound" | "internal";
 
-/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+/**  Output of installing a provider's adapter, line by line, then `finished` with an error if it failed. */
 export type InstallProgress = InstallProgress_Serialize | InstallProgress_Deserialize;
 
-/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+/**  Output of installing a provider's adapter, line by line, then `finished` with an error if it failed. */
 export type InstallProgress_Deserialize = {
+	provider: Provider,
 	line?: string | null,
 	finished: boolean,
 	error?: string | null,
 };
 
-/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+/**  Output of installing a provider's adapter, line by line, then `finished` with an error if it failed. */
 export type InstallProgress_Serialize = {
+	provider: Provider,
 	line: string | null,
 	finished: boolean,
 	error: string | null,
 };
 
-/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+/**  Output of an account's sign-in (`claude auth login` or `codex login`), line by line, then `finished`. */
 export type LoginProgress = LoginProgress_Serialize | LoginProgress_Deserialize;
 
-/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+/**  Output of an account's sign-in (`claude auth login` or `codex login`), line by line, then `finished`. */
 export type LoginProgress_Deserialize = {
 	accountId: string,
 	line?: string | null,
 	finished: boolean,
 };
 
-/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+/**  Output of an account's sign-in (`claude auth login` or `codex login`), line by line, then `finished`. */
 export type LoginProgress_Serialize = {
 	accountId: string,
 	line: string | null,
@@ -219,6 +258,25 @@ export type Message_Serialize = {
 	error: string | null,
 };
 
+/**  A model an account offers, as its agent adapter lists it. */
+export type ModelChoice = ModelChoice_Serialize | ModelChoice_Deserialize;
+
+/**  A model an account offers, as its agent adapter lists it. */
+export type ModelChoice_Deserialize = {
+	/**  What Goni stores on the agent and sends back to the adapter. */
+	id: string,
+	name: string,
+	description?: string | null,
+};
+
+/**  A model an account offers, as its agent adapter lists it. */
+export type ModelChoice_Serialize = {
+	/**  What Goni stores on the agent and sends back to the adapter. */
+	id: string,
+	name: string,
+	description: string | null,
+};
+
 export type PermissionClosed = {
 	id: string,
 };
@@ -245,7 +303,11 @@ export type PermissionRequest = {
 export type PermissionRequested = PermissionRequest;
 
 /**  Which subscription an account signs in to. */
-export type Provider = "claude";
+export type Provider = 
+/**  A Claude subscription, through Claude Code. */
+"claude" | 
+/**  A ChatGPT subscription, through OpenAI Codex. */
+"codex";
 
 export type Room = {
 	id: string,
@@ -266,22 +328,20 @@ export type RuntimeStatus = RuntimeStatus_Serialize | RuntimeStatus_Deserialize;
 
 /**  What Goni needs installed to run agents. */
 export type RuntimeStatus_Deserialize = {
+	/**  Claude accounts need Claude Code; ChatGPT accounts use the CLI bundled with their adapter. */
 	claudeCli: boolean,
 	/**  `None` when Node.js is fine, else what is wrong. */
 	nodeProblem?: string | null,
-	adapterInstalled: boolean,
-	adapterVersion: string,
-	installing: boolean,
+	adapters: AdapterStatus[],
 };
 
 /**  What Goni needs installed to run agents. */
 export type RuntimeStatus_Serialize = {
+	/**  Claude accounts need Claude Code; ChatGPT accounts use the CLI bundled with their adapter. */
 	claudeCli: boolean,
 	/**  `None` when Node.js is fine, else what is wrong. */
 	nodeProblem: string | null,
-	adapterInstalled: boolean,
-	adapterVersion: string,
-	installing: boolean,
+	adapters: AdapterStatus[],
 };
 
 export type StepStatus = "pending" | "inProgress" | "completed" | "failed";

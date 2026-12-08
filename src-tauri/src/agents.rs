@@ -1,6 +1,7 @@
 //! Agent commands: create, edit and delete agents.
 
 use goni_core::Agent;
+use goni_store::AgentInput;
 use tauri::State;
 
 use crate::error::CommandError;
@@ -29,11 +30,13 @@ pub async fn create_agent(
     account_id: String,
     instructions: String,
     working_dir: String,
+    model: String,
 ) -> Result<Agent, CommandError> {
-    with_store(&state.store, move |s| s.create_agent(&name, &account_id, &instructions, &working_dir)).await
+    let input = AgentInput { name, account_id, instructions, working_dir, model };
+    with_store(&state.store, move |s| s.create_agent(&input)).await
 }
 
-/// Saves an agent. Its process restarts with the new settings on its next run.
+/// Saves an agent. Its process restarts with the new settings (and model) on its next run.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_agent(
@@ -43,8 +46,10 @@ pub async fn update_agent(
     account_id: String,
     instructions: String,
     working_dir: String,
+    model: String,
 ) -> Result<Agent, CommandError> {
-    with_store(&state.store, move |s| s.update_agent(&id, &name, &account_id, &instructions, &working_dir)).await
+    let input = AgentInput { name, account_id, instructions, working_dir, model };
+    with_store(&state.store, move |s| s.update_agent(&id, &input)).await
 }
 
 /// Deletes an agent and stops it. Its messages stay in their rooms.

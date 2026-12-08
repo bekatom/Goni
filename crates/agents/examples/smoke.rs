@@ -1,17 +1,18 @@
-//! End-to-end check against the real Claude adapter, with this Mac's Claude login.
+//! End-to-end check against a real adapter, with this Mac's own login (`~/.claude` or `~/.codex`).
 //!
-//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir>
+//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir> [claude|codex] [model]
 //!
-//! Installs the adapter into <runtime dir> if needed, then asks Claude for a one-word reply.
-//! Uses a little of the signed-in plan's usage. Any permission request is declined.
+//! Installs the adapter into <runtime dir> if needed, lists the account's models, then asks for a
+//! one-word reply. Uses a little of the signed-in plan's usage. Any permission request is declined.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use goni_agents::account::{self, AccountConfig, ConfigDir};
 use goni_agents::acp::ProcessSpec;
 use goni_agents::adapter;
-use goni_agents::claude::{self, ConfigDir};
-use goni_agents::pool::{AgentPool, AgentSpec, RunEvent};
+use goni_agents::pool::{AgentPool, AgentSpec, RunEvent, list_models};
+use goni_core::Provider;
 use tokio::sync::mpsc;
 
 #[tokio::main(flavor = "multi_thread")]
@@ -19,21 +20,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let runtime_dir = PathBuf::from(args.next().ok_or("missing runtime dir")?);
     let cwd = PathBuf::from(args.next().ok_or("missing working dir")?);
+    let provider = Provider::parse(&args.next().unwrap_or_else(|| "claude".into())).ok_or("unknown provider")?;
+    let model = args.next();
+    let config = AccountConfig { provider, dir: ConfigDir::Shared };
+    let adapter = adapter::for_provider(provider);
 
-    let status = claude::auth_status(&ConfigDir::Shared).await?;
-    println!("signed in: {} (plan: {:?})", status.logged_in, status.subscription_type);
-
-    if adapter::installed_entry(&runtime_dir).is_none() {
-        println!("installing adapter…");
-        adapter::install(&runtime_dir, |line| println!("  npm: {line}")).await?;
+    if adapter.installed_entry(&runtime_dir).is_none() {
+        println!("installing {} adapter…", adapter.name);
+        adapter::install(adapter, &runtime_dir, |line| println!("  npm: {line}")).await?;
     }
-    let (program, args) = adapter::command(&runtime_dir).ok_or("adapter not runnable")?;
+    let status = account::auth_status(&config, &runtime_dir).await?;
+    println!("signed in: {} ({:?}, plan {:?})", status.logged_in, status.method, status.plan);
+
+    let (program, args) = adapter.command(&runtime_dir).ok_or("adapter not runnable")?;
     std::fs::create_dir_all(&cwd)?;
+    let process = ProcessSpec { program, args, env: config.env(), cwd: cwd.clone() };
+    let models = list_models(&process, provider, &cwd).await?;
+    println!("models: {:?}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     let spec = AgentSpec {
         agent_id: "smoke".into(),
-        process: ProcessSpec { program, args, env: ConfigDir::Shared.env(), cwd: cwd.clone() },
+        provider,
+        process,
         cwd,
         system_prompt: "You are @smoke, a test agent in Goni. Do not use tools.".into(),
+        model,
     };
 
     let pool = Arc::new(AgentPool::new());

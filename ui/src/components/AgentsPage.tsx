@@ -1,4 +1,4 @@
-import { Bot, Pencil, Plus, Trash2 } from "lucide-react";
+import { Bot, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { commands } from "@/bindings";
 import { EmptyState, Page } from "@/components/Page";
@@ -9,7 +9,7 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import type { Agent } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
-import { useWorkspace } from "@/state/workspace";
+import { providerName, useWorkspace } from "@/state/workspace";
 
 export function AgentsPage() {
   const agents = useWorkspace((s) => s.agents);
@@ -28,7 +28,10 @@ export function AgentsPage() {
     <Page title="Agents" actions={agents.length > 0 ? add : undefined}>
       {agents.length === 0 ? (
         <EmptyState icon={<Bot />} title="No agents yet">
-          <p>An agent is a Claude teammate you @mention in rooms. Each one runs on one of your accounts.</p>
+          <p>
+            An agent is a Claude or ChatGPT teammate you @mention in rooms. Each one runs on one of your
+            accounts, with the model you pick.
+          </p>
           {accounts.length === 0 ? (
             <Button className="mt-4" onClick={() => setView("accounts")}>
               Add an account first
@@ -72,7 +75,8 @@ function AgentRow({ agent, onEdit, onDelete }: { agent: Agent; onEdit: () => voi
           />
         </div>
         <p className="truncate text-[12px] text-muted-foreground">
-          {account?.label ?? "Missing account"} · {agent.workingDir}
+          {account ? `${account.label} (${providerName(account.provider)})` : "Missing account"} ·{" "}
+          {agent.model ?? "default model"} · {agent.workingDir}
           {agent.instructions && ` · ${agent.instructions}`}
         </p>
       </div>
@@ -97,6 +101,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
   const [accountId, setAccountId] = useState("");
   const [workingDir, setWorkingDir] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [model, setModel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -108,10 +113,14 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
       setAccountId(editing.accountId);
       setWorkingDir(editing.workingDir);
       setInstructions(editing.instructions);
+      setModel(editing.model ?? "");
     } else {
-      setName(agents.some((a) => a.name === "claude") ? "" : "claude");
-      setAccountId(accounts[0]?.id ?? "");
+      const first = accounts[0];
+      const suggested = first?.provider === "codex" ? "gpt" : "claude";
+      setName(agents.some((a) => a.name === suggested) ? "" : suggested);
+      setAccountId(first?.id ?? "");
       setInstructions("");
+      setModel("");
       commands.defaultWorkingDir().then(setWorkingDir, () => setWorkingDir("~/Goni"));
     }
   }, [agent, editing, accounts, agents]);
@@ -120,7 +129,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
     event.preventDefault();
     setSaving(true);
     try {
-      await saveAgent(editing?.id ?? null, { name, accountId, instructions, workingDir });
+      await saveAgent(editing?.id ?? null, { name, accountId, instructions, workingDir, model });
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -155,14 +164,23 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
         </div>
         <div>
           <Label htmlFor="agent-account">Account</Label>
-          <Select id="agent-account" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+          <Select
+            id="agent-account"
+            value={accountId}
+            onChange={(e) => {
+              setAccountId(e.target.value);
+              // Models differ between accounts (and providers); start from the default.
+              setModel("");
+            }}
+          >
             {accounts.map((account) => (
               <option key={account.id} value={account.id}>
-                {account.label}
+                {account.label} ({providerName(account.provider)})
               </option>
             ))}
           </Select>
         </div>
+        {accountId && <ModelField accountId={accountId} value={model} onChange={setModel} />}
         <div>
           <Label htmlFor="agent-dir">Working folder</Label>
           <Input
@@ -201,6 +219,88 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** The models the account offers, from its adapter, plus "Account default". */
+function ModelField({
+  accountId,
+  value,
+  onChange,
+}: {
+  accountId: string;
+  value: string;
+  onChange: (model: string) => void;
+}) {
+  const models = useWorkspace((s) => s.models[accountId]);
+  const loadModels = useWorkspace((s) => s.loadModels);
+
+  useEffect(() => {
+    void loadModels(accountId);
+  }, [accountId, loadModels]);
+
+  const list = models?.list ?? [];
+  // The account's own "default" entry is what a blank model already means.
+  const choices = list.filter((m) => m.id !== "default");
+  const defaultInfo = list.find((m) => m.id === "default");
+  const unlisted = value && !choices.some((m) => m.id === value);
+  const loading = !models || models.loading;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between">
+        <Label htmlFor="agent-model">Model</Label>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-6"
+          title="Reload models"
+          disabled={loading}
+          onClick={() => void loadModels(accountId, true)}
+        >
+          <RefreshCw className={loading ? "animate-spin" : undefined} />
+          <span className="sr-only">Reload models</span>
+        </Button>
+      </div>
+      {models?.error && choices.length === 0 ? (
+        <>
+          <Input
+            id="agent-model"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder="Account default"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <p className="mt-1 text-[12px] text-destructive">{models.error} You can still type a model id.</p>
+        </>
+      ) : (
+        <>
+          <Select
+            id="agent-model"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            disabled={loading}
+          >
+            <option value="">
+              {loading
+                ? "Loading models…"
+                : `Account default${defaultInfo?.description ? ` (${defaultInfo.description})` : ""}`}
+            </option>
+            {choices.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+                {m.description ? ` — ${m.description}` : ""}
+              </option>
+            ))}
+            {unlisted && <option value={value}>{value} (not offered now)</option>}
+          </Select>
+          <p className="mt-1 text-[12px] text-muted-foreground">
+            The models this account's plan offers. Changing it restarts the agent on its next reply.
+          </p>
+        </>
+      )}
+    </div>
   );
 }
 
