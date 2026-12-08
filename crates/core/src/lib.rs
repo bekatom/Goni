@@ -35,6 +35,59 @@ pub enum Author {
     Agent { id: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MessageStatus {
+    /// Finished, or written by me.
+    Complete,
+    /// An agent is still writing it.
+    Streaming,
+    /// Stopped by me before the agent finished.
+    Cancelled,
+    /// The agent failed; `error` says why.
+    Failed,
+}
+
+impl MessageStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Streaming => "streaming",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "streaming" => Self::Streaming,
+            "cancelled" => Self::Cancelled,
+            "failed" => Self::Failed,
+            _ => Self::Complete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+}
+
+/// One tool call an agent made while writing a message (read a file, run a command, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolStep {
+    pub id: String,
+    pub title: String,
+    /// ACP tool kind: read, edit, delete, move, search, execute, think, fetch, other.
+    pub kind: String,
+    pub status: StepStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -42,6 +95,87 @@ pub struct Message {
     pub room_id: String,
     pub author: Author,
     pub body: String,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: TimestampMs,
+    pub status: MessageStatus,
+    pub steps: Vec<ToolStep>,
+    pub error: Option<String>,
+}
+
+/// An agent asks before doing something (run a command, edit a file). Shown as a card under
+/// the agent's message until I pick an option or the run ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequest {
+    pub id: String,
+    pub message_id: String,
+    pub room_id: String,
+    pub title: String,
+    pub options: Vec<PermissionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    /// ACP kind: allow_once, allow_always, reject_once, reject_always.
+    pub kind: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Accounts and agents
+
+/// Which subscription an account signs in to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Provider {
+    Claude,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+}
+
+/// One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`).
+/// Goni never reads or stores the provider's tokens; the provider's CLI owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub provider: Provider,
+    pub label: String,
+    pub config_dir: String,
+    /// True when the account uses the CLI's default directory (e.g. `~/.claude`), shared with
+    /// the provider's own apps; Goni then never deletes that directory.
+    pub shared_config: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: TimestampMs,
+}
+
+/// An AI member of rooms, bound to one account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Agent {
+    pub id: String,
+    /// The @handle, e.g. `claude` or `reviewer`.
+    pub name: String,
+    pub account_id: String,
+    /// Extra instructions added to the agent's system prompt.
+    pub instructions: String,
+    /// Folder the agent works in (its tools read and edit files here).
+    pub working_dir: String,
     #[specta(type = specta_typescript::Number)]
     pub created_at: TimestampMs,
 }
@@ -52,7 +186,16 @@ pub enum ValidationError {
     Empty { field: &'static str },
     #[error("{field} is longer than {max} characters")]
     TooLong { field: &'static str, max: usize },
+    #[error("{field} {reason}")]
+    Format { field: &'static str, reason: &'static str },
 }
+
+/// Longest account label, in characters.
+pub const ACCOUNT_LABEL_MAX: usize = 60;
+/// Agent handles: 2–32 characters.
+pub const AGENT_NAME_MAX: usize = 32;
+/// Longest agent instructions, in characters.
+pub const AGENT_INSTRUCTIONS_MAX: usize = 8_000;
 
 fn check(field: &'static str, value: &str, max: usize, allow_empty: bool) -> Result<String, ValidationError> {
     let trimmed = value.trim();
@@ -88,6 +231,65 @@ pub fn message_body(value: &str) -> Result<String, ValidationError> {
     Ok(body.to_owned())
 }
 
+pub fn account_label(value: &str) -> Result<String, ValidationError> {
+    check("Account name", value, ACCOUNT_LABEL_MAX, false)
+}
+
+pub fn agent_instructions(value: &str) -> Result<String, ValidationError> {
+    check("Instructions", value, AGENT_INSTRUCTIONS_MAX, true)
+}
+
+fn is_handle_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+}
+
+/// An agent handle: lowercase letters, digits, `-` and `_`, starting with a letter, 2–32 long.
+/// Input is trimmed, a leading `@` dropped and letters lowercased.
+pub fn agent_name(value: &str) -> Result<String, ValidationError> {
+    let name = value.trim().trim_start_matches('@').to_ascii_lowercase();
+    if name.is_empty() {
+        return Err(ValidationError::Empty { field: "Name" });
+    }
+    if name.len() < 2 || name.len() > AGENT_NAME_MAX {
+        return Err(ValidationError::Format { field: "Name", reason: "must be 2 to 32 characters" });
+    }
+    if !name.starts_with(|c: char| c.is_ascii_lowercase()) || !name.chars().all(is_handle_char) {
+        return Err(ValidationError::Format {
+            field: "Name",
+            reason: "must start with a letter and use only a-z, 0-9, - and _",
+        });
+    }
+    Ok(name)
+}
+
+/// The agent handles @mentioned in `body`, in order of first mention, without duplicates.
+/// A mention starts at the beginning or after a character that cannot be part of a word or
+/// email address, so `me@claude.ai` does not mention `@claude`.
+pub fn mentions(body: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let chars: Vec<char> = body.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let preceded_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '.' | '_' | '-' | '@'));
+        if chars[i] == '@' && preceded_ok {
+            let start = i + 1;
+            let mut end = start;
+            while end < chars.len() && is_handle_char(chars[end].to_ascii_lowercase()) {
+                end += 1;
+            }
+            let handle: String = chars[start..end].iter().collect::<String>().to_ascii_lowercase();
+            let handle = handle.trim_end_matches(['-', '_']).to_owned();
+            if agent_name(&handle).is_ok() && !found.contains(&handle) {
+                found.push(handle);
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +316,32 @@ mod tests {
     fn message_keeps_indentation() {
         assert_eq!(message_body("\n    let x = 1;\n  \n").unwrap(), "    let x = 1;");
         assert!(message_body(" \n\t ").is_err());
+    }
+
+    #[test]
+    fn agent_names() {
+        assert_eq!(agent_name(" @Claude ").unwrap(), "claude");
+        assert_eq!(agent_name("code-reviewer_2").unwrap(), "code-reviewer_2");
+        assert!(agent_name("c").is_err());
+        assert!(agent_name("2fast").is_err());
+        assert!(agent_name("no spaces").is_err());
+        assert!(agent_name("ზოგადი").is_err());
+    }
+
+    #[test]
+    fn finds_mentions() {
+        assert_eq!(mentions("@claude can you and @GPT-5 review? @claude"), ["claude", "gpt-5"]);
+        assert_eq!(mentions("ping @reviewer, then (@writer)."), ["reviewer", "writer"]);
+        assert!(mentions("mail me@claude.ai or @x or @ alone").is_empty());
+        assert_eq!(mentions("@claude-"), ["claude"]);
+    }
+
+    #[test]
+    fn status_round_trips() {
+        for status in
+            [MessageStatus::Complete, MessageStatus::Streaming, MessageStatus::Cancelled, MessageStatus::Failed]
+        {
+            assert_eq!(MessageStatus::parse(status.as_str()), status);
+        }
     }
 }

@@ -1,49 +1,26 @@
-//! Typed commands the UI may call. Each one is also listed in `build.rs` and allowed in
-//! `capabilities/default.json`; anything not listed there is refused by Tauri.
+//! Typed commands for rooms, messages and runs. Each command is also listed in `build.rs` and
+//! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
-use std::sync::{Arc, Mutex};
-
-use goni_core::{Author, Message, Room};
+use goni_core::{Author, Message, PermissionRequest, Room};
 use goni_store::Store;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_specta::Event;
 
 use crate::error::CommandError;
-
-pub struct AppState {
-    store: Arc<Mutex<Store>>,
-}
-
-impl AppState {
-    pub fn new(store: Store) -> Self {
-        Self { store: Arc::new(Mutex::new(store)) }
-    }
-}
-
-/// Runs `f` with the store on a blocking thread, so SQLite never stalls the UI thread.
-async fn with_store<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, CommandError>
-where
-    T: Send + 'static,
-    F: FnOnce(&Store) -> Result<T, goni_store::StoreError> + Send + 'static,
-{
-    let store = Arc::clone(&state.store);
-    tauri::async_runtime::spawn_blocking(move || {
-        let guard = store.lock().map_err(|_| CommandError::internal("store lock poisoned"))?;
-        f(&guard).map_err(CommandError::from)
-    })
-    .await
-    .map_err(|e| CommandError::internal(format!("store task failed: {e}")))?
-}
+use crate::events::{ActiveRun, MessageChanged};
+use crate::runner;
+use crate::state::{AppState, with_store};
 
 #[tauri::command]
 #[specta::specta]
 pub async fn list_rooms(state: State<'_, AppState>) -> Result<Vec<Room>, CommandError> {
-    with_store(&state, Store::list_rooms).await
+    with_store(&state.store, Store::list_rooms).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn create_room(state: State<'_, AppState>, name: String, topic: String) -> Result<Room, CommandError> {
-    with_store(&state, move |s| s.create_room(&name, &topic)).await
+    with_store(&state.store, move |s| s.create_room(&name, &topic)).await
 }
 
 #[tauri::command]
@@ -54,13 +31,14 @@ pub async fn update_room(
     name: String,
     topic: String,
 ) -> Result<Room, CommandError> {
-    with_store(&state, move |s| s.update_room(&id, &name, &topic)).await
+    with_store(&state.store, move |s| s.update_room(&id, &name, &topic)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_room(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
-    with_store(&state, move |s| s.delete_room(&id)).await
+pub async fn delete_room(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    runner::cancel_room(&app, &id).await;
+    with_store(&state.store, move |s| s.delete_room(&id)).await
 }
 
 #[tauri::command]
@@ -71,18 +49,67 @@ pub async fn list_messages(
     before: Option<String>,
     limit: u32,
 ) -> Result<Vec<Message>, CommandError> {
-    with_store(&state, move |s| s.list_messages(&room_id, before.as_deref(), limit)).await
+    with_store(&state.store, move |s| s.list_messages(&room_id, before.as_deref(), limit)).await
 }
 
-/// Posts a message as me. Agents post through their own path (milestone 2).
+/// Posts a message as me, and starts a run for every agent it @mentions.
 #[tauri::command]
 #[specta::specta]
-pub async fn post_message(state: State<'_, AppState>, room_id: String, body: String) -> Result<Message, CommandError> {
-    with_store(&state, move |s| s.post_message(&room_id, &Author::Me, &body)).await
+pub async fn post_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: String,
+    body: String,
+) -> Result<Message, CommandError> {
+    let message = with_store(&state.store, move |s| s.post_message(&room_id, &Author::Me, &body)).await?;
+    let _ = MessageChanged(message.clone()).emit(&app);
+    runner::on_my_message(&app, &message).await;
+    Ok(message)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn search_messages(state: State<'_, AppState>, query: String) -> Result<Vec<Message>, CommandError> {
-    with_store(&state, move |s| s.search_messages(&query, 50)).await
+    with_store(&state.store, move |s| s.search_messages(&query, 50)).await
+}
+
+/// Agents working right now.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<ActiveRun>, CommandError> {
+    Ok(state.runs.active())
+}
+
+/// Permission cards waiting for an answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_permissions(state: State<'_, AppState>) -> Result<Vec<PermissionRequest>, CommandError> {
+    Ok(state.runs.permissions())
+}
+
+/// Answers a permission card: an option id, or `None` to decline.
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_permission(
+    app: AppHandle,
+    permission_id: String,
+    option_id: Option<String>,
+) -> Result<bool, CommandError> {
+    Ok(runner::respond_permission(&app, &permission_id, option_id.as_deref()))
+}
+
+/// Asks the agent writing this message to stop.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_message(app: AppHandle, message_id: String) -> Result<(), CommandError> {
+    runner::cancel_message(&app, &message_id).await;
+    Ok(())
+}
+
+/// Asks every agent working in the room to stop.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_room(app: AppHandle, room_id: String) -> Result<(), CommandError> {
+    runner::cancel_room(&app, &room_id).await;
+    Ok(())
 }

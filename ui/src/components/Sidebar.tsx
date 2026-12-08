@@ -1,9 +1,11 @@
 import { Bot, Brain, Hash, Moon, Plus, Settings, Sun, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
+import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
 import { useTheme } from "@/state/theme";
+import { useWorkspace } from "@/state/workspace";
 
 type Props = { onNewRoom: () => void };
 
@@ -14,6 +16,9 @@ export function Sidebar({ onNewRoom }: Props) {
   const selectedRoomId = useApp((s) => s.selectedRoomId);
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
+  const agents = useWorkspace((s) => s.agents);
+  const activeRuns = useApp((s) => s.activeRuns);
+  const busyAgents = new Set(activeRuns.map((r) => r.agentId));
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
@@ -57,14 +62,44 @@ export function Sidebar({ onNewRoom }: Props) {
           )}
         </ul>
 
-        <SectionHeader>Direct messages</SectionHeader>
-        <p className="px-2 py-1 text-[13px] text-muted-foreground">Add an agent to message it directly.</p>
+        <SectionHeader
+          action={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6"
+              onClick={() => setView("agents")}
+              title="Manage agents"
+            >
+              <Plus />
+              <span className="sr-only">Manage agents</span>
+            </Button>
+          }
+        >
+          Agents
+        </SectionHeader>
+        <ul className="space-y-px">
+          {agents.map((agent) => (
+            <li key={agent.id}>
+              <NavItem active={false} onClick={() => setView("agents")} icon={<Bot />}>
+                <span className="flex items-center gap-2">
+                  {agent.name}
+                  {busyAgents.has(agent.id) && <StatusDot tone="busy" label="Working" />}
+                </span>
+              </NavItem>
+            </li>
+          ))}
+          {agents.length === 0 && (
+            <li>
+              <NavItem active={view === "agents"} onClick={() => setView("agents")} icon={<Bot />}>
+                <span className="text-muted-foreground">Add an agent</span>
+              </NavItem>
+            </li>
+          )}
+        </ul>
 
         <SectionHeader>Workspace</SectionHeader>
         <ul className="space-y-px">
-          <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
-            Agents
-          </ViewItem>
           <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
             Memory
           </ViewItem>

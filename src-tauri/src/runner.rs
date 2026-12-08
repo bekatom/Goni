@@ -1,0 +1,491 @@
+//! Turns @mentions into agent runs: one run at a time per agent and room, a reply message that
+//! streams into the room, permission cards, and stopping.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use goni_agents::acp::ProcessSpec;
+use goni_agents::pool::{AgentSpec, Outcome, RunEvent};
+use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+use tokio::sync::mpsc;
+
+use crate::events::{ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RunsChanged};
+use crate::state::{AppState, config_dir, expand_home, with_store};
+
+/// How many unseen room messages an agent gets with each prompt.
+const CONTEXT_LIMIT: u32 = 30;
+/// How often a streaming message is pushed to the UI, and saved.
+const EMIT_EVERY: Duration = Duration::from_millis(50);
+const SAVE_EVERY: Duration = Duration::from_millis(750);
+
+#[derive(Default)]
+pub struct Runs {
+    inner: Mutex<RunsInner>,
+}
+
+#[derive(Default)]
+struct RunsInner {
+    /// (agent id, room id) → the run in progress.
+    active: HashMap<(String, String), ActiveRunState>,
+    /// Pending permission cards, so the UI can reload them.
+    permissions: HashMap<String, PermissionRequest>,
+}
+
+struct ActiveRunState {
+    message_id: Option<String>,
+    /// Mentioned again while running: run once more with the new messages when this one ends.
+    again: bool,
+}
+
+impl Runs {
+    fn snapshot(&self) -> Vec<ActiveRun> {
+        self.inner
+            .lock()
+            .map(|r| {
+                r.active
+                    .iter()
+                    .filter_map(|((agent_id, room_id), run)| {
+                        Some(ActiveRun {
+                            message_id: run.message_id.clone()?,
+                            agent_id: agent_id.clone(),
+                            room_id: room_id.clone(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn active(&self) -> Vec<ActiveRun> {
+        self.snapshot()
+    }
+
+    pub fn permissions(&self) -> Vec<PermissionRequest> {
+        self.inner.lock().map(|r| r.permissions.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Claims the (agent, room) slot. False when a run is already going there (it is then
+    /// asked to run again when it ends).
+    fn claim(&self, agent_id: &str, room_id: &str) -> bool {
+        let Ok(mut inner) = self.inner.lock() else { return false };
+        let key = (agent_id.to_owned(), room_id.to_owned());
+        if let Some(run) = inner.active.get_mut(&key) {
+            run.again = true;
+            return false;
+        }
+        inner.active.insert(key, ActiveRunState { message_id: None, again: false });
+        true
+    }
+
+    fn set_message(&self, agent_id: &str, room_id: &str, message_id: &str) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), room_id.to_owned()))
+        {
+            run.message_id = Some(message_id.to_owned());
+        }
+    }
+
+    /// Releases the slot; true if the run should go again.
+    fn release(&self, agent_id: &str, room_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|mut inner| inner.active.remove(&(agent_id.to_owned(), room_id.to_owned())))
+            .is_some_and(|run| run.again)
+    }
+
+    /// Stops a queued re-run, so stopping really stops.
+    fn clear_again(&self, agent_id: &str, room_id: &str) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), room_id.to_owned()))
+        {
+            run.again = false;
+        }
+    }
+
+    pub fn find_by_message(&self, message_id: &str) -> Option<(String, String)> {
+        let inner = self.inner.lock().ok()?;
+        inner.active.iter().find(|(_, run)| run.message_id.as_deref() == Some(message_id)).map(|(k, _)| k.clone())
+    }
+
+    pub fn in_room(&self, room_id: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|r| r.active.keys().filter(|(_, room)| room == room_id).map(|(agent, _)| agent.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn emit_runs(app: &AppHandle, runs: &Runs) {
+    let _ = RunsChanged { active: runs.active() }.emit(app);
+}
+
+/// Starts a run for every agent @mentioned in a message I wrote.
+pub async fn on_my_message(app: &AppHandle, message: &Message) {
+    let names = goni_core::mentions(&message.body);
+    if names.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let Ok(agents) = with_store(&state.store, |s| s.list_agents()).await else { return };
+    for agent in agents.into_iter().filter(|a| names.contains(&a.name)) {
+        start(app.clone(), agent.id, message.room_id.clone());
+    }
+}
+
+/// Starts a run of `agent_id` in `room_id` unless one is going (then it runs again after).
+pub fn start(app: AppHandle, agent_id: String, room_id: String) {
+    let state = app.state::<AppState>();
+    if !state.runs.claim(&agent_id, &room_id) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        loop {
+            run_once(&app, &agent_id, &room_id).await;
+            let state = app.state::<AppState>();
+            let again = state.runs.release(&agent_id, &room_id);
+            emit_runs(&app, &state.runs);
+            if !again || !state.runs.claim(&agent_id, &room_id) {
+                break;
+            }
+        }
+    });
+}
+
+/// Asks the agent writing this message to stop.
+pub async fn cancel_message(app: &AppHandle, message_id: &str) {
+    let state = app.state::<AppState>();
+    if let Some((agent_id, room_id)) = state.runs.find_by_message(message_id) {
+        state.runs.clear_again(&agent_id, &room_id);
+        state.pool.cancel(&agent_id, &room_id).await;
+    }
+}
+
+/// Asks every agent working in this room to stop.
+pub async fn cancel_room(app: &AppHandle, room_id: &str) {
+    let state = app.state::<AppState>();
+    for agent_id in state.runs.in_room(room_id) {
+        state.runs.clear_again(&agent_id, room_id);
+        state.pool.cancel(&agent_id, room_id).await;
+    }
+}
+
+pub fn respond_permission(app: &AppHandle, permission_id: &str, option_id: Option<&str>) -> bool {
+    app.state::<AppState>().pool.respond_permission(permission_id, option_id)
+}
+
+async fn run_once(app: &AppHandle, agent_id: &str, room_id: &str) {
+    let state = app.state::<AppState>();
+    let store = Arc::clone(&state.store);
+    let (agent_id_owned, room_id_owned) = (agent_id.to_owned(), room_id.to_owned());
+    let loaded = with_store(&store, move |s| {
+        let agent = s.get_agent(&agent_id_owned)?;
+        let account = s.get_account(&agent.account_id)?;
+        let room = s.get_room(&room_id_owned)?;
+        let context = s.context_for_agent(&room_id_owned, &agent_id_owned, CONTEXT_LIMIT)?;
+        let agents = s.list_agents()?;
+        let reply = s.start_agent_message(&room_id_owned, &agent_id_owned)?;
+        Ok((agent, account, room, context, agents, reply))
+    })
+    .await;
+    let Ok((agent, account, room, context, agents, reply)) = loaded else {
+        tracing::warn!("could not start a run: agent, account or room is gone");
+        return;
+    };
+    state.runs.set_message(agent_id, room_id, &reply.id);
+    let _ = MessageChanged(reply.clone()).emit(app);
+    emit_runs(app, &state.runs);
+
+    let spec = match agent_spec(&state, &agent, &account) {
+        Ok(spec) => spec,
+        Err(error) => {
+            finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(error)).await;
+            return;
+        }
+    };
+    if let Err(error) = std::fs::create_dir_all(&spec.cwd) {
+        let detail = format!("Could not create the working folder {}: {error}", spec.cwd.display());
+        finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(detail)).await;
+        return;
+    }
+
+    let prompt = build_prompt(&agent, &room, &context, &agents);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
+    let outcome = state.pool.prompt(&spec, room_id, prompt, tx).await;
+    // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
+    let (body, steps) = progress.await.unwrap_or_default();
+
+    let (status, error) = match outcome {
+        Ok(Outcome::Completed) => (MessageStatus::Complete, None),
+        Ok(Outcome::Cancelled) => (MessageStatus::Cancelled, None),
+        Ok(Outcome::Stopped(reason)) => (MessageStatus::Complete, Some(stop_reason_text(&reason))),
+        Err(error) => (MessageStatus::Failed, Some(explain_error(&error.to_string()))),
+    };
+    finish(app, &reply.id, body, steps, status, error).await;
+}
+
+/// Collects a run's events into the reply, pushing it to the UI as it grows.
+async fn stream_progress(
+    app: AppHandle,
+    mut message: Message,
+    mut rx: mpsc::UnboundedReceiver<RunEvent>,
+) -> (String, Vec<ToolStep>) {
+    let state = app.state::<AppState>();
+    let mut emit_tick = tokio::time::interval(EMIT_EVERY);
+    let mut last_save = tokio::time::Instant::now();
+    let mut dirty = false;
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                let Some(event) = event else { break };
+                dirty |= apply(&app, &state, &mut message, event);
+            }
+            _ = emit_tick.tick(), if dirty => {
+                dirty = false;
+                let _ = MessageChanged(message.clone()).emit(&app);
+                if last_save.elapsed() >= SAVE_EVERY {
+                    last_save = tokio::time::Instant::now();
+                    let (id, body, steps) = (message.id.clone(), message.body.clone(), message.steps.clone());
+                    let _ = with_store(&state.store, move |s| s.save_agent_progress(&id, &body, &steps)).await;
+                }
+            }
+        }
+    }
+    (message.body, message.steps)
+}
+
+/// Applies one event to the reply; true when the reply changed.
+fn apply(app: &AppHandle, state: &AppState, message: &mut Message, event: RunEvent) -> bool {
+    match event {
+        RunEvent::Text(text) => {
+            message.body.push_str(&text);
+            true
+        }
+        RunEvent::Step { id, title, kind, status } => {
+            match message.steps.iter_mut().find(|s| s.id == id) {
+                Some(step) => {
+                    if let Some(title) = title {
+                        step.title = title;
+                    }
+                    if let Some(kind) = kind {
+                        step.kind = kind;
+                    }
+                    if let Some(status) = status {
+                        step.status = status;
+                    }
+                }
+                None => message.steps.push(ToolStep {
+                    id,
+                    title: title.unwrap_or_else(|| "Tool call".to_owned()),
+                    kind: kind.unwrap_or_else(|| "other".to_owned()),
+                    status: status.unwrap_or(StepStatus::Pending),
+                }),
+            }
+            true
+        }
+        RunEvent::Permission { id, title, options } => {
+            let request = PermissionRequest {
+                id: id.clone(),
+                message_id: message.id.clone(),
+                room_id: message.room_id.clone(),
+                title,
+                options,
+            };
+            if let Ok(mut inner) = state.runs.inner.lock() {
+                inner.permissions.insert(id, request.clone());
+            }
+            let _ = PermissionRequested(request).emit(app);
+            false
+        }
+        RunEvent::PermissionClosed { id } => {
+            if let Ok(mut inner) = state.runs.inner.lock() {
+                inner.permissions.remove(&id);
+            }
+            let _ = PermissionClosed { id }.emit(app);
+            false
+        }
+    }
+}
+
+async fn finish(
+    app: &AppHandle,
+    message_id: &str,
+    body: String,
+    mut steps: Vec<ToolStep>,
+    status: MessageStatus,
+    error: Option<String>,
+) {
+    // Steps still open when the turn ends did not finish.
+    if status != MessageStatus::Complete || error.is_some() {
+        for step in &mut steps {
+            if matches!(step.status, StepStatus::Pending | StepStatus::InProgress) {
+                step.status = StepStatus::Failed;
+            }
+        }
+    }
+    let state = app.state::<AppState>();
+    let id = message_id.to_owned();
+    let saved = with_store(&state.store, move |s| {
+        s.save_agent_progress(&id, &body, &steps)?;
+        s.finish_agent_message(&id, status, error.as_deref())
+    })
+    .await;
+    if let Ok(message) = saved {
+        let _ = MessageChanged(message).emit(app);
+    }
+}
+
+fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
+    let (program, args) = goni_agents::adapter::command(&state.runtime_dir()).ok_or_else(|| {
+        "The Claude adapter is not installed. Open Accounts and choose Install to set it up.".to_owned()
+    })?;
+    let cwd = expand_home(&agent.working_dir);
+    Ok(AgentSpec {
+        agent_id: agent.id.clone(),
+        process: ProcessSpec { program, args, env: config_dir(account).env(), cwd: cwd.clone() },
+        cwd,
+        system_prompt: system_prompt(agent),
+    })
+}
+
+/// Fixed per agent, so changing it restarts the agent's process (and nothing else does).
+fn system_prompt(agent: &Agent) -> String {
+    let mut prompt = format!(
+        "You are @{name}, an AI agent in Goni, a desktop workspace where a person and AI agents work \
+         together in rooms. Each prompt gives you the room messages you have not seen yet; messages \
+         from the person are marked \"You\". Your reply is posted in the room as one chat message, so \
+         write it for the room, in Markdown, and keep it focused. Your working folder is {dir}.",
+        name = agent.name,
+        dir = agent.working_dir,
+    );
+    if !agent.instructions.trim().is_empty() {
+        prompt.push_str("\n\nInstructions from the person for you:\n");
+        prompt.push_str(agent.instructions.trim());
+    }
+    prompt
+}
+
+pub fn build_prompt(agent: &Agent, room: &Room, context: &[Message], agents: &[Agent]) -> String {
+    let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
+    let mut prompt = format!("Room: #{}", room.name);
+    if !room.topic.is_empty() {
+        prompt.push_str(&format!(" ({})", room.topic));
+    }
+    let others: Vec<String> = agents.iter().filter(|a| a.id != agent.id).map(|a| format!("@{}", a.name)).collect();
+    if !others.is_empty() {
+        prompt.push_str(&format!("\nOther agents here: {}", others.join(", ")));
+    }
+    prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
+    for message in context {
+        let who = match &message.author {
+            Author::Me => "You".to_owned(),
+            Author::Agent { id } => format!("@{}", names.get(id.as_str()).copied().unwrap_or("agent")),
+        };
+        prompt.push_str(&format!("\n--- {who} ---\n{}\n", message.body.trim()));
+    }
+    prompt.push_str(&format!("\nReply as @{} to what is addressed to you.", agent.name));
+    prompt
+}
+
+fn stop_reason_text(reason: &str) -> String {
+    match reason {
+        "max_tokens" => "The agent stopped because the reply got too long.".to_owned(),
+        "max_turn_requests" => "The agent stopped after too many steps.".to_owned(),
+        "refusal" => "The agent declined to continue.".to_owned(),
+        other => format!("The agent stopped early ({other})."),
+    }
+}
+
+/// Adds what to do to errors the person can fix.
+fn explain_error(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("auth") || lower.contains("log in") || lower.contains("login") {
+        format!("{error}. Open Accounts and sign in to this agent's account.")
+    } else if lower.contains("rate limit") || lower.contains("usage limit") || lower.contains("429") {
+        format!("{error}. This account has hit its usage limit; try again later or move the agent to another account.")
+    } else {
+        error.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, name: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: name.into(),
+            account_id: "acc".into(),
+            instructions: String::new(),
+            working_dir: "~/Goni".into(),
+            created_at: 0,
+        }
+    }
+
+    fn message(author: Author, body: &str) -> Message {
+        Message {
+            id: "m".into(),
+            room_id: "r".into(),
+            author,
+            body: body.into(),
+            created_at: 0,
+            status: MessageStatus::Complete,
+            steps: Vec::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn prompt_names_authors_and_other_agents() {
+        let claude = agent("a1", "claude");
+        let reviewer = agent("a2", "reviewer");
+        let room =
+            Room { id: "r".into(), name: "release".into(), topic: "v0.2".into(), created_at: 0, last_activity_at: 0 };
+        let context = [
+            message(Author::Me, "@claude draft the notes"),
+            message(Author::Agent { id: "a2".into() }, "I can check them after"),
+        ];
+        let prompt = build_prompt(&claude, &room, &context, &[claude.clone(), reviewer]);
+        assert!(prompt.starts_with("Room: #release (v0.2)\nOther agents here: @reviewer"));
+        assert!(prompt.contains("--- You ---\n@claude draft the notes"));
+        assert!(prompt.contains("--- @reviewer ---\nI can check them after"));
+        assert!(prompt.ends_with("Reply as @claude to what is addressed to you."));
+    }
+
+    #[test]
+    fn system_prompt_includes_instructions_only_when_set() {
+        let mut a = agent("a1", "claude");
+        assert!(!system_prompt(&a).contains("Instructions"));
+        a.instructions = "Answer in Georgian.".into();
+        assert!(system_prompt(&a).ends_with("Answer in Georgian."));
+    }
+
+    #[test]
+    fn runs_claim_once_and_rerun_when_mentioned_again() {
+        let runs = Runs::default();
+        assert!(runs.claim("a", "r"));
+        assert!(!runs.claim("a", "r"));
+        assert!(runs.release("a", "r"), "mentioned while running, so it runs again");
+        assert!(runs.claim("a", "r"));
+        runs.clear_again("a", "r");
+        assert!(!runs.release("a", "r"));
+    }
+
+    #[test]
+    fn explains_fixable_errors() {
+        assert!(explain_error("Authentication required").contains("Open Accounts"));
+        assert!(explain_error("Rate limit reached").contains("usage limit"));
+        assert_eq!(explain_error("Boom"), "Boom");
+    }
+
+    #[test]
+    fn stopping_unknown_messages_is_harmless() {
+        let runs = Runs::default();
+        assert_eq!(runs.find_by_message("nope"), None);
+    }
+}

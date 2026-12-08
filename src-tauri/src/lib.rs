@@ -1,25 +1,61 @@
 //! Goni desktop app: wires the store to typed Tauri commands.
 
+mod accounts;
+mod agents;
 mod commands;
 mod error;
+mod events;
+mod runner;
+mod state;
 
 use goni_store::Store;
 use tauri::Manager;
-use tauri_specta::{Builder, collect_commands};
+use tauri_specta::{Builder, collect_commands, collect_events};
 
 /// Where the TypeScript bindings for the UI are written.
 pub const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/bindings.ts");
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![
-        commands::list_rooms,
-        commands::create_room,
-        commands::update_room,
-        commands::delete_room,
-        commands::list_messages,
-        commands::post_message,
-        commands::search_messages,
-    ])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            commands::list_rooms,
+            commands::create_room,
+            commands::update_room,
+            commands::delete_room,
+            commands::list_messages,
+            commands::post_message,
+            commands::search_messages,
+            commands::list_active_runs,
+            commands::list_permissions,
+            commands::respond_permission,
+            commands::stop_message,
+            commands::stop_room,
+            accounts::list_accounts,
+            accounts::account_status,
+            accounts::create_account,
+            accounts::rename_account,
+            accounts::delete_account,
+            accounts::start_login,
+            accounts::send_login_input,
+            accounts::cancel_login,
+            accounts::sign_out_account,
+            accounts::runtime_status,
+            accounts::install_adapter,
+            accounts::open_link,
+            agents::list_agents,
+            agents::default_working_dir,
+            agents::create_agent,
+            agents::update_agent,
+            agents::delete_agent,
+        ])
+        .events(collect_events![
+            events::MessageChanged,
+            events::PermissionRequested,
+            events::PermissionClosed,
+            events::LoginProgress,
+            events::InstallProgress,
+            events::RunsChanged,
+        ])
 }
 
 /// Writes `ui/src/bindings.ts`.
@@ -48,11 +84,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let store = Store::open(&data_dir.join("goni.db"))?;
-            app.manage(commands::AppState::new(store));
+            let recovered = store.recover_interrupted()?;
+            if recovered > 0 {
+                tracing::info!(recovered, "marked replies interrupted by the last quit as cancelled");
+            }
+            app.manage(state::AppState::new(store, data_dir));
             tracing::info!("store opened");
             Ok(())
         })
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Stop every agent process before the app goes.
+                let pool = std::sync::Arc::clone(&app.state::<state::AppState>().pool);
+                tauri::async_runtime::block_on(pool.shutdown());
+            }
+        });
     Ok(())
 }
 

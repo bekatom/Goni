@@ -24,3 +24,11 @@ export function Label({
     </label>
   );
 }
+
+export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
+  return <textarea className={cn(field, "min-h-20 resize-y py-1.5 leading-5", className)} {...props} />;
+}
+
+export function Select({ className, ...props }: ComponentProps<"select">) {
+  return <select className={cn(field, "h-8 appearance-auto pr-1", className)} {...props} />;
+}

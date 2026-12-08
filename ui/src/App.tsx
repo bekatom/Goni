@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { AccountsPage, AgentsPage, MemoryPage, NoRoomsPage, SettingsPage } from "@/components/Pages";
+import { AccountsPage } from "@/components/AccountsPage";
+import { AgentsPage } from "@/components/AgentsPage";
+import { MemoryPage, NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
 import { RoomView } from "@/components/RoomView";
 import { Sidebar } from "@/components/Sidebar";
 import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
-import { useApp } from "@/state/app";
+import { subscribeToBackend, useApp } from "@/state/app";
 import { useTheme } from "@/state/theme";
+import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
 
 export function App() {
   const loadRooms = useApp((s) => s.loadRooms);
@@ -17,6 +20,14 @@ export function App() {
 
   useEffect(() => {
     void loadRooms();
+    useWorkspace
+      .getState()
+      .load()
+      .catch(() => useApp.getState().setError("Could not load accounts and agents."));
+    const subscriptions = [subscribeToBackend(), subscribeToWorkspace()];
+    return () => {
+      for (const subscription of subscriptions) void subscription.then((stop) => stop());
+    };
   }, [loadRooms]);
 
   useEffect(() => {
@@ -33,6 +44,12 @@ export function App() {
       } else if (key === ",") {
         event.preventDefault();
         useApp.getState().setView("settings");
+      } else if (key === ".") {
+        const { selectedRoomId, stopRoom } = useApp.getState();
+        if (selectedRoomId) {
+          event.preventDefault();
+          void stopRoom(selectedRoomId);
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);

@@ -4,6 +4,7 @@
 
 import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 import type { InvokeOptions } from "@tauri-apps/api/core";
+import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
@@ -11,13 +12,125 @@ export const commands = {
 	createRoom: (name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room>("create_room", { name, topic }, options),
 	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room>("update_room", { id, name, topic }, options),
 	deleteRoom: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_room", { id }, options),
-	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message[]>("list_messages", { roomId, before, limit }, options),
-	/**  Posts a message as me. Agents post through their own path (milestone 2). */
-	postMessage: (roomId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<Message>("post_message", { roomId, body }, options),
-	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<Message[]>("search_messages", { query }, options),
+	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_messages", { roomId, before, limit }, options),
+	/**  Posts a message as me, and starts a run for every agent it @mentions. */
+	postMessage: (roomId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body }, options),
+	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("search_messages", { query }, options),
+	/**  Agents working right now. */
+	listActiveRuns: (options?: InvokeOptions) => __TAURI_INVOKE<ActiveRun[]>("list_active_runs", undefined, options),
+	/**  Permission cards waiting for an answer. */
+	listPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequest[]>("list_permissions", undefined, options),
+	/**  Answers a permission card: an option id, or `None` to decline. */
+	respondPermission: (permissionId: string, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("respond_permission", { permissionId, optionId }, options),
+	/**  Asks the agent writing this message to stop. */
+	stopMessage: (messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_message", { messageId }, options),
+	/**  Asks every agent working in the room to stop. */
+	stopRoom: (roomId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_room", { roomId }, options),
+	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
+	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
+	/**
+	 *  Adds a Claude account. `shared` uses this Mac's existing Claude login (`~/.claude`) instead
+	 *  of a new, separate sign-in.
+	 */
+	createAccount: (label: string, shared: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Account>("create_account", { label, shared }, options),
+	renameAccount: (id: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<Account>("rename_account", { id, label }, options),
+	/**
+	 *  Removes an account no agent uses. A separate sign-in is signed out and its folder deleted;
+	 *  the shared `~/.claude` login is left alone.
+	 */
+	deleteAccount: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_account", { id }, options),
+	/**  Starts `claude auth login` for an account. Output arrives as `LoginProgress` events. */
+	startLogin: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_login", { id }, options),
+	/**  Sends a pasted code (or other answer) to a running login. */
+	sendLoginInput: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("send_login_input", { id, text }, options),
+	cancelLogin: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_login", { id }, options),
+	signOutAccount: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out_account", { id }, options),
+	runtimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RuntimeStatus_Serialize>("runtime_status", undefined, options),
+	/**  Installs the pinned Claude adapter with npm. Output arrives as `InstallProgress` events. */
+	installAdapter: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_adapter", undefined, options),
+	/**  Opens a sign-in or help page in the default browser. Only https links to known hosts. */
+	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
+	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent[]>("list_agents", undefined, options),
+	defaultWorkingDir: (options?: InvokeOptions) => __TAURI_INVOKE<string>("default_working_dir", undefined, options),
+	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent>("create_agent", { name, accountId, instructions, workingDir }, options),
+	/**  Saves an agent. Its process restarts with the new settings on its next run. */
+	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent>("update_agent", { id, name, accountId, instructions, workingDir }, options),
+	/**  Deletes an agent and stops it. Its messages stay in their rooms. */
+	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
+};
+
+/** Events */
+export const events = {
+	installProgress: makeEvent<InstallProgress_Serialize, InstallProgress_Deserialize>("install-progress"),
+	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
+	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
+	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
+	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
+	runsChanged: makeEvent<RunsChanged, RunsChanged>("runs-changed"),
 };
 
 /* Types */
+/**
+ *  One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`).
+ *  Goni never reads or stores the provider's tokens; the provider's CLI owns them.
+ */
+export type Account = {
+	id: string,
+	provider: Provider,
+	label: string,
+	configDir: string,
+	/**
+	 *  True when the account uses the CLI's default directory (e.g. `~/.claude`), shared with
+	 *  the provider's own apps; Goni then never deletes that directory.
+	 */
+	sharedConfig: boolean,
+	createdAt: number,
+};
+
+export type AccountState = "ready" | "signedOut" | "missingCli" | "error";
+
+/**  Live sign-in state of an account, from the provider's CLI. Not stored. */
+export type AccountStatus = AccountStatus_Serialize | AccountStatus_Deserialize;
+
+/**  Live sign-in state of an account, from the provider's CLI. Not stored. */
+export type AccountStatus_Deserialize = {
+	accountId: string,
+	state: AccountState,
+	email?: string | null,
+	/**  e.g. "max", "pro". */
+	plan?: string | null,
+	detail?: string | null,
+};
+
+/**  Live sign-in state of an account, from the provider's CLI. Not stored. */
+export type AccountStatus_Serialize = {
+	accountId: string,
+	state: AccountState,
+	email: string | null,
+	/**  e.g. "max", "pro". */
+	plan: string | null,
+	detail: string | null,
+};
+
+export type ActiveRun = {
+	messageId: string,
+	agentId: string,
+	roomId: string,
+};
+
+/**  An AI member of rooms, bound to one account. */
+export type Agent = {
+	id: string,
+	/**  The @handle, e.g. `claude` or `reviewer`. */
+	name: string,
+	accountId: string,
+	/**  Extra instructions added to the agent's system prompt. */
+	instructions: string,
+	/**  Folder the agent works in (its tools read and edit files here). */
+	workingDir: string,
+	createdAt: number,
+};
+
 /**  Who wrote a message. Agents arrive in milestone 2. */
 export type Author = { kind: "me" } | { kind: "agent"; id: string };
 
@@ -29,13 +142,110 @@ export type CommandError = {
 
 export type ErrorKind = "invalid" | "notFound" | "internal";
 
-export type Message = {
+/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+export type InstallProgress = InstallProgress_Serialize | InstallProgress_Deserialize;
+
+/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+export type InstallProgress_Deserialize = {
+	line?: string | null,
+	finished: boolean,
+	error?: string | null,
+};
+
+/**  Output of installing the Claude adapter, line by line, then `finished` with an error if it failed. */
+export type InstallProgress_Serialize = {
+	line: string | null,
+	finished: boolean,
+	error: string | null,
+};
+
+/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+export type LoginProgress = LoginProgress_Serialize | LoginProgress_Deserialize;
+
+/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+export type LoginProgress_Deserialize = {
+	accountId: string,
+	line?: string | null,
+	finished: boolean,
+};
+
+/**  Output of `claude auth login` for an account, line by line, then `finished`. */
+export type LoginProgress_Serialize = {
+	accountId: string,
+	line: string | null,
+	finished: boolean,
+};
+
+export type Message = Message_Serialize | Message_Deserialize;
+
+/**  A message was created or changed (an agent streaming, finishing, failing). */
+export type MessageChanged = MessageChanged_Serialize | MessageChanged_Deserialize;
+
+/**  A message was created or changed (an agent streaming, finishing, failing). */
+export type MessageChanged_Deserialize = Message_Deserialize;
+
+/**  A message was created or changed (an agent streaming, finishing, failing). */
+export type MessageChanged_Serialize = Message_Serialize;
+
+export type MessageStatus = 
+/**  Finished, or written by me. */
+"complete" | 
+/**  An agent is still writing it. */
+"streaming" | 
+/**  Stopped by me before the agent finished. */
+"cancelled" | 
+/**  The agent failed; `error` says why. */
+"failed";
+
+export type Message_Deserialize = {
 	id: string,
 	roomId: string,
 	author: Author,
 	body: string,
 	createdAt: number,
+	status: MessageStatus,
+	steps: ToolStep[],
+	error?: string | null,
 };
+
+export type Message_Serialize = {
+	id: string,
+	roomId: string,
+	author: Author,
+	body: string,
+	createdAt: number,
+	status: MessageStatus,
+	steps: ToolStep[],
+	error: string | null,
+};
+
+export type PermissionClosed = {
+	id: string,
+};
+
+export type PermissionOption = {
+	id: string,
+	name: string,
+	/**  ACP kind: allow_once, allow_always, reject_once, reject_always. */
+	kind: string,
+};
+
+/**
+ *  An agent asks before doing something (run a command, edit a file). Shown as a card under
+ *  the agent's message until I pick an option or the run ends.
+ */
+export type PermissionRequest = {
+	id: string,
+	messageId: string,
+	roomId: string,
+	title: string,
+	options: PermissionOption[],
+};
+
+export type PermissionRequested = PermissionRequest;
+
+/**  Which subscription an account signs in to. */
+export type Provider = "claude";
 
 export type Room = {
 	id: string,
@@ -45,3 +255,68 @@ export type Room = {
 	/**  Time of the latest message, or `created_at` when the room is empty. */
 	lastActivityAt: number,
 };
+
+/**  Which agents are working right now changed. */
+export type RunsChanged = {
+	active: ActiveRun[],
+};
+
+/**  What Goni needs installed to run agents. */
+export type RuntimeStatus = RuntimeStatus_Serialize | RuntimeStatus_Deserialize;
+
+/**  What Goni needs installed to run agents. */
+export type RuntimeStatus_Deserialize = {
+	claudeCli: boolean,
+	/**  `None` when Node.js is fine, else what is wrong. */
+	nodeProblem?: string | null,
+	adapterInstalled: boolean,
+	adapterVersion: string,
+	installing: boolean,
+};
+
+/**  What Goni needs installed to run agents. */
+export type RuntimeStatus_Serialize = {
+	claudeCli: boolean,
+	/**  `None` when Node.js is fine, else what is wrong. */
+	nodeProblem: string | null,
+	adapterInstalled: boolean,
+	adapterVersion: string,
+	installing: boolean,
+};
+
+export type StepStatus = "pending" | "inProgress" | "completed" | "failed";
+
+/**  One tool call an agent made while writing a message (read a file, run a command, ...). */
+export type ToolStep = {
+	id: string,
+	title: string,
+	/**  ACP tool kind: read, edit, delete, move, search, execute, think, fetch, other. */
+	kind: string,
+	status: StepStatus,
+};
+
+/* Tauri Specta runtime */
+type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
+
+type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;
+
+function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload: TEmit) => unknown, deserialize?: (payload: any) => TListen) {
+    const mapEvent = (cb: __TAURI_EVENT.EventCallback<TListen>) => (event: __TAURI_EVENT.Event<any>) => cb({ ...event, payload: deserialize ? deserialize(event.payload) : event.payload });
+    const mapPayload = (payload: TEmit) => serialize ? serialize(payload) : payload;
+
+    const base = {
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => __TAURI_EVENT.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => __TAURI_EVENT.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    };
+
+    const fn = (target: import("@tauri-apps/api/webview").Webview | import("@tauri-apps/api/window").Window) => ({
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => target.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => target.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    });
+
+    return Object.assign(fn, base);
+}

@@ -23,6 +23,7 @@ impl From<StoreError> for CommandError {
         let kind = match &error {
             StoreError::Invalid(_) => ErrorKind::Invalid,
             StoreError::NotFound(_) => ErrorKind::NotFound,
+            StoreError::Conflict(_) => ErrorKind::Invalid,
             StoreError::Db(_) => ErrorKind::Internal,
         };
         if matches!(kind, ErrorKind::Internal) {
@@ -33,6 +34,10 @@ impl From<StoreError> for CommandError {
 }
 
 impl CommandError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self { kind: ErrorKind::Invalid, message: message.into() }
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         let message = message.into();
         tracing::error!(%message, "internal error");

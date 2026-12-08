@@ -1,10 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, Hash } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { Message, Room } from "@/bindings";
+import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
+import type { Message, Room } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useWorkspace } from "@/state/workspace";
 
 /** Within this many pixels of the bottom we follow new messages. */
 const STICK_THRESHOLD = 80;
@@ -51,10 +53,14 @@ export function MessageList({ room }: { room: Room }) {
   }, [room.id, loadLatest]);
 
   // Follow the conversation when we are at the bottom (first load, my own messages, replies).
-  const lastId = rows.at(-1)?.message.id;
+  // Also follows a streaming reply as it grows.
+  const last = rows.at(-1)?.message;
+  const lastSignature = last ? `${last.id}:${last.body.length}:${last.steps.length}:${last.status}` : "";
+  const pendingPermissions = useApp((s) => Object.keys(s.permissions).length);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the last message or its cards change.
   useLayoutEffect(() => {
-    if (lastId && stickToBottom.current) virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
-  }, [lastId, rows.length, virtualizer]);
+    if (lastSignature && stickToBottom.current) virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+  }, [lastSignature, pendingPermissions, rows.length, virtualizer]);
 
   const onScroll = useCallback(async () => {
     const el = scrollRef.current;
@@ -113,8 +119,13 @@ function RoomIntro({ room }: { room: Room }) {
 
 function MessageRow({ row }: { row: Row }) {
   const { message, showHeader, showDay } = row;
+  const agents = useWorkspace((s) => s.agents);
   const isMe = message.author.kind === "me";
-  const name = message.author.kind === "me" ? "You" : message.author.id;
+  const agentId = message.author.kind === "agent" ? message.author.id : null;
+  const agentName = agentId ? agents.find((a) => a.id === agentId)?.name : null;
+  const name = isMe ? "You" : agentName ? `@${agentName}` : "Deleted agent";
+  const agentNames = new Set(agents.map((a) => a.name));
+  const isAgent = !isMe;
 
   return (
     <div>
@@ -129,6 +140,7 @@ function MessageRow({ row }: { row: Row }) {
       )}
       <article
         className={cn("group flex gap-3 px-5 hover:bg-hover/60", showHeader ? "pt-2.5 pb-0.5" : "py-0.5")}
+        aria-label={`${name}${message.status === "streaming" ? ", writing" : ""}`}
       >
         <div className="w-8 shrink-0">
           {showHeader ? (
@@ -154,7 +166,10 @@ function MessageRow({ row }: { row: Row }) {
               <time className="text-[11px] text-muted-foreground">{formatTime(message.createdAt)}</time>
             </div>
           )}
-          <p className="text-[14px] leading-[1.45rem] break-words whitespace-pre-wrap">{message.body}</p>
+          {isAgent && <Steps steps={message.steps} streaming={message.status === "streaming"} />}
+          {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
+          {isAgent && <PermissionCards messageId={message.id} />}
+          {isAgent && <MessageFooter message={message} />}
         </div>
       </article>
     </div>

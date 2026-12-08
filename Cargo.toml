@@ -11,12 +11,14 @@ publish = false
 [workspace.dependencies]
 goni-core = { path = "crates/core" }
 goni-store = { path = "crates/store" }
+goni-agents = { path = "crates/agents" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "0.0.15"

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""A tiny ACP agent for tests. Prompt text picks the behaviour:
+hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
+slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr."""
+import json, sys
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+
+def update(session, upd):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": upd}})
+
+def chunk(session, text):
+    update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+sessions = 0
+waiting = {}  # our request id -> (prompt request id, session)
+cancellable = {}  # session -> prompt request id
+next_id = 1000
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}})
+    elif method == "session/new":
+        sessions += 1
+        prompt = (params.get("_meta") or {}).get("systemPrompt", {}).get("append", "")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": f"s{sessions}:{prompt}"}})
+    elif method == "session/prompt":
+        session = params["sessionId"]; text = params["prompt"][0]["text"]
+        if "crash" in text:
+            sys.stderr.write("fatal: pretend crash\n"); sys.stderr.flush(); sys.exit(3)
+        if "auth" in text:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
+        elif "permission" in text:
+            next_id += 1; waiting[next_id] = (mid, session)
+            send({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {
+                "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`"},
+                "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        elif "slow" in text:
+            chunk(session, "working")
+            cancellable[session] = mid
+        else:
+            chunk(session, "Hel"); chunk(session, "lo")
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read a.txt", "kind": "read", "status": "in_progress"})
+            update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+            update(session, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "secret"}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/cancel":
+        session = params["sessionId"]
+        if session in cancellable:
+            send({"jsonrpc": "2.0", "id": cancellable.pop(session), "result": {"stopReason": "cancelled"}})
+    elif mid in waiting and method is None:
+        prompt_id, session = waiting.pop(mid)
+        outcome = msg["result"]["outcome"]
+        chunk(session, "chose " + (outcome.get("optionId") or outcome["outcome"]))
+        send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})

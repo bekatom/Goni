@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { commands, type Message, type Room } from "@/bindings";
+import { commands, events } from "@/bindings";
+import type { ActiveRun, Message, PermissionRequest, Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
 export type View = "room" | "agents" | "memory" | "accounts" | "settings";
@@ -15,6 +16,10 @@ type AppState = {
   messages: Record<string, Message[]>;
   hasOlder: Record<string, boolean>;
   loadingOlder: Record<string, boolean>;
+  /** Agents working right now. */
+  activeRuns: ActiveRun[];
+  /** Permission cards waiting for an answer, by id. */
+  permissions: Record<string, PermissionRequest>;
   /** Last error to show in the toast; cleared by the user or the next success. */
   error: string | null;
 
@@ -27,8 +32,21 @@ type AppState = {
   loadLatest: (roomId: string) => Promise<void>;
   loadOlder: (roomId: string) => Promise<number>;
   sendMessage: (roomId: string, body: string) => Promise<boolean>;
+  /** Adds or replaces a message (from `message-changed` events). */
+  upsertMessage: (message: Message) => void;
+  stopMessage: (messageId: string) => Promise<void>;
+  stopRoom: (roomId: string) => Promise<void>;
+  answerPermission: (id: string, optionId: string | null) => Promise<void>;
   setError: (error: string | null) => void;
 };
+
+/** Message ids are UUIDv7, so they sort by time. */
+function insertSorted(list: Message[], message: Message): Message[] {
+  const last = list.at(-1);
+  if (!last || last.id < message.id) return [...list, message];
+  const index = list.findIndex((m) => m.id > message.id);
+  return [...list.slice(0, index), message, ...list.slice(index)];
+}
 
 const byActivity = (a: Room, b: Room) => b.lastActivityAt - a.lastActivityAt || (a.id < b.id ? 1 : -1);
 
@@ -49,6 +67,8 @@ export const useApp = create<AppState>()((set, get) => ({
   messages: {},
   hasOlder: {},
   loadingOlder: {},
+  activeRuns: [],
+  permissions: {},
   error: null,
 
   async loadRooms() {
@@ -143,13 +163,8 @@ export const useApp = create<AppState>()((set, get) => ({
   async sendMessage(roomId, body) {
     try {
       const message = await commands.postMessage(roomId, body);
-      set((s) => ({
-        messages: { ...s.messages, [roomId]: [...(s.messages[roomId] ?? []), message] },
-        rooms: s.rooms
-          .map((r) => (r.id === roomId ? { ...r, lastActivityAt: message.createdAt } : r))
-          .sort(byActivity),
-        error: null,
-      }));
+      get().upsertMessage(message);
+      set({ error: null });
       return true;
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -157,7 +172,89 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
+  upsertMessage(message) {
+    set((s) => {
+      const current = s.messages[message.roomId];
+      // Rooms not loaded yet pick the message up when they load.
+      let messages = s.messages;
+      if (current) {
+        const index = current.findIndex((m) => m.id === message.id);
+        const next = index === -1 ? insertSorted(current, message) : current.with(index, message);
+        messages = { ...s.messages, [message.roomId]: next };
+      }
+      const rooms = s.rooms
+        .map((r) =>
+          r.id === message.roomId && message.createdAt > r.lastActivityAt
+            ? { ...r, lastActivityAt: message.createdAt }
+            : r,
+        )
+        .sort(byActivity);
+      return { messages, rooms };
+    });
+  },
+
+  async stopMessage(messageId) {
+    try {
+      await commands.stopMessage(messageId);
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    }
+  },
+
+  async stopRoom(roomId) {
+    try {
+      await commands.stopRoom(roomId);
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    }
+  },
+
+  async answerPermission(id, optionId) {
+    try {
+      await commands.respondPermission(id, optionId);
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    } finally {
+      set((s) => {
+        const { [id]: _answered, ...permissions } = s.permissions;
+        return { permissions };
+      });
+    }
+  },
+
   setError(error) {
     set({ error });
   },
 }));
+
+/** Follows what the Rust side pushes. Call once; returns a function that stops listening. */
+export async function subscribeToBackend(): Promise<() => void> {
+  const { upsertMessage } = useApp.getState();
+  const unlisten = await Promise.all([
+    events.messageChanged.listen((e) => upsertMessage(e.payload)),
+    events.runsChanged.listen((e) => useApp.setState({ activeRuns: e.payload.active })),
+    events.permissionRequested.listen((e) =>
+      useApp.setState((s) => ({ permissions: { ...s.permissions, [e.payload.id]: e.payload } })),
+    ),
+    events.permissionClosed.listen((e) =>
+      useApp.setState((s) => {
+        const { [e.payload.id]: _closed, ...permissions } = s.permissions;
+        return { permissions };
+      }),
+    ),
+  ]);
+  try {
+    const [activeRuns, pending] = await Promise.all([commands.listActiveRuns(), commands.listPermissions()]);
+    useApp.setState({ activeRuns, permissions: Object.fromEntries(pending.map((p) => [p.id, p])) });
+  } catch {
+    // Not fatal: events keep these up to date from here on.
+  }
+  return () => {
+    for (const stop of unlisten) {
+      // Unlistening is async and may fail while the window goes away; nothing is left to clean up then.
+      Promise.resolve()
+        .then(stop)
+        .catch(() => {});
+    }
+  };
+}

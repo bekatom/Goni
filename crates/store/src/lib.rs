@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use goni_core::{Author, Message, Room, TimestampMs, ValidationError};
+use goni_core::{
+    Account, Agent, Author, Message, MessageStatus, Provider, Room, TimestampMs, ToolStep, ValidationError,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod migrations;
@@ -14,6 +16,8 @@ pub enum StoreError {
     Invalid(#[from] ValidationError),
     #[error("{0} not found")]
     NotFound(&'static str),
+    #[error("{0}")]
+    Conflict(String),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }
@@ -45,6 +49,12 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
     })
 }
 
+const MESSAGE_COLUMNS: &str =
+    "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status, m.steps, m.error";
+
+/// Longest text an agent may write into one message.
+const AGENT_BODY_MAX_BYTES: usize = 400_000;
+
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     let kind: String = row.get(2)?;
     let author_id: Option<String> = row.get(3)?;
@@ -52,7 +62,57 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         ("agent", Some(id)) => Author::Agent { id },
         _ => Author::Me,
     };
-    Ok(Message { id: row.get(0)?, room_id: row.get(1)?, author, body: row.get(4)?, created_at: row.get(5)? })
+    let status: String = row.get(6)?;
+    let steps: String = row.get(7)?;
+    Ok(Message {
+        id: row.get(0)?,
+        room_id: row.get(1)?,
+        author,
+        body: row.get(4)?,
+        created_at: row.get(5)?,
+        status: MessageStatus::parse(&status),
+        // A malformed column only loses the step list, never the message.
+        steps: serde_json::from_str(&steps).unwrap_or_default(),
+        error: row.get(8)?,
+    })
+}
+
+const ACCOUNT_COLUMNS: &str = "id, provider, label, config_dir, shared_config, created_at";
+
+fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
+    let provider: String = row.get(1)?;
+    Ok(Account {
+        id: row.get(0)?,
+        provider: Provider::parse(&provider).unwrap_or(Provider::Claude),
+        label: row.get(2)?,
+        config_dir: row.get(3)?,
+        shared_config: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at";
+
+fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
+    Ok(Agent {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        account_id: row.get(2)?,
+        instructions: row.get(3)?,
+        working_dir: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 impl Store {
@@ -139,18 +199,219 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, room_id, kind, author_id, body, now],
         )?;
-        Ok(Message { id, room_id: room_id.to_owned(), author: author.clone(), body, created_at: now })
+        self.get_message(&id)
+    }
+
+    pub fn get_message(&self, id: &str) -> Result<Message> {
+        self.conn
+            .query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.id = ?1"), [id], message_from_row)
+            .optional()?
+            .ok_or(StoreError::NotFound("Message"))
+    }
+
+    /// Starts an empty, streaming message from an agent.
+    pub fn start_agent_message(&self, room_id: &str, agent_id: &str) -> Result<Message> {
+        let id = new_id();
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, status)
+             VALUES (?1, ?2, 'agent', ?3, '', ?4, 'streaming')",
+            params![id, room_id, agent_id, now],
+        )?;
+        self.get_message(&id)
+    }
+
+    /// Saves what an agent has written so far.
+    pub fn save_agent_progress(&self, id: &str, body: &str, steps: &[ToolStep]) -> Result<()> {
+        let steps = serde_json::to_string(steps).unwrap_or_else(|_| "[]".to_owned());
+        self.conn.execute(
+            "UPDATE messages SET body = ?2, steps = ?3 WHERE id = ?1",
+            params![id, truncate_utf8(body, AGENT_BODY_MAX_BYTES), steps],
+        )?;
+        Ok(())
+    }
+
+    /// Ends an agent message with its final status (and an error when it failed).
+    pub fn finish_agent_message(&self, id: &str, status: MessageStatus, error: Option<&str>) -> Result<Message> {
+        self.conn.execute(
+            "UPDATE messages SET status = ?2, error = ?3 WHERE id = ?1",
+            params![id, status.as_str(), error],
+        )?;
+        self.get_message(id)
+    }
+
+    /// Marks messages left streaming by a previous run of the app as cancelled.
+    pub fn recover_interrupted(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET status = 'cancelled', error = 'Goni closed before the agent finished.'
+             WHERE status = 'streaming'",
+            [],
+        )?)
+    }
+
+    /// What an agent has not seen yet in a room: the messages after its own latest one there,
+    /// at most `limit` (the newest), oldest first. Streaming messages are left out.
+    pub fn context_for_agent(&self, room_id: &str, agent_id: &str, limit: u32) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             WHERE m.room_id = ?1 AND m.status != 'streaming'
+               AND m.id > COALESCE((SELECT MAX(id) FROM messages
+                                    WHERE room_id = ?1 AND author_kind = 'agent' AND author_id = ?2
+                                      AND status != 'streaming'), '')
+             ORDER BY m.id DESC LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![room_id, agent_id, limit.clamp(1, 200)], message_from_row)?;
+        let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Accounts
+
+    pub fn create_account(
+        &self,
+        provider: Provider,
+        label: &str,
+        config_dir: &str,
+        shared_config: bool,
+    ) -> Result<Account> {
+        let label = goni_core::account_label(label)?;
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO accounts (id, provider, label, config_dir, shared_config, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, provider.as_str(), label, config_dir, shared_config, now_ms()],
+        )?;
+        self.get_account(&id)
+    }
+
+    pub fn get_account(&self, id: &str) -> Result<Account> {
+        self.conn
+            .query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"), [id], account_from_row)
+            .optional()?
+            .ok_or(StoreError::NotFound("Account"))
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<Account>> {
+        let mut stmt =
+            self.conn.prepare_cached(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at"))?;
+        let rows = stmt.query_map([], account_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn rename_account(&self, id: &str, label: &str) -> Result<Account> {
+        let label = goni_core::account_label(label)?;
+        if self.conn.execute("UPDATE accounts SET label = ?2 WHERE id = ?1", params![id, label])? == 0 {
+            return Err(StoreError::NotFound("Account"));
+        }
+        self.get_account(id)
+    }
+
+    /// Deletes an account that no agent uses.
+    pub fn delete_account(&self, id: &str) -> Result<()> {
+        let users: Vec<String> = {
+            let mut stmt = self.conn.prepare_cached("SELECT name FROM agents WHERE account_id = ?1 ORDER BY name")?;
+            stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        if !users.is_empty() {
+            let names = users.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", ");
+            return Err(StoreError::Conflict(format!("This account is used by {names}. Move or delete them first.")));
+        }
+        if self.conn.execute("DELETE FROM accounts WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::NotFound("Account"));
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Agents
+
+    fn check_agent_input(
+        &self,
+        name: &str,
+        account_id: &str,
+        instructions: &str,
+        working_dir: &str,
+        except_id: Option<&str>,
+    ) -> Result<(String, String)> {
+        let name = goni_core::agent_name(name)?;
+        let instructions = goni_core::agent_instructions(instructions)?;
+        if working_dir.trim().is_empty() {
+            return Err(ValidationError::Empty { field: "Working folder" }.into());
+        }
+        self.get_account(account_id)?;
+        let taken: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE name = ?1 AND id != COALESCE(?2, ''))",
+            params![name, except_id],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Err(StoreError::Conflict(format!("An agent called @{name} already exists.")));
+        }
+        Ok((name, instructions))
+    }
+
+    pub fn create_agent(&self, name: &str, account_id: &str, instructions: &str, working_dir: &str) -> Result<Agent> {
+        let (name, instructions) = self.check_agent_input(name, account_id, instructions, working_dir, None)?;
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO agents (id, name, account_id, instructions, working_dir, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, account_id, instructions, working_dir.trim(), now_ms()],
+        )?;
+        self.get_agent(&id)
+    }
+
+    pub fn update_agent(
+        &self,
+        id: &str,
+        name: &str,
+        account_id: &str,
+        instructions: &str,
+        working_dir: &str,
+    ) -> Result<Agent> {
+        let (name, instructions) = self.check_agent_input(name, account_id, instructions, working_dir, Some(id))?;
+        let changed = self.conn.execute(
+            "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5 WHERE id = ?1",
+            params![id, name, account_id, instructions, working_dir.trim()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("Agent"));
+        }
+        self.get_agent(id)
+    }
+
+    pub fn get_agent(&self, id: &str) -> Result<Agent> {
+        self.conn
+            .query_row(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"), [id], agent_from_row)
+            .optional()?
+            .ok_or(StoreError::NotFound("Agent"))
+    }
+
+    pub fn list_agents(&self) -> Result<Vec<Agent>> {
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT {AGENT_COLUMNS} FROM agents ORDER BY name"))?;
+        let rows = stmt.query_map([], agent_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes an agent. Its messages stay in their rooms.
+    pub fn delete_agent(&self, id: &str) -> Result<()> {
+        if self.conn.execute("DELETE FROM agents WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::NotFound("Agent"));
+        }
+        Ok(())
     }
 
     /// Up to `limit` messages of a room older than the message `before` (or the newest ones),
     /// returned oldest first, ready to display.
     pub fn list_messages(&self, room_id: &str, before: Option<&str>, limit: u32) -> Result<Vec<Message>> {
         let limit = limit.clamp(1, 500);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, room_id, author_kind, author_id, body, created_at FROM messages
-             WHERE room_id = ?1 AND (?2 IS NULL OR id < ?2)
-             ORDER BY id DESC LIMIT ?3",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             WHERE m.room_id = ?1 AND (?2 IS NULL OR m.id < ?2)
+             ORDER BY m.id DESC LIMIT ?3"
+        ))?;
         let rows = stmt.query_map(params![room_id, before, limit], message_from_row)?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         messages.reverse();
@@ -168,11 +429,11 @@ impl Store {
         if fts_query.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS}
              FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
-             WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ?2",
-        )?;
+             WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ?2"
+        ))?;
         let rows = stmt.query_map(params![fts_query, limit.clamp(1, 200)], message_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -265,5 +526,88 @@ mod tests {
         assert_eq!(store.get_room(&room_id).unwrap().name, "general");
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn account_and_agent(store: &Store) -> (Account, Agent) {
+        let account = store.create_account(Provider::Claude, "Claude Max — work", "/tmp/claude-a", false).unwrap();
+        let agent = store.create_agent("@Claude", &account.id, "Be brief.", "/tmp/work").unwrap();
+        (account, agent)
+    }
+
+    #[test]
+    fn agents_have_unique_names_and_need_an_account() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, agent) = account_and_agent(&store);
+        assert_eq!(agent.name, "claude");
+        assert!(matches!(store.create_agent("claude", &account.id, "", "/tmp"), Err(StoreError::Conflict(_))));
+        assert!(matches!(store.create_agent("other", "missing", "", "/tmp"), Err(StoreError::NotFound(_))));
+        assert!(matches!(store.create_agent("other", &account.id, "", "  "), Err(StoreError::Invalid(_))));
+        // Renaming to its own name is fine.
+        store.update_agent(&agent.id, "claude", &account.id, "", "/tmp").unwrap();
+    }
+
+    #[test]
+    fn accounts_in_use_cannot_be_deleted() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, agent) = account_and_agent(&store);
+        let err = store.delete_account(&account.id).unwrap_err();
+        assert!(err.to_string().contains("@claude"));
+        store.delete_agent(&agent.id).unwrap();
+        store.delete_account(&account.id).unwrap();
+        assert!(store.list_accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_messages_stream_then_finish() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        let message = store.start_agent_message(&room.id, &agent.id).unwrap();
+        assert_eq!(message.status, MessageStatus::Streaming);
+
+        let steps = vec![ToolStep {
+            id: "t1".into(),
+            title: "Read README.md".into(),
+            kind: "read".into(),
+            status: goni_core::StepStatus::Completed,
+        }];
+        store.save_agent_progress(&message.id, "Hello", &steps).unwrap();
+        let done = store.finish_agent_message(&message.id, MessageStatus::Complete, None).unwrap();
+        assert_eq!((done.body.as_str(), done.status, done.steps), ("Hello", MessageStatus::Complete, steps));
+    }
+
+    #[test]
+    fn interrupted_messages_are_recovered() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        let message = store.start_agent_message(&room.id, &agent.id).unwrap();
+        assert_eq!(store.recover_interrupted().unwrap(), 1);
+        assert_eq!(store.get_message(&message.id).unwrap().status, MessageStatus::Cancelled);
+    }
+
+    #[test]
+    fn context_is_what_the_agent_has_not_seen() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        store.post_message(&room.id, &Author::Me, "first").unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        store.finish_agent_message(&reply.id, MessageStatus::Complete, None).unwrap();
+        store.post_message(&room.id, &Author::Me, "second").unwrap();
+        store.post_message(&room.id, &Author::Me, "third").unwrap();
+        // A reply in progress is not context.
+        store.start_agent_message(&room.id, &agent.id).unwrap();
+
+        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        assert_eq!(context.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["second", "third"]);
+        let limited = store.context_for_agent(&room.id, &agent.id, 1).unwrap();
+        assert_eq!(limited.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["third"]);
+    }
+
+    #[test]
+    fn agent_text_is_capped_on_a_char_boundary() {
+        let text = "გ".repeat(10);
+        assert_eq!(truncate_utf8(&text, 10), "გგგ");
     }
 }

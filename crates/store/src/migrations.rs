@@ -34,6 +34,29 @@ const STEPS: &[&str] = &[
         INSERT INTO messages_fts (messages_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
         INSERT INTO messages_fts (rowid, body) VALUES (new.rowid, new.body);
     END;",
+    // 2: accounts, agents, and agent message state.
+    "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'complete'
+        CHECK (status IN ('complete', 'streaming', 'cancelled', 'failed'));
+    ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE messages ADD COLUMN error TEXT;
+
+    CREATE TABLE accounts (
+        id            TEXT PRIMARY KEY,
+        provider      TEXT NOT NULL,
+        label         TEXT NOT NULL,
+        config_dir    TEXT NOT NULL,
+        shared_config INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE agents (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL UNIQUE,
+        account_id   TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+        instructions TEXT NOT NULL DEFAULT '',
+        working_dir  TEXT NOT NULL,
+        created_at   INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {
