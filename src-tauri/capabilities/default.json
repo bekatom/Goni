@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The only things the main window may do.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "allow-list-rooms",
+    "allow-create-room",
+    "allow-update-room",
+    "allow-delete-room",
+    "allow-list-messages",
+    "allow-post-message",
+    "allow-search-messages"
+  ]
+}

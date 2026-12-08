@@ -1,0 +1,162 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Bot, Hash } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import type { Message, Room } from "@/bindings";
+import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { useApp } from "@/state/app";
+
+/** Within this many pixels of the bottom we follow new messages. */
+const STICK_THRESHOLD = 80;
+
+type Row = { message: Message; showHeader: boolean; showDay: boolean };
+
+function toRows(messages: Message[]): Row[] {
+  return messages.map((message, i) => {
+    const prev = messages[i - 1];
+    const showDay = !prev || !isSameDay(prev.createdAt, message.createdAt);
+    const sameAuthor =
+      prev &&
+      prev.author.kind === message.author.kind &&
+      (prev.author.kind === "me" ||
+        (message.author.kind === "agent" && prev.author.id === message.author.id));
+    const showHeader = showDay || !sameAuthor || message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
+    return { message, showHeader, showDay };
+  });
+}
+
+export function MessageList({ room }: { room: Room }) {
+  const messages = useApp((s) => s.messages[room.id]);
+  const hasOlder = useApp((s) => s.hasOlder[room.id] ?? false);
+  const loadingOlder = useApp((s) => s.loadingOlder[room.id] ?? false);
+  const loadLatest = useApp((s) => s.loadLatest);
+  const loadOlder = useApp((s) => s.loadOlder);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const rows = messages ? toRows(messages) : [];
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (i) => (rows[i]?.showDay ? 96 : rows[i]?.showHeader ? 60 : 28),
+    getItemKey: (i) => rows[i]?.message.id ?? i,
+    overscan: 10,
+    initialRect: { width: 800, height: 600 },
+  });
+
+  useEffect(() => {
+    stickToBottom.current = true;
+    if (!useApp.getState().messages[room.id]) void loadLatest(room.id);
+  }, [room.id, loadLatest]);
+
+  // Follow the conversation when we are at the bottom (first load, my own messages, replies).
+  const lastId = rows.at(-1)?.message.id;
+  useLayoutEffect(() => {
+    if (lastId && stickToBottom.current) virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+  }, [lastId, rows.length, virtualizer]);
+
+  const onScroll = useCallback(async () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
+    if (el.scrollTop < 200 && hasOlder && !loadingOlder) {
+      const added = await loadOlder(room.id);
+      // Keep the message that was at the top in place after older ones are prepended.
+      if (added > 0) virtualizer.scrollToIndex(added, { align: "start" });
+    }
+  }, [hasOlder, loadingOlder, loadOlder, room.id, virtualizer]);
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={onScroll}
+      className="selectable flex-1 overflow-y-auto"
+      data-testid="message-list"
+    >
+      {messages && !hasOlder && <RoomIntro room={room} />}
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualizer.getVirtualItems().map((item) => {
+          const row = rows[item.index];
+          if (!row) return null;
+          return (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              className="absolute top-0 left-0 w-full"
+              style={{ transform: `translateY(${item.start}px)` }}
+            >
+              <MessageRow row={row} />
+            </div>
+          );
+        })}
+      </div>
+      <div className="h-3" />
+    </div>
+  );
+}
+
+function RoomIntro({ room }: { room: Room }) {
+  return (
+    <div className="px-5 pt-10 pb-4">
+      <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
+        <Hash className="size-5" />
+      </div>
+      <h2 className="text-xl font-semibold">Welcome to #{room.name}</h2>
+      <p className="mt-1 text-[13px] text-muted-foreground">
+        {room.topic || "This is the start of the room."} Agents you add later can be @mentioned here.
+      </p>
+    </div>
+  );
+}
+
+function MessageRow({ row }: { row: Row }) {
+  const { message, showHeader, showDay } = row;
+  const isMe = message.author.kind === "me";
+  const name = message.author.kind === "me" ? "You" : message.author.id;
+
+  return (
+    <div>
+      {showDay && (
+        <div className="flex items-center gap-3 px-5 pt-4 pb-1">
+          <div className="h-px flex-1 bg-border" />
+          <span className="text-[11px] font-medium text-muted-foreground">
+            {formatDay(message.createdAt)}
+          </span>
+          <div className="h-px flex-1 bg-border" />
+        </div>
+      )}
+      <article
+        className={cn("group flex gap-3 px-5 hover:bg-hover/60", showHeader ? "pt-2.5 pb-0.5" : "py-0.5")}
+      >
+        <div className="w-8 shrink-0">
+          {showHeader ? (
+            <div
+              className={cn(
+                "flex size-8 items-center justify-center rounded-lg text-[13px] font-semibold",
+                isMe ? "bg-primary text-primary-foreground" : "bg-muted text-foreground",
+              )}
+              aria-hidden
+            >
+              {isMe ? "Y" : <Bot className="size-4" />}
+            </div>
+          ) : (
+            <time className="hidden pt-0.5 text-right text-[10px] leading-5 text-muted-foreground group-hover:block">
+              {formatTime(message.createdAt)}
+            </time>
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          {showHeader && (
+            <div className="flex items-baseline gap-2">
+              <span className="text-[13px] font-semibold">{name}</span>
+              <time className="text-[11px] text-muted-foreground">{formatTime(message.createdAt)}</time>
+            </div>
+          )}
+          <p className="text-[14px] leading-[1.45rem] break-words whitespace-pre-wrap">{message.body}</p>
+        </div>
+      </article>
+    </div>
+  );
+}

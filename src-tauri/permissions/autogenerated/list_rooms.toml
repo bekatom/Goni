@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-rooms"
+description = "Enables the list_rooms command without any pre-configured scope."
+commands.allow = ["list_rooms"]
+
+[[permission]]
+identifier = "deny-list-rooms"
+description = "Denies the list_rooms command without any pre-configured scope."
+commands.deny = ["list_rooms"]

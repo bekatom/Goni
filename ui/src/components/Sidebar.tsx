@@ -1,0 +1,162 @@
+import { Bot, Brain, Hash, Moon, Plus, Settings, Sun, UserRound } from "lucide-react";
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { cn, isMac } from "@/lib/utils";
+import { useApp, type View } from "@/state/app";
+import { useTheme } from "@/state/theme";
+
+type Props = { onNewRoom: () => void };
+
+export function Sidebar({ onNewRoom }: Props) {
+  const rooms = useApp((s) => s.rooms);
+  const roomsLoaded = useApp((s) => s.roomsLoaded);
+  const view = useApp((s) => s.view);
+  const selectedRoomId = useApp((s) => s.selectedRoomId);
+  const selectRoom = useApp((s) => s.selectRoom);
+  const setView = useApp((s) => s.setView);
+  const resolved = useTheme((s) => s.resolved);
+  const toggleTheme = useTheme((s) => s.toggle);
+  const mod = isMac ? "⌘" : "Ctrl+";
+
+  return (
+    <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar">
+      {/* Title-bar strip: drags the window and leaves room for the macOS traffic lights. */}
+      <div data-tauri-drag-region className="h-11 shrink-0" />
+
+      <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Workspace">
+        <SectionHeader
+          action={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6"
+              onClick={onNewRoom}
+              title={`New room (${mod}N)`}
+            >
+              <Plus />
+              <span className="sr-only">New room</span>
+            </Button>
+          }
+        >
+          Rooms
+        </SectionHeader>
+        <ul className="space-y-px">
+          {rooms.map((room) => (
+            <li key={room.id}>
+              <NavItem
+                active={view === "room" && room.id === selectedRoomId}
+                onClick={() => selectRoom(room.id)}
+                icon={<Hash />}
+              >
+                {room.name}
+              </NavItem>
+            </li>
+          ))}
+          {roomsLoaded && rooms.length === 0 && (
+            <li className="px-2 py-1 text-[13px] text-muted-foreground">No rooms yet</li>
+          )}
+        </ul>
+
+        <SectionHeader>Direct messages</SectionHeader>
+        <p className="px-2 py-1 text-[13px] text-muted-foreground">Add an agent to message it directly.</p>
+
+        <SectionHeader>Workspace</SectionHeader>
+        <ul className="space-y-px">
+          <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
+            Agents
+          </ViewItem>
+          <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
+            Memory
+          </ViewItem>
+        </ul>
+      </nav>
+
+      <div className="flex items-center gap-1 border-t border-border p-2">
+        <ul className="flex-1">
+          <ViewItem view="accounts" current={view} setView={setView} icon={<UserRound />}>
+            Accounts
+          </ViewItem>
+        </ul>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={toggleTheme}
+          title={`${resolved === "dark" ? "Light" : "Dark"} theme (${mod}⇧L)`}
+        >
+          {resolved === "dark" ? <Sun /> : <Moon />}
+          <span className="sr-only">Toggle theme</span>
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => setView("settings")}
+          className={cn(view === "settings" && "bg-hover text-foreground")}
+          title={`Settings (${mod},)`}
+        >
+          <Settings />
+          <span className="sr-only">Settings</span>
+        </Button>
+      </div>
+    </aside>
+  );
+}
+
+function SectionHeader({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="mt-4 mb-1 flex h-6 items-center justify-between pl-2 first:mt-0">
+      <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{children}</h2>
+      {action}
+    </div>
+  );
+}
+
+function NavItem({
+  active,
+  onClick,
+  icon,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-150 [&_svg]:size-3.5 [&_svg]:shrink-0",
+        active
+          ? "bg-primary-soft font-medium text-foreground [&_svg]:text-primary"
+          : "text-foreground/80 hover:bg-hover [&_svg]:text-muted-foreground",
+      )}
+    >
+      {icon}
+      <span className="truncate">{children}</span>
+    </button>
+  );
+}
+
+function ViewItem({
+  view,
+  current,
+  setView,
+  icon,
+  children,
+}: {
+  view: View;
+  current: View;
+  setView: (view: View) => void;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <li>
+      <NavItem active={current === view} onClick={() => setView(view)} icon={icon}>
+        {children}
+      </NavItem>
+    </li>
+  );
+}

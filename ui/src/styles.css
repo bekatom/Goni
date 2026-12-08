@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* One accent colour, calm neutrals. Light is the default theme. */
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.2 0.006 286);
+  --sidebar: oklch(0.982 0.002 286);
+  --muted: oklch(0.965 0.003 286);
+  --muted-foreground: oklch(0.53 0.014 286);
+  --border: oklch(0.915 0.004 286);
+  --input: oklch(0.9 0.005 286);
+  --hover: oklch(0.955 0.004 286);
+  --primary: oklch(0.55 0.19 279);
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-soft: oklch(0.95 0.03 279);
+  --destructive: oklch(0.58 0.21 27);
+  --ring: oklch(0.55 0.19 279 / 45%);
+  --overlay: oklch(0.2 0.01 286 / 25%);
+  --shadow: 0 8px 30px oklch(0.2 0.01 286 / 12%);
+  --radius: 10px;
+}
+
+.dark {
+  --background: oklch(0.205 0.006 286);
+  --foreground: oklch(0.95 0.003 286);
+  --sidebar: oklch(0.18 0.006 286);
+  --muted: oklch(0.255 0.007 286);
+  --muted-foreground: oklch(0.7 0.012 286);
+  --border: oklch(0.3 0.007 286);
+  --input: oklch(0.33 0.008 286);
+  --hover: oklch(0.26 0.007 286);
+  --primary: oklch(0.66 0.17 279);
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-soft: oklch(0.3 0.06 279);
+  --destructive: oklch(0.66 0.19 27);
+  --ring: oklch(0.66 0.17 279 / 50%);
+  --overlay: oklch(0 0 0 / 50%);
+  --shadow: 0 8px 30px oklch(0 0 0 / 40%);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-hover: var(--hover);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-destructive: var(--destructive);
+  --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --shadow-panel: var(--shadow);
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, "Noto Sans Georgian", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    /* A desktop app, not a page: no rubber-band, no text selection on chrome. */
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  /* Message text and inputs stay selectable. */
+  .selectable,
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override every component. */
+      transition-duration: 0ms !important;
+      /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override every component. */
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px) scale(0.98);
+  }
+}

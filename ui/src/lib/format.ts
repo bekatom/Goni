@@ -1,0 +1,33 @@
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+const dayWithYearFormat = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+});
+
+export function formatTime(ms: number): string {
+  return timeFormat.format(ms);
+}
+
+function startOfDay(ms: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** "Today", "Yesterday", "Monday, December 1", or a full date for other years. */
+export function formatDay(ms: number, now: number = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (new Date(ms).getFullYear() === new Date(now).getFullYear()) return dayFormat.format(ms);
+  return dayWithYearFormat.format(ms);
+}
+
+export function isSameDay(a: number, b: number): boolean {
+  return startOfDay(a) === startOfDay(b);
+}
+
+/** Consecutive messages by the same author within this gap share one header. */
+export const GROUP_GAP_MS = 5 * 60_000;
