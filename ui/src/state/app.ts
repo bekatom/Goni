@@ -258,3 +258,27 @@ export async function subscribeToBackend(): Promise<() => void> {
     }
   };
 }
+
+export type AgentStatus = { state: "idle" | "working" | "waiting"; label: string };
+
+/** What an agent is doing across all rooms: waiting on me beats working beats idle. */
+export function agentStatus(
+  agentId: string,
+  activeRuns: ActiveRun[],
+  permissions: Record<string, PermissionRequest>,
+): AgentStatus {
+  const runs = activeRuns.filter((r) => r.agentId === agentId);
+  if (runs.length === 0) return { state: "idle", label: "Idle" };
+  const messages = new Set(runs.map((r) => r.messageId));
+  if (Object.values(permissions).some((p) => messages.has(p.messageId))) {
+    return { state: "waiting", label: "Waiting for your permission" };
+  }
+  return { state: "working", label: runs.length > 1 ? `Working in ${runs.length} rooms` : "Working" };
+}
+
+/** `agentStatus` for one agent, kept current. */
+export function useAgentStatus(agentId: string): AgentStatus {
+  const activeRuns = useApp((s) => s.activeRuns);
+  const permissions = useApp((s) => s.permissions);
+  return agentStatus(agentId, activeRuns, permissions);
+}

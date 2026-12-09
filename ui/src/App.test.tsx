@@ -4,9 +4,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "@/App";
+import { copyName } from "@/components/AgentsPage";
 import { mentionAt } from "@/components/Composer";
 import type { Account, Agent, Message, PermissionRequest, Room } from "@/lib/types";
-import { useApp } from "@/state/app";
+import { agentStatus, useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";
 
 type Backend = {
@@ -243,11 +244,12 @@ describe("agents in rooms", () => {
 
     await user.type(composer, "hey @re");
     const listbox = await screen.findByRole("listbox", { name: "Agents" });
-    expect(
-      within(listbox)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["@reviewer"]);
+    const options = within(listbox).getAllByRole("option");
+    expect(options).toHaveLength(1);
+    // Each suggestion says what the agent is doing and which subscription it runs on.
+    const option = options[0] as HTMLElement;
+    expect(option.textContent).toBe("@reviewerClaudeClaude Max — work");
+    expect(within(option).getByRole("img", { name: "Idle" })).toBeTruthy();
     await user.keyboard("{Enter}");
     expect(composer.value).toBe("hey @reviewer ");
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -433,6 +435,91 @@ describe("agents", () => {
       model: "gpt-5.5",
     });
     expect(await screen.findByText(/ChatGPT Pro \(ChatGPT\) · gpt-5.5/)).toBeTruthy();
+  });
+});
+
+describe("agent status", () => {
+  const run = (agentId: string, messageId: string, roomId = "r1") => ({ agentId, messageId, roomId });
+  const ask = (messageId: string): PermissionRequest => ({
+    id: `p-${messageId}`,
+    messageId,
+    roomId: "r1",
+    title: "Run ls",
+    options: [],
+  });
+
+  it("is idle, working, or waiting for my permission", () => {
+    expect(agentStatus("a1", [], {}).state).toBe("idle");
+    expect(agentStatus("a1", [run("a2", "m1")], {}).state).toBe("idle");
+    expect(agentStatus("a1", [run("a1", "m1")], {})).toEqual({ state: "working", label: "Working" });
+    expect(agentStatus("a1", [run("a1", "m1"), run("a1", "m2", "r2")], {}).label).toBe("Working in 2 rooms");
+    // Another agent's permission card does not make this one wait.
+    expect(agentStatus("a1", [run("a1", "m1"), run("a2", "m2")], { p: ask("m2") }).state).toBe("working");
+    expect(agentStatus("a1", [run("a1", "m1")], { p: ask("m1") }).state).toBe("waiting");
+  });
+
+  it("shows in the sidebar while an agent waits for permission", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "reviewer")] });
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await within(nav).findByRole("button", { name: /reviewer/ });
+    // Idle agents show no dot in the sidebar.
+    expect(within(nav).queryByRole("img")).toBeNull();
+
+    act(() =>
+      useApp.setState({
+        activeRuns: [run("a1", "m1"), run("a2", "m2")],
+        permissions: { p: ask("m1") },
+      }),
+    );
+    expect(within(nav).getByRole("img", { name: "Waiting for your permission" })).toBeTruthy();
+    expect(within(nav).getByRole("img", { name: "Working" })).toBeTruthy();
+  });
+});
+
+describe("duplicating agents", () => {
+  it("copies an agent onto another account", async () => {
+    const codex: Account = { ...account, id: "acc-2", provider: "codex", label: "ChatGPT Pro" };
+    const reviewer = { ...agent("a1", "reviewer"), instructions: "Review code.", model: "sonnet" };
+    const db = mockBackend({ accounts: [account, codex], agents: [reviewer] });
+    const user = userEvent.setup();
+    render(<App />);
+    useApp.setState({ view: "agents" });
+    await user.click(await screen.findByRole("button", { name: "Duplicate @reviewer on another account" }));
+    const dialog = await screen.findByRole("dialog", { name: "Duplicate @reviewer" });
+
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("reviewer-2");
+    expect((within(dialog).getByLabelText("Account") as HTMLSelectElement).value).toBe("acc-2");
+    expect((within(dialog).getByLabelText("Instructions (optional)") as HTMLTextAreaElement).value).toBe(
+      "Review code.",
+    );
+    // A Claude model means nothing to ChatGPT, so the copy starts on the account default.
+    const modelSelect = (await within(dialog).findByLabelText("Model")) as HTMLSelectElement;
+    await waitFor(() => expect(modelSelect.disabled).toBe(false));
+    expect(modelSelect.value).toBe("");
+
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(db.calls.some((c) => c.cmd === "create_agent")).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "create_agent")?.args).toMatchObject({
+      name: "reviewer-2",
+      accountId: "acc-2",
+      instructions: "Review code.",
+      model: "",
+    });
+  });
+
+  it("cannot duplicate with only one account", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "reviewer")] });
+    render(<App />);
+    useApp.setState({ view: "agents" });
+    const button = await screen.findByRole("button", { name: "Duplicate @reviewer on another account" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("picks a free name for the copy", () => {
+    expect(copyName("reviewer", ["reviewer"])).toBe("reviewer-2");
+    expect(copyName("reviewer-2", ["reviewer", "reviewer-2"])).toBe("reviewer-3");
+    expect(copyName("a".repeat(32), [])).toBe(`${"a".repeat(30)}-2`);
   });
 });
 

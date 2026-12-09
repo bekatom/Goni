@@ -1,6 +1,6 @@
 import { Bot, Brain, Hash, Moon, Plus, Settings, Sun, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
-import { StatusDot } from "@/components/StatusDot";
+import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Button } from "@/components/ui/button";
 import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
@@ -17,8 +17,6 @@ export function Sidebar({ onNewRoom }: Props) {
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
   const agents = useWorkspace((s) => s.agents);
-  const activeRuns = useApp((s) => s.activeRuns);
-  const busyAgents = new Set(activeRuns.map((r) => r.agentId));
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
@@ -84,7 +82,7 @@ export function Sidebar({ onNewRoom }: Props) {
               <NavItem active={false} onClick={() => setView("agents")} icon={<Bot />}>
                 <span className="flex items-center gap-2">
                   {agent.name}
-                  {busyAgents.has(agent.id) && <StatusDot tone="busy" label="Working" />}
+                  <AgentStatusDot agentId={agent.id} hideIdle />
                 </span>
               </NavItem>
             </li>

@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { commands } from "@/bindings";
 import { Page } from "@/components/Page";
+import { ProviderBadge } from "@/components/ProviderBadge";
 import { type DotTone, StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -245,14 +246,6 @@ function AccountCard({ account }: { account: Account }) {
       </div>
       {login && <LoginPanel accountId={account.id} provider={account.provider} />}
     </article>
-  );
-}
-
-export function ProviderBadge({ provider }: { provider: Provider }) {
-  return (
-    <span className="rounded-full bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground">
-      {providerName(provider)}
-    </span>
   );
 }
 

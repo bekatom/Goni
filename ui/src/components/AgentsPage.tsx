@@ -1,8 +1,8 @@
-import { Bot, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { commands } from "@/bindings";
+import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { EmptyState, Page } from "@/components/Page";
-import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -11,15 +11,28 @@ import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { providerName, useWorkspace } from "@/state/workspace";
 
+/** What the agent dialog is doing: a blank agent, an edit, or a copy on another account. */
+type DialogTarget = { mode: "new" } | { mode: "edit"; agent: Agent } | { mode: "duplicate"; agent: Agent };
+
+/** `name-2`, `name-3`, … : the first that no agent uses, kept within 32 characters. */
+export function copyName(name: string, taken: string[]): string {
+  const base = name.replace(/-\d+$/, "");
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const candidate = base.slice(0, 32 - suffix.length) + suffix;
+    if (!taken.includes(candidate)) return candidate;
+  }
+}
+
 export function AgentsPage() {
   const agents = useWorkspace((s) => s.agents);
   const accounts = useWorkspace((s) => s.accounts);
   const setView = useApp((s) => s.setView);
-  const [editing, setEditing] = useState<Agent | "new" | null>(null);
+  const [target, setTarget] = useState<DialogTarget | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
 
   const add = (
-    <Button size="sm" onClick={() => setEditing("new")} disabled={accounts.length === 0}>
+    <Button size="sm" onClick={() => setTarget({ mode: "new" })} disabled={accounts.length === 0}>
       <Plus /> New agent
     </Button>
   );
@@ -46,21 +59,32 @@ export function AgentsPage() {
             <AgentRow
               key={agent.id}
               agent={agent}
-              onEdit={() => setEditing(agent)}
+              onEdit={() => setTarget({ mode: "edit", agent })}
+              onDuplicate={() => setTarget({ mode: "duplicate", agent })}
               onDelete={() => setDeleting(agent)}
             />
           ))}
         </ul>
       )}
-      <AgentDialog agent={editing} onClose={() => setEditing(null)} />
+      <AgentDialog target={target} onClose={() => setTarget(null)} />
       {deleting && <DeleteAgentDialog agent={deleting} onClose={() => setDeleting(null)} />}
     </Page>
   );
 }
 
-function AgentRow({ agent, onEdit, onDelete }: { agent: Agent; onEdit: () => void; onDelete: () => void }) {
+function AgentRow({
+  agent,
+  onEdit,
+  onDuplicate,
+  onDelete,
+}: {
+  agent: Agent;
+  onEdit: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+}) {
   const account = useWorkspace((s) => s.accounts.find((a) => a.id === agent.accountId));
-  const working = useApp((s) => s.activeRuns.filter((r) => r.agentId === agent.id).length);
+  const otherAccounts = useWorkspace((s) => s.accounts.length > 1);
   return (
     <li className="flex items-center gap-3 rounded-xl border border-border p-3.5">
       <div className="flex size-9 items-center justify-center rounded-lg bg-muted">
@@ -69,10 +93,7 @@ function AgentRow({ agent, onEdit, onDelete }: { agent: Agent; onEdit: () => voi
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <h3 className="text-[14px] font-medium">@{agent.name}</h3>
-          <StatusDot
-            tone={working ? "busy" : "idle"}
-            label={working ? `Working in ${working} room(s)` : "Idle"}
-          />
+          <AgentStatusDot agentId={agent.id} />
         </div>
         <p className="truncate text-[12px] text-muted-foreground">
           {account ? `${account.label} (${providerName(account.provider)})` : "Missing account"} ·{" "}
@@ -84,6 +105,16 @@ function AgentRow({ agent, onEdit, onDelete }: { agent: Agent; onEdit: () => voi
         <Pencil />
         <span className="sr-only">Edit @{agent.name}</span>
       </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={onDuplicate}
+        disabled={!otherAccounts}
+        title={otherAccounts ? "Duplicate on another account" : "Add another account to duplicate this agent"}
+      >
+        <Copy />
+        <span className="sr-only">Duplicate @{agent.name} on another account</span>
+      </Button>
       <Button variant="ghost" size="icon" onClick={onDelete} title="Delete agent">
         <Trash2 />
         <span className="sr-only">Delete @{agent.name}</span>
@@ -92,11 +123,12 @@ function AgentRow({ agent, onEdit, onDelete }: { agent: Agent; onEdit: () => voi
   );
 }
 
-function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose: () => void }) {
+function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose: () => void }) {
   const accounts = useWorkspace((s) => s.accounts);
   const agents = useWorkspace((s) => s.agents);
   const saveAgent = useWorkspace((s) => s.saveAgent);
-  const editing = agent && agent !== "new" ? agent : null;
+  const editing = target?.mode === "edit" ? target.agent : null;
+  const source = target?.mode === "duplicate" ? target.agent : null;
   const [name, setName] = useState("");
   const [accountId, setAccountId] = useState("");
   const [workingDir, setWorkingDir] = useState("");
@@ -106,9 +138,23 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!agent) return;
+    if (!target) return;
     setError(null);
-    if (editing) {
+    if (source) {
+      const sourceAccount = accounts.find((a) => a.id === source.accountId);
+      const other = accounts.find((a) => a.id !== source.accountId);
+      setName(
+        copyName(
+          source.name,
+          agents.map((a) => a.name),
+        ),
+      );
+      setAccountId(other?.id ?? source.accountId);
+      setWorkingDir(source.workingDir);
+      setInstructions(source.instructions);
+      // The model carries over only to an account of the same provider.
+      setModel(other && other.provider === sourceAccount?.provider ? (source.model ?? "") : "");
+    } else if (editing) {
       setName(editing.name);
       setAccountId(editing.accountId);
       setWorkingDir(editing.workingDir);
@@ -123,7 +169,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
       setModel("");
       commands.defaultWorkingDir().then(setWorkingDir, () => setWorkingDir("~/Goni"));
     }
-  }, [agent, editing, accounts, agents]);
+  }, [target, editing, source, accounts, agents]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -140,10 +186,16 @@ function AgentDialog({ agent, onClose }: { agent: Agent | "new" | null; onClose:
 
   return (
     <Dialog
-      open={agent !== null}
+      open={target !== null}
       onOpenChange={(open) => !open && onClose()}
-      title={editing ? `Edit @${editing.name}` : "New agent"}
-      description={editing ? undefined : "Mention it in any room as @name to give it work."}
+      title={editing ? `Edit @${editing.name}` : source ? `Duplicate @${source.name}` : "New agent"}
+      description={
+        editing
+          ? undefined
+          : source
+            ? "Same instructions and folder, on another account. Give the copy its own name."
+            : "Mention it in any room as @name to give it work."
+      }
     >
       <form onSubmit={submit} className="space-y-3.5">
         <div>

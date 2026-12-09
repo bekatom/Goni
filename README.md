@@ -8,15 +8,17 @@ Claude and GPT agents run on your own subscriptions (several accounts at once) a
 
 ## Status
 
-Milestone 3 of 6, in progress: Claude and ChatGPT agents. Add Claude and ChatGPT accounts, create agents
-on them with the model you pick, and @mention agents in rooms; replies stream in with their tool steps and
-ask before running commands or editing files.
+Milestone 3 of 6, built and awaiting review: Claude and ChatGPT agents. Add Claude and ChatGPT accounts,
+create agents on them with the model you pick (or duplicate one onto another account), and @mention one or
+more agents in a room; they work in parallel, replies stream in with their tool steps and ask before running
+commands or editing files. Each agent's dot shows idle, working or waiting for your permission, and `⌘.`
+stops every agent in the room.
 
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |
 | 2 | Accounts + Claude agent over ACP | done |
-| 3 | Codex agent, several accounts and agents in parallel | ChatGPT accounts and per-agent models done |
+| 3 | Codex agent, several accounts and agents in parallel | built; ChatGPT sign-in not yet tried |
 | 4 | Agent-to-agent hand-off | |
 | 5 | Shared memory (MCP) | |
 | 6 | Search, command palette, signed macOS build | |

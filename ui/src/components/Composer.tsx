@@ -1,5 +1,7 @@
 import { ArrowUp, Bot, Square } from "lucide-react";
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { ProviderBadge } from "@/components/ProviderBadge";
 import { Button } from "@/components/ui/button";
 import type { Agent } from "@/lib/types";
 import { cn, isMac } from "@/lib/utils";
@@ -135,11 +137,10 @@ export function Composer({ roomId, roomName }: Props) {
                   i === highlight && "bg-hover",
                 )}
               >
-                <Bot className="size-3.5 text-muted-foreground" />
+                <Bot className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="font-medium">@{agent.name}</span>
-                {agent.instructions && (
-                  <span className="truncate text-[12px] text-muted-foreground">{agent.instructions}</span>
-                )}
+                <AgentStatusDot agentId={agent.id} />
+                <AgentDetails agent={agent} />
               </div>
             ))
           )}
@@ -187,5 +188,20 @@ export function Composer({ roomId, roomName }: Props) {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Provider, account and model, so agents with the same kind of name are easy to tell apart. */
+function AgentDetails({ agent }: { agent: Agent }) {
+  const account = useWorkspace((s) => s.accounts.find((a) => a.id === agent.accountId));
+  if (!account) return <span className="text-[12px] text-destructive">Missing account</span>;
+  return (
+    <>
+      <ProviderBadge provider={account.provider} />
+      <span className="truncate text-[12px] text-muted-foreground">
+        {account.label}
+        {agent.model && ` · ${agent.model}`}
+      </span>
+    </>
   );
 }

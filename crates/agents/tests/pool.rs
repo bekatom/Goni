@@ -120,6 +120,38 @@ async fn cancel_stops_a_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agents_on_different_accounts_run_in_parallel() {
+    let pool = std::sync::Arc::new(AgentPool::new());
+    let (slow_tx, mut slow_rx) = mpsc::unbounded_channel();
+    let mut work = spec("work", "");
+    work.process.env.push(("CLAUDE_CONFIG_DIR".into(), "/tmp/goni-test-work".into()));
+    let slow = {
+        let pool = std::sync::Arc::clone(&pool);
+        let work = work.clone();
+        tokio::spawn(async move { pool.prompt(&work, "r1", "slow".into(), slow_tx).await })
+    };
+    assert_eq!(slow_rx.recv().await, Some(RunEvent::Text("working".into())));
+
+    // While "work" is mid-turn, another agent on another account answers in full,
+    // and so does "work" itself in a second room.
+    let mut home = spec("home", "");
+    home.process.env.push(("CLAUDE_CONFIG_DIR".into(), "/tmp/goni-test-home".into()));
+    for (agent, room) in [(&home, "r1"), (&work, "r2")] {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let outcome = tokio::time::timeout(Duration::from_secs(10), pool.prompt(agent, room, "hello".into(), tx))
+            .await
+            .unwrap_or_else(|_| panic!("{} in {room} was blocked by the slow turn", agent.agent_id))
+            .unwrap();
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(text_of(&drain(rx).await), "Hello");
+    }
+
+    pool.cancel("work", "r1").await;
+    assert_eq!(slow.await.unwrap().unwrap(), Outcome::Cancelled);
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn errors_and_crashes_are_reported_and_the_agent_restarts() {
     let pool = AgentPool::new();
     let (tx, _rx) = mpsc::unbounded_channel();
