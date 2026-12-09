@@ -52,6 +52,14 @@ struct Reply {
 pub struct Session {
     pub agent_id: String,
     pub room_id: String,
+    /// Set when the agent works in a thread of the room.
+    pub thread_id: Option<String>,
+}
+
+impl Session {
+    pub fn new(agent_id: &str, room_id: &str, thread_id: Option<&str>) -> Self {
+        Self { agent_id: agent_id.to_owned(), room_id: room_id.to_owned(), thread_id: thread_id.map(str::to_owned) }
+    }
 }
 
 /// What the app does with a call. `Ok` and `Err` both go back to the agent as text.
@@ -97,9 +105,9 @@ impl Bridge {
         self.addr
     }
 
-    /// The token for an agent's session in a room: the same one each time while the app runs.
-    pub fn token(&self, agent_id: &str, room_id: &str) -> String {
-        let session = Session { agent_id: agent_id.to_owned(), room_id: room_id.to_owned() };
+    /// The token for an agent's session in a room (or a thread of it): the same one each time
+    /// while the app runs.
+    pub fn token(&self, session: Session) -> String {
         let Ok(mut tokens) = self.tokens.lock() else { return String::new() };
         if let Some(token) = tokens.by_session.get(&session) {
             return token.clone();
@@ -119,11 +127,8 @@ impl Bridge {
     }
 
     /// The environment for the MCP server process of that session.
-    pub fn server_env(&self, agent_id: &str, room_id: &str) -> Vec<(String, String)> {
-        vec![
-            (crate::ADDR_ENV.to_owned(), self.addr.to_string()),
-            (crate::TOKEN_ENV.to_owned(), self.token(agent_id, room_id)),
-        ]
+    pub fn server_env(&self, session: Session) -> Vec<(String, String)> {
+        vec![(crate::ADDR_ENV.to_owned(), self.addr.to_string()), (crate::TOKEN_ENV.to_owned(), self.token(session))]
     }
 }
 

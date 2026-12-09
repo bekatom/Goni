@@ -67,7 +67,7 @@ fn new_id() -> String {
 }
 
 const ROOM_COLUMNS: &str = "r.id, r.name, r.topic, r.created_at,
-    COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at)";
+    COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at), r.dm_agent_id";
 
 fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
     Ok(Room {
@@ -76,11 +76,24 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
         topic: row.get(2)?,
         created_at: row.get(3)?,
         last_activity_at: row.get(4)?,
+        dm_agent_id: row.get(5)?,
     })
 }
 
-const MESSAGE_COLUMNS: &str =
-    "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status, m.steps, m.error, m.hops";
+const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status,
+    m.steps, m.error, m.hops, m.thread_id,
+    (SELECT COUNT(*) FROM messages t WHERE t.thread_id = m.id),
+    (SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id)";
+/// Index of the first column after [`MESSAGE_COLUMNS`].
+const AFTER_MESSAGE_COLUMNS: usize = 13;
+
+/// SQL that keeps messages of one conversation: the room timeline when `?thread` is NULL,
+/// otherwise the thread's first message and its replies. `{t}` is the table alias.
+fn in_conversation(t: &str, thread_param: &str) -> String {
+    format!(
+        "(({thread_param} IS NULL AND {t}.thread_id IS NULL) OR {t}.id = {thread_param} OR {t}.thread_id = {thread_param})"
+    )
+}
 
 /// Longest text an agent may write into one message.
 const AGENT_BODY_MAX_BYTES: usize = 400_000;
@@ -112,6 +125,9 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         error,
         hops: row.get(9)?,
         error_action,
+        thread_id: row.get(10)?,
+        reply_count: row.get(11)?,
+        last_reply_at: row.get(12)?,
     })
 }
 
@@ -183,7 +199,23 @@ impl Store {
             "INSERT INTO rooms (id, name, topic, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![id, name, topic, now],
         )?;
-        Ok(Room { id, name, topic, created_at: now, last_activity_at: now })
+        Ok(Room { id, name, topic, created_at: now, last_activity_at: now, dm_agent_id: None })
+    }
+
+    /// The direct-message room with an agent, created the first time.
+    pub fn open_dm(&self, agent_id: &str) -> Result<Room> {
+        let agent = self.get_agent(agent_id)?;
+        let existing: Option<String> =
+            self.conn.query_row("SELECT id FROM rooms WHERE dm_agent_id = ?1", [agent_id], |r| r.get(0)).optional()?;
+        if let Some(id) = existing {
+            return self.get_room(&id);
+        }
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO rooms (id, name, topic, created_at, dm_agent_id) VALUES (?1, ?2, '', ?3, ?4)",
+            params![id, agent.name, now_ms(), agent_id],
+        )?;
+        self.get_room(&id)
     }
 
     pub fn get_room(&self, id: &str) -> Result<Room> {
@@ -221,13 +253,27 @@ impl Store {
         Ok(())
     }
 
-    pub fn post_message(&self, room_id: &str, author: &Author, body: &str) -> Result<Message> {
+    /// Checks that `thread_id` names a message in the room that can start a thread (a message
+    /// in the room's timeline, not a reply itself).
+    fn check_thread(&self, room_id: &str, thread_id: Option<&str>) -> Result<()> {
+        let Some(thread_id) = thread_id else { return Ok(()) };
+        let ok: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND room_id = ?2 AND thread_id IS NULL)",
+            params![thread_id, room_id],
+            |r| r.get(0),
+        )?;
+        if ok { Ok(()) } else { Err(StoreError::NotFound("Thread")) }
+    }
+
+    /// Posts a message to a room's timeline, or to a thread in it.
+    pub fn post_message(&self, room_id: &str, author: &Author, body: &str, thread_id: Option<&str>) -> Result<Message> {
         let body = goni_core::message_body(body)?;
         let exists: bool =
             self.conn.query_row("SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1)", [room_id], |r| r.get(0))?;
         if !exists {
             return Err(StoreError::NotFound("Room"));
         }
+        self.check_thread(room_id, thread_id)?;
         let (kind, author_id) = match author {
             Author::Me => ("me", None),
             Author::Agent { id } => ("agent", Some(id.as_str())),
@@ -235,9 +281,9 @@ impl Store {
         let id = new_id();
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, room_id, kind, author_id, body, now],
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, thread_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, room_id, kind, author_id, body, now, thread_id],
         )?;
         self.get_message(&id)
     }
@@ -251,13 +297,15 @@ impl Store {
         body: &str,
         hops: u32,
         note: Option<&str>,
+        thread_id: Option<&str>,
     ) -> Result<Message> {
         let body = goni_core::message_body(body)?;
+        self.check_thread(room_id, thread_id)?;
         let id = new_id();
         self.conn.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, hops, error)
-             SELECT ?1, id, 'agent', ?3, ?4, ?5, ?6, ?7 FROM rooms WHERE id = ?2",
-            params![id, room_id, agent_id, body, now_ms(), hops, note],
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, hops, error, thread_id)
+             SELECT ?1, id, 'agent', ?3, ?4, ?5, ?6, ?7, ?8 FROM rooms WHERE id = ?2",
+            params![id, room_id, agent_id, body, now_ms(), hops, note, thread_id],
         )?;
         self.get_message(&id).map_err(|_| StoreError::NotFound("Room"))
     }
@@ -270,13 +318,14 @@ impl Store {
     }
 
     /// Starts an empty, streaming message from an agent.
-    pub fn start_agent_message(&self, room_id: &str, agent_id: &str) -> Result<Message> {
+    pub fn start_agent_message(&self, room_id: &str, agent_id: &str, thread_id: Option<&str>) -> Result<Message> {
+        self.check_thread(room_id, thread_id)?;
         let id = new_id();
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, status)
-             VALUES (?1, ?2, 'agent', ?3, '', ?4, 'streaming')",
-            params![id, room_id, agent_id, now],
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, status, thread_id)
+             VALUES (?1, ?2, 'agent', ?3, '', ?4, 'streaming', ?5)",
+            params![id, room_id, agent_id, now, thread_id],
         )?;
         self.get_message(&id)
     }
@@ -309,33 +358,45 @@ impl Store {
         )?)
     }
 
-    /// What an agent has not seen yet in a room: the messages after its own latest reply there,
-    /// at most `limit` (the newest), oldest first. Streaming messages are left out. Its own
-    /// hand-off posts do not count as replies: they come mid-turn, so messages before them may
-    /// still be new to it. Nor do failed replies, so trying again sees the same messages.
-    pub fn context_for_agent(&self, room_id: &str, agent_id: &str, limit: u32) -> Result<Vec<Message>> {
+    /// What an agent has not seen yet in a conversation (a room's timeline, or one thread when
+    /// `thread_id` is set): the messages after its own latest reply there, at most `limit` (the
+    /// newest), oldest first. Streaming messages are left out. Its own hand-off posts do not
+    /// count as replies: they come mid-turn, so messages before them may still be new to it. Nor
+    /// do failed replies, so trying again sees the same messages.
+    pub fn context_for_agent(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        thread_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
-             WHERE m.room_id = ?1 AND m.status != 'streaming'
-               AND m.id > COALESCE((SELECT MAX(id) FROM messages
-                                    WHERE room_id = ?1 AND author_kind = 'agent' AND author_id = ?2
-                                      AND status NOT IN ('streaming', 'failed') AND hops = 0), '')
-             ORDER BY m.id DESC LIMIT ?3"
+             WHERE m.room_id = ?1 AND m.status != 'streaming' AND {}
+               AND m.id > COALESCE((SELECT MAX(id) FROM messages a
+                                    WHERE a.room_id = ?1 AND a.author_kind = 'agent' AND a.author_id = ?2
+                                      AND a.status NOT IN ('streaming', 'failed') AND a.hops = 0
+                                      AND {}), '')
+             ORDER BY m.id DESC LIMIT ?3",
+            in_conversation("m", "?4"),
+            in_conversation("a", "?4"),
         ))?;
-        let rows = stmt.query_map(params![room_id, agent_id, limit.clamp(1, 200)], message_from_row)?;
+        let rows = stmt.query_map(params![room_id, agent_id, limit.clamp(1, 200), thread_id], message_from_row)?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         messages.reverse();
         Ok(messages)
     }
 
-    /// The most recent messages in a room, oldest first, finished ones only.
-    pub fn recent_messages(&self, room_id: &str, limit: u32) -> Result<Vec<Message>> {
+    /// The most recent messages of a conversation (a room's timeline, or one thread), oldest
+    /// first, finished ones only.
+    pub fn recent_messages(&self, room_id: &str, thread_id: Option<&str>, limit: u32) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
-             WHERE m.room_id = ?1 AND m.status != 'streaming'
-             ORDER BY m.id DESC LIMIT ?2"
+             WHERE m.room_id = ?1 AND m.status != 'streaming' AND {}
+             ORDER BY m.id DESC LIMIT ?2",
+            in_conversation("m", "?3"),
         ))?;
-        let rows = stmt.query_map(params![room_id, limit.clamp(1, 200)], message_from_row)?;
+        let rows = stmt.query_map(params![room_id, limit.clamp(1, 200), thread_id], message_from_row)?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         messages.reverse();
         Ok(messages)
@@ -524,13 +585,13 @@ impl Store {
         Ok(())
     }
 
-    /// Up to `limit` messages of a room older than the message `before` (or the newest ones),
-    /// returned oldest first, ready to display.
+    /// Up to `limit` messages of a room's timeline (thread replies left out) older than the
+    /// message `before` (or the newest ones), returned oldest first, ready to display.
     pub fn list_messages(&self, room_id: &str, before: Option<&str>, limit: u32) -> Result<Vec<Message>> {
         let limit = limit.clamp(1, 500);
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
-             WHERE m.room_id = ?1 AND (?2 IS NULL OR m.id < ?2)
+             WHERE m.room_id = ?1 AND m.thread_id IS NULL AND (?2 IS NULL OR m.id < ?2)
              ORDER BY m.id DESC LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![room_id, before, limit], message_from_row)?;
@@ -539,8 +600,21 @@ impl Store {
         Ok(messages)
     }
 
-    /// Full-text search over all message bodies, best matches first.
-    /// Each word of `query` is matched as a prefix; FTS syntax in it is not interpreted.
+    /// A thread: the message that started it, then its replies (the newest `limit`), oldest first.
+    pub fn list_thread(&self, thread_id: &str, limit: u32) -> Result<Vec<Message>> {
+        let root = self.get_message(thread_id)?;
+        if root.thread_id.is_some() {
+            return Err(StoreError::NotFound("Thread"));
+        }
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.thread_id = ?1 ORDER BY m.id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![thread_id, limit.clamp(1, 1000)], message_from_row)?;
+        let mut replies: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+        replies.reverse();
+        Ok(std::iter::once(root).chain(replies).collect())
+    }
+
     /// Deletes one message (a failed reply I am trying again).
     pub fn delete_message(&self, id: &str) -> Result<()> {
         if self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])? == 0 {
@@ -549,6 +623,8 @@ impl Store {
         Ok(())
     }
 
+    /// Full-text search over all message bodies, best matches first. Each word of `query` is
+    /// matched as a prefix; FTS syntax in it is not interpreted.
     /// Messages in every room that contain all the words of `query` (each as a prefix), best
     /// matches first, with a short excerpt around the match.
     pub fn search_messages(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
@@ -569,7 +645,7 @@ impl Store {
         ))?;
         let marks = (goni_core::SEARCH_MARK_START.to_string(), goni_core::SEARCH_MARK_END.to_string());
         let rows = stmt.query_map(params![fts_query, limit.clamp(1, 200), marks.0, marks.1], |row| {
-            Ok(SearchHit { message: message_from_row(row)?, snippet: row.get(10)? })
+            Ok(SearchHit { message: message_from_row(row)?, snippet: row.get(AFTER_MESSAGE_COLUMNS)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -605,7 +681,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
         let ids: Vec<String> =
-            (0..5).map(|i| store.post_message(&room.id, &Author::Me, &format!("m{i}")).unwrap().id).collect();
+            (0..5).map(|i| store.post_message(&room.id, &Author::Me, &format!("m{i}"), None).unwrap().id).collect();
 
         let latest = store.list_messages(&room.id, None, 2).unwrap();
         assert_eq!(latest.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["m3", "m4"]);
@@ -617,14 +693,14 @@ mod tests {
     #[test]
     fn posting_to_a_missing_room_fails() {
         let store = Store::open_in_memory().unwrap();
-        assert!(matches!(store.post_message("nope", &Author::Me, "hi"), Err(StoreError::NotFound(_))));
+        assert!(matches!(store.post_message("nope", &Author::Me, "hi", None), Err(StoreError::NotFound(_))));
     }
 
     #[test]
     fn deleting_a_room_deletes_its_messages_and_index() {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
-        store.post_message(&room.id, &Author::Me, "postgres migration plan").unwrap();
+        store.post_message(&room.id, &Author::Me, "postgres migration plan", None).unwrap();
         store.delete_room(&room.id).unwrap();
         assert!(store.search_messages("postgres", 10).unwrap().is_empty());
     }
@@ -633,8 +709,8 @@ mod tests {
     fn search_matches_prefixes_and_ignores_fts_syntax() {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
-        store.post_message(&room.id, &Author::Me, "We should migrate to Postgres").unwrap();
-        store.post_message(&room.id, &Author::Agent { id: "a1".into() }, "Unrelated note").unwrap();
+        store.post_message(&room.id, &Author::Me, "We should migrate to Postgres", None).unwrap();
+        store.post_message(&room.id, &Author::Agent { id: "a1".into() }, "Unrelated note", None).unwrap();
 
         let hits = store.search_messages("postg migr", 10).unwrap();
         assert_eq!(hits.len(), 1);
@@ -649,14 +725,14 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, agent) = account_and_agent(&store);
         let room = store.create_room("general", "").unwrap();
-        store.post_message(&room.id, &Author::Me, "@claude hi").unwrap();
-        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        store.post_message(&room.id, &Author::Me, "@claude hi", None).unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id, None).unwrap();
         let failed = store
             .finish_agent_message(&reply.id, MessageStatus::Failed, Some("Claude AI usage limit reached|1767225600"))
             .unwrap();
         assert_eq!(failed.error_action, Some(goni_core::ErrorAction::UsageLimit));
         // Trying again sees my message, not an empty context.
-        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        let context = store.context_for_agent(&room.id, &agent.id, None, 10).unwrap();
         assert_eq!(context.first().map(|m| m.body.as_str()), Some("@claude hi"));
     }
 
@@ -679,10 +755,64 @@ mod tests {
     }
 
     #[test]
+    fn threads_stay_out_of_the_timeline_and_scope_context() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        let root = store.post_message(&room.id, &Author::Me, "Plan the launch", None).unwrap();
+        store.post_message(&room.id, &Author::Me, "@claude draft the email", Some(&root.id)).unwrap();
+        store.post_message(&room.id, &Author::Me, "Unrelated timeline note", None).unwrap();
+
+        let timeline = store.list_messages(&room.id, None, 50).unwrap();
+        assert_eq!(
+            timeline.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            ["Plan the launch", "Unrelated timeline note"]
+        );
+        assert_eq!(timeline[0].reply_count, 1);
+        assert!(timeline[0].last_reply_at.is_some());
+
+        let thread = store.list_thread(&root.id, 100).unwrap();
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[1].thread_id.as_deref(), Some(root.id.as_str()));
+
+        // In the thread the agent sees the thread only; in the room, the timeline only.
+        let in_thread = store.context_for_agent(&room.id, &agent.id, Some(&root.id), 10).unwrap();
+        assert_eq!(
+            in_thread.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            ["Plan the launch", "@claude draft the email"]
+        );
+        let reply = store.start_agent_message(&room.id, &agent.id, Some(&root.id)).unwrap();
+        store.finish_agent_message(&reply.id, MessageStatus::Complete, None).unwrap();
+        assert!(store.context_for_agent(&room.id, &agent.id, Some(&root.id), 10).unwrap().is_empty());
+        assert_eq!(store.context_for_agent(&room.id, &agent.id, None, 10).unwrap().len(), 2);
+
+        // Replies cannot nest, and a thread must be in the same room.
+        let reply_id = thread[1].id.clone();
+        assert!(store.post_message(&room.id, &Author::Me, "nested", Some(&reply_id)).is_err());
+        let other = store.create_room("other", "").unwrap();
+        assert!(store.post_message(&other.id, &Author::Me, "wrong room", Some(&root.id)).is_err());
+        // Deleting the first message deletes its thread.
+        store.delete_message(&root.id).unwrap();
+        assert!(store.get_message(&reply_id).is_err());
+    }
+
+    #[test]
+    fn each_agent_has_one_dm_room_that_goes_with_it() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let dm = store.open_dm(&agent.id).unwrap();
+        assert_eq!(dm.dm_agent_id.as_deref(), Some(agent.id.as_str()));
+        assert_eq!(store.open_dm(&agent.id).unwrap().id, dm.id);
+        store.post_message(&dm.id, &Author::Me, "hi", None).unwrap();
+        store.delete_agent(&agent.id).unwrap();
+        assert!(store.get_room(&dm.id).is_err());
+    }
+
+    #[test]
     fn agent_author_round_trips() {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
-        store.post_message(&room.id, &Author::Agent { id: "claude-1".into() }, "hello").unwrap();
+        store.post_message(&room.id, &Author::Agent { id: "claude-1".into() }, "hello", None).unwrap();
         let messages = store.list_messages(&room.id, None, 10).unwrap();
         assert_eq!(messages[0].author, Author::Agent { id: "claude-1".into() });
     }
@@ -748,7 +878,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, agent) = account_and_agent(&store);
         let room = store.create_room("general", "").unwrap();
-        let message = store.start_agent_message(&room.id, &agent.id).unwrap();
+        let message = store.start_agent_message(&room.id, &agent.id, None).unwrap();
         assert_eq!(message.status, MessageStatus::Streaming);
 
         let steps = vec![ToolStep {
@@ -767,7 +897,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, agent) = account_and_agent(&store);
         let room = store.create_room("general", "").unwrap();
-        let message = store.start_agent_message(&room.id, &agent.id).unwrap();
+        let message = store.start_agent_message(&room.id, &agent.id, None).unwrap();
         assert_eq!(store.recover_interrupted().unwrap(), 1);
         assert_eq!(store.get_message(&message.id).unwrap().status, MessageStatus::Cancelled);
     }
@@ -777,17 +907,17 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, agent) = account_and_agent(&store);
         let room = store.create_room("general", "").unwrap();
-        store.post_message(&room.id, &Author::Me, "first").unwrap();
-        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        store.post_message(&room.id, &Author::Me, "first", None).unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id, None).unwrap();
         store.finish_agent_message(&reply.id, MessageStatus::Complete, None).unwrap();
-        store.post_message(&room.id, &Author::Me, "second").unwrap();
-        store.post_message(&room.id, &Author::Me, "third").unwrap();
+        store.post_message(&room.id, &Author::Me, "second", None).unwrap();
+        store.post_message(&room.id, &Author::Me, "third", None).unwrap();
         // A reply in progress is not context.
-        store.start_agent_message(&room.id, &agent.id).unwrap();
+        store.start_agent_message(&room.id, &agent.id, None).unwrap();
 
-        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        let context = store.context_for_agent(&room.id, &agent.id, None, 10).unwrap();
         assert_eq!(context.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["second", "third"]);
-        let limited = store.context_for_agent(&room.id, &agent.id, 1).unwrap();
+        let limited = store.context_for_agent(&room.id, &agent.id, None, 1).unwrap();
         assert_eq!(limited.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["third"]);
     }
 
@@ -796,19 +926,22 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, agent) = account_and_agent(&store);
         let room = store.create_room("general", "").unwrap();
-        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id, None).unwrap();
         store.finish_agent_message(&reply.id, MessageStatus::Complete, None).unwrap();
-        store.post_message(&room.id, &Author::Me, "while you were busy").unwrap();
-        let post = store.post_handoff(&room.id, &agent.id, "@gpt over to you", 1, None).unwrap();
+        store.post_message(&room.id, &Author::Me, "while you were busy", None).unwrap();
+        let post = store.post_handoff(&room.id, &agent.id, "@gpt over to you", 1, None, None).unwrap();
         assert_eq!((post.hops, post.author.clone()), (1, Author::Agent { id: agent.id.clone() }));
-        let blocked = store.post_handoff(&room.id, &agent.id, "@gpt again", 7, Some("limit")).unwrap();
+        let blocked = store.post_handoff(&room.id, &agent.id, "@gpt again", 7, Some("limit"), None).unwrap();
         assert_eq!(blocked.error.as_deref(), Some("limit"));
 
         // The posts are not its last reply, so my message before them is still new to it.
-        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        let context = store.context_for_agent(&room.id, &agent.id, None, 10).unwrap();
         assert_eq!(context.first().map(|m| m.body.as_str()), Some("while you were busy"));
-        assert_eq!(store.recent_messages(&room.id, 2).unwrap().len(), 2);
-        assert!(matches!(store.post_handoff("nope", &agent.id, "hi", 1, None), Err(StoreError::NotFound("Room"))));
+        assert_eq!(store.recent_messages(&room.id, None, 2).unwrap().len(), 2);
+        assert!(matches!(
+            store.post_handoff("nope", &agent.id, "hi", 1, None, None),
+            Err(StoreError::NotFound("Room"))
+        ));
     }
 
     #[test]

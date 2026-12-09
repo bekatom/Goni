@@ -51,6 +51,7 @@ pub struct MemoryChanged {
 pub struct MessageDeleted {
     pub id: String,
     pub room_id: String,
+    pub thread_id: Option<String>,
 }
 
 /// An account reached its usage limit, or its limit ended.
@@ -73,4 +74,6 @@ pub struct ActiveRun {
     pub message_id: String,
     pub agent_id: String,
     pub room_id: String,
+    /// Set when the run is in a thread.
+    pub thread_id: Option<String>,
 }

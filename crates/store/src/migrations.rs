@@ -106,6 +106,12 @@ const STEPS: &[&str] = &[
     END;",
     // 6: the account an agent switches to while its own is at its usage limit.
     "ALTER TABLE agents ADD COLUMN fallback_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL;",
+    // 7: threads (replies point at the message that started them) and direct-message rooms
+    // (one per agent, gone with the agent).
+    "ALTER TABLE messages ADD COLUMN thread_id TEXT REFERENCES messages(id) ON DELETE CASCADE;
+    CREATE INDEX messages_thread ON messages (thread_id, id) WHERE thread_id IS NOT NULL;
+    ALTER TABLE rooms ADD COLUMN dm_agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE;
+    CREATE UNIQUE INDEX rooms_dm_agent ON rooms (dm_agent_id) WHERE dm_agent_id IS NOT NULL;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

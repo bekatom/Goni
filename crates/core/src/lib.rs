@@ -30,6 +30,8 @@ pub struct Room {
     /// Time of the latest message, or `created_at` when the room is empty.
     #[specta(type = specta_typescript::Number)]
     pub last_activity_at: TimestampMs,
+    /// Set for a direct-message room: the one agent I talk to privately there.
+    pub dm_agent_id: Option<String>,
 }
 
 /// Who wrote a message. Agents arrive in milestone 2.
@@ -110,6 +112,12 @@ pub struct Message {
     pub hops: u32,
     /// For a failed reply: the fix its card offers.
     pub error_action: Option<ErrorAction>,
+    /// For a reply in a thread: the message that started the thread.
+    pub thread_id: Option<String>,
+    /// For a message that started a thread: how many replies it has.
+    pub reply_count: u32,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_reply_at: Option<TimestampMs>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under

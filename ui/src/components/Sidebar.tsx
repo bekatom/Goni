@@ -1,7 +1,9 @@
 import { Bot, Brain, Hash, Moon, Plus, Search, Settings, Sun, UserRound } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import type { ReactNode } from "react";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Button } from "@/components/ui/button";
+import type { Room } from "@/lib/types";
 import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
 import { useMemory } from "@/state/memory";
@@ -11,7 +13,9 @@ import { useWorkspace } from "@/state/workspace";
 type Props = { onNewRoom: () => void };
 
 export function Sidebar({ onNewRoom }: Props) {
-  const rooms = useApp((s) => s.rooms);
+  const allRooms = useApp((s) => s.rooms);
+  const rooms = allRooms.filter((r) => r.dmAgentId === null);
+  const dms = allRooms.filter((r) => r.dmAgentId !== null);
   const roomsLoaded = useApp((s) => s.roomsLoaded);
   const view = useApp((s) => s.view);
   const selectedRoomId = useApp((s) => s.selectedRoomId);
@@ -74,6 +78,8 @@ export function Sidebar({ onNewRoom }: Props) {
             <li className="px-2 py-1 text-[13px] text-muted-foreground">No rooms yet</li>
           )}
         </ul>
+
+        <DirectMessages dms={dms} activeRoomId={view === "room" ? selectedRoomId : null} />
 
         <SectionHeader
           action={
@@ -220,5 +226,73 @@ function ViewItem({
         {children}
       </NavItem>
     </li>
+  );
+}
+
+/** Private conversations with one agent each, and a menu to start one. */
+function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: string | null }) {
+  const agents = useWorkspace((s) => s.agents);
+  const { selectRoom, openDm } = useApp.getState();
+  const withoutDm = agents.filter((a) => !dms.some((r) => r.dmAgentId === a.id));
+  return (
+    <>
+      <SectionHeader
+        action={
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                title="Message an agent"
+                disabled={withoutDm.length === 0}
+              >
+                <Plus />
+                <span className="sr-only">Message an agent</span>
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="start"
+                sideOffset={4}
+                className="z-50 min-w-44 rounded-lg border border-border bg-background p-1 shadow-panel"
+              >
+                {withoutDm.map((agent) => (
+                  <DropdownMenu.Item
+                    key={agent.id}
+                    onSelect={() => void openDm(agent.id)}
+                    className="flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-[13px] outline-none data-highlighted:bg-hover [&_svg]:size-3.5"
+                  >
+                    <Bot /> @{agent.name}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        }
+      >
+        Direct messages
+      </SectionHeader>
+      <ul className="space-y-px">
+        {dms.map((room) => {
+          const agent = agents.find((a) => a.id === room.dmAgentId);
+          return (
+            <li key={room.id}>
+              <NavItem active={room.id === activeRoomId} onClick={() => selectRoom(room.id)} icon={<Bot />}>
+                <span className="flex items-center gap-2">
+                  @{agent?.name ?? room.name}
+                  {room.dmAgentId && <AgentStatusDot agentId={room.dmAgentId} hideIdle />}
+                </span>
+              </NavItem>
+            </li>
+          );
+        })}
+        {dms.length === 0 && (
+          <li className="px-2 py-1 text-[13px] text-muted-foreground">
+            {agents.length ? "Message an agent privately with +" : "No conversations yet"}
+          </li>
+        )}
+      </ul>
+    </>
   );
 }

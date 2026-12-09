@@ -8,18 +8,25 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	listRooms: (options?: InvokeOptions) => __TAURI_INVOKE<Room[]>("list_rooms", undefined, options),
-	createRoom: (name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room>("create_room", { name, topic }, options),
-	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room>("update_room", { id, name, topic }, options),
+	listRooms: (options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize[]>("list_rooms", undefined, options),
+	createRoom: (name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("create_room", { name, topic }, options),
+	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("update_room", { id, name, topic }, options),
 	deleteRoom: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_room", { id }, options),
 	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_messages", { roomId, before, limit }, options),
-	/**  Posts a message as me, and starts a run for every agent it @mentions. */
-	postMessage: (roomId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body }, options),
+	/**
+	 *  Posts a message as me (to the room's timeline, or to a thread), and starts the agents it is
+	 *  for: those it @mentions, or the agent of a DM.
+	 */
+	postMessage: (roomId: string, body: string, threadId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId }, options),
 	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit_Serialize[]>("search_messages", { query }, options),
 	/**  Tries a failed reply again: the failed card goes and the agent answers afresh. */
 	retryMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_message", { id }, options),
+	/**  A thread: the message that started it, then its replies. */
+	listThread: (threadId: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_thread", { threadId }, options),
+	/**  The direct-message room with an agent, created the first time. */
+	openDm: (agentId: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("open_dm", { agentId }, options),
 	/**  Agents working right now. */
-	listActiveRuns: (options?: InvokeOptions) => __TAURI_INVOKE<ActiveRun[]>("list_active_runs", undefined, options),
+	listActiveRuns: (options?: InvokeOptions) => __TAURI_INVOKE<ActiveRun_Serialize[]>("list_active_runs", undefined, options),
 	/**  Permission cards waiting for an answer. */
 	listPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequest[]>("list_permissions", undefined, options),
 	/**  Answers a permission card: an option id, or `None` to decline. */
@@ -65,7 +72,7 @@ export const commands = {
 	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
 	/**  Saves an agent. Its process restarts with the new settings (and model) on its next run. */
 	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
-	/**  Deletes an agent and stops it. Its messages stay in their rooms. */
+	/**  Deletes an agent and stops it. Its messages stay in their rooms; its DM room goes with it. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
 	/**  Memories and suggestions, best matches first when `query` is given. */
 	listMemories: (query: string | null, status: MemoryStatus | null, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize[]>("list_memories", { query, status }, options),
@@ -93,10 +100,10 @@ export const events = {
 	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
 	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
 	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
-	messageDeleted: makeEvent<MessageDeleted, MessageDeleted>("message-deleted"),
+	messageDeleted: makeEvent<MessageDeleted_Serialize, MessageDeleted_Deserialize>("message-deleted"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
 	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
-	runsChanged: makeEvent<RunsChanged, RunsChanged>("runs-changed"),
+	runsChanged: makeEvent<RunsChanged_Serialize, RunsChanged_Deserialize>("runs-changed"),
 };
 
 /* Types */
@@ -157,10 +164,22 @@ export type AccountStatus_Serialize = {
 	limitedUntil: number | null,
 };
 
-export type ActiveRun = {
+export type ActiveRun = ActiveRun_Serialize | ActiveRun_Deserialize;
+
+export type ActiveRun_Deserialize = {
 	messageId: string,
 	agentId: string,
 	roomId: string,
+	/**  Set when the run is in a thread. */
+	threadId?: string | null,
+};
+
+export type ActiveRun_Serialize = {
+	messageId: string,
+	agentId: string,
+	roomId: string,
+	/**  Set when the run is in a thread. */
+	threadId: string | null,
 };
 
 /**  One provider's adapter. */
@@ -352,9 +371,20 @@ export type MessageChanged_Deserialize = Message_Deserialize;
 export type MessageChanged_Serialize = Message_Serialize;
 
 /**  A message was deleted (a failed reply tried again). */
-export type MessageDeleted = {
+export type MessageDeleted = MessageDeleted_Serialize | MessageDeleted_Deserialize;
+
+/**  A message was deleted (a failed reply tried again). */
+export type MessageDeleted_Deserialize = {
 	id: string,
 	roomId: string,
+	threadId?: string | null,
+};
+
+/**  A message was deleted (a failed reply tried again). */
+export type MessageDeleted_Serialize = {
+	id: string,
+	roomId: string,
+	threadId: string | null,
 };
 
 export type MessageStatus = 
@@ -383,6 +413,11 @@ export type Message_Deserialize = {
 	hops: number,
 	/**  For a failed reply: the fix its card offers. */
 	errorAction?: ErrorAction | null,
+	/**  For a reply in a thread: the message that started the thread. */
+	threadId?: string | null,
+	/**  For a message that started a thread: how many replies it has. */
+	replyCount: number,
+	lastReplyAt?: number | null,
 };
 
 export type Message_Serialize = {
@@ -401,6 +436,11 @@ export type Message_Serialize = {
 	hops: number,
 	/**  For a failed reply: the fix its card offers. */
 	errorAction: ErrorAction | null,
+	/**  For a reply in a thread: the message that started the thread. */
+	threadId: string | null,
+	/**  For a message that started a thread: how many replies it has. */
+	replyCount: number,
+	lastReplyAt: number | null,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -454,18 +494,41 @@ export type Provider =
 /**  A ChatGPT subscription, through OpenAI Codex. */
 "codex";
 
-export type Room = {
+export type Room = Room_Serialize | Room_Deserialize;
+
+export type Room_Deserialize = {
 	id: string,
 	name: string,
 	topic: string,
 	createdAt: number,
 	/**  Time of the latest message, or `created_at` when the room is empty. */
 	lastActivityAt: number,
+	/**  Set for a direct-message room: the one agent I talk to privately there. */
+	dmAgentId?: string | null,
+};
+
+export type Room_Serialize = {
+	id: string,
+	name: string,
+	topic: string,
+	createdAt: number,
+	/**  Time of the latest message, or `created_at` when the room is empty. */
+	lastActivityAt: number,
+	/**  Set for a direct-message room: the one agent I talk to privately there. */
+	dmAgentId: string | null,
 };
 
 /**  Which agents are working right now changed. */
-export type RunsChanged = {
-	active: ActiveRun[],
+export type RunsChanged = RunsChanged_Serialize | RunsChanged_Deserialize;
+
+/**  Which agents are working right now changed. */
+export type RunsChanged_Deserialize = {
+	active: ActiveRun_Deserialize[],
+};
+
+/**  Which agents are working right now changed. */
+export type RunsChanged_Serialize = {
+	active: ActiveRun_Serialize[],
 };
 
 /**  What Goni needs installed to run agents. */

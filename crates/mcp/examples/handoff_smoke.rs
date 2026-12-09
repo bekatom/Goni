@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: goni_mcp::SERVER_NAME.into(),
         command: goni,
         args: vec!["--mcp-room".into()],
-        env: bridge.server_env("smoke", "smoke-room"),
+        env: bridge.server_env(goni_mcp::Session::new("smoke", "smoke-room", None)),
     };
     let spec = AgentSpec {
         agent_id: "smoke".into(),

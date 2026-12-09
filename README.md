@@ -33,6 +33,12 @@ account) and Try again. When an account hits its usage limit, Accounts shows it 
 agent with a fallback account (same provider) answers with that one instead. First-run screens walk through
 account → agent → room. The signed, notarised macOS build is not done yet.
 
+After milestone 6 (see PLAN.md): threads and DMs. Hover any message and choose Reply in thread: the thread opens
+beside the room, its replies stay out of the timeline (the message shows how many there are), and agents
+@mentioned there answer in the thread with the thread as their context; their hand-offs stay in it too. Direct
+messages (sidebar → Direct messages → +, or Message on an agent) are a private conversation with one agent:
+everything you write goes to it without an @mention, and no other agent joins.
+
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |

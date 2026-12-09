@@ -52,7 +52,22 @@ pub async fn list_messages(
     with_store(&state.store, move |s| s.list_messages(&room_id, before.as_deref(), limit)).await
 }
 
-/// Posts a message as me, and starts a run for every agent it @mentions.
+/// A thread: the message that started it, then its replies.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_thread(state: State<'_, AppState>, thread_id: String) -> Result<Vec<Message>, CommandError> {
+    with_store(&state.store, move |s| s.list_thread(&thread_id, 1000)).await
+}
+
+/// The direct-message room with an agent, created the first time.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_dm(state: State<'_, AppState>, agent_id: String) -> Result<Room, CommandError> {
+    with_store(&state.store, move |s| s.open_dm(&agent_id)).await
+}
+
+/// Posts a message as me (to the room's timeline, or to a thread), and starts the agents it is
+/// for: those it @mentions, or the agent of a DM.
 #[tauri::command]
 #[specta::specta]
 pub async fn post_message(
@@ -60,8 +75,10 @@ pub async fn post_message(
     state: State<'_, AppState>,
     room_id: String,
     body: String,
+    thread_id: Option<String>,
 ) -> Result<Message, CommandError> {
-    let message = with_store(&state.store, move |s| s.post_message(&room_id, &Author::Me, &body)).await?;
+    let message =
+        with_store(&state.store, move |s| s.post_message(&room_id, &Author::Me, &body, thread_id.as_deref())).await?;
     let _ = MessageChanged(message.clone()).emit(&app);
     runner::on_my_message(&app, &message).await;
     Ok(message)
@@ -88,12 +105,18 @@ pub async fn retry_message(app: AppHandle, state: State<'_, AppState>, id: Strin
     if message.status != MessageStatus::Failed {
         return Err(CommandError::invalid("Only a failed reply can be tried again."));
     }
-    if state.runs.hops(&agent_id, &message.room_id).is_some() {
-        return Err(CommandError::invalid("This agent is already working in this room."));
+    let conv = runner::Conv::of(&message);
+    if state.runs.hops(&agent_id, &conv).is_some() {
+        return Err(CommandError::invalid("This agent is already working here."));
     }
     with_store(&state.store, move |s| s.delete_message(&id)).await?;
-    let _ = MessageDeleted { id: message.id.clone(), room_id: message.room_id.clone() }.emit(&app);
-    runner::start(app, agent_id, message.room_id, 0);
+    let _ = MessageDeleted {
+        id: message.id.clone(),
+        room_id: message.room_id.clone(),
+        thread_id: message.thread_id.clone(),
+    }
+    .emit(&app);
+    runner::start(app, agent_id, conv, 0);
     Ok(())
 }
 

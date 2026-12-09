@@ -318,7 +318,8 @@ pub async fn add(
         Some("agent") => MemoryScope::Agent { id: session.agent_id.clone() },
         _ => MemoryScope::Global,
     };
-    let message_id = state.runs.message_id(&session.agent_id, &session.room_id);
+    let conv = crate::runner::Conv::new(&session.room_id, session.thread_id.as_deref());
+    let message_id = state.runs.message_id(&session.agent_id, &conv);
     let input = MemoryInput {
         text,
         scope: Some(scope),
@@ -361,7 +362,8 @@ pub async fn change(
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
     let (agent_id, room_id) = (session.agent_id.clone(), session.room_id.clone());
-    let message_id = state.runs.message_id(&agent_id, &room_id);
+    let conv = crate::runner::Conv::new(&room_id, session.thread_id.as_deref());
+    let message_id = state.runs.message_id(&agent_id, &conv);
     let answer = with_store(&state.store, move |s| {
         let target = s.get_memory(&id).map_err(|_| StoreError::Conflict(format!("No memory [{id}].")))?;
         let own_suggestion =

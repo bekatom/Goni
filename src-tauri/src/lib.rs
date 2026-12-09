@@ -37,6 +37,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::post_message,
             commands::search_messages,
             commands::retry_message,
+            commands::list_thread,
+            commands::open_dm,
             commands::list_active_runs,
             commands::list_permissions,
             commands::respond_permission,

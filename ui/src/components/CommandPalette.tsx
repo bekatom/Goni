@@ -2,6 +2,7 @@ import {
   Bot,
   Brain,
   Hash,
+  MessageCircle,
   MessageSquare,
   Moon,
   Plus,
@@ -120,7 +121,6 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
       run();
     };
     const app = useApp.getState();
-    const roomNames = new Map(rooms.map((r) => [r.id, r.name]));
     const agentNames = new Map(agents.map((a) => [a.id, a.name]));
     const actions: Item[] = [
       {
@@ -186,27 +186,43 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         run: close(() => void app.stopRoom(selectedRoomId)),
       });
     }
-    const roomItems: Item[] = rooms.map((room) => ({
-      id: `room:${room.id}`,
-      group: "Rooms",
-      label: room.name,
-      text: `${room.name} ${room.topic}`,
-      icon: <Hash />,
-      run: close(() => app.selectRoom(room.id)),
-    }));
-    const agentItems: Item[] = agents.map((agent) => ({
-      id: `agent:${agent.id}`,
-      group: "Agents",
-      label: `@${agent.name}`,
-      text: `${agent.name} ${agent.instructions}`,
-      icon: <Bot />,
-      run: close(() => app.requestAgents({ kind: "edit", agentId: agent.id })),
-    }));
+    const roomItems: Item[] = rooms
+      .filter((room) => room.dmAgentId === null)
+      .map((room) => ({
+        id: `room:${room.id}`,
+        group: "Rooms",
+        label: room.name,
+        text: `${room.name} ${room.topic}`,
+        icon: <Hash />,
+        run: close(() => app.selectRoom(room.id)),
+      }));
+    const agentItems: Item[] = agents.flatMap((agent): Item[] => [
+      {
+        id: `dm:${agent.id}`,
+        group: "Agents",
+        label: `Message @${agent.name}`,
+        text: `${agent.name} message dm direct private`,
+        icon: <MessageCircle />,
+        run: close(() => void app.openDm(agent.id)),
+      },
+      {
+        id: `agent:${agent.id}`,
+        group: "Agents",
+        label: `Edit @${agent.name}`,
+        text: `${agent.name} edit settings ${agent.instructions}`,
+        icon: <Bot />,
+        run: close(() => app.requestAgents({ kind: "edit", agentId: agent.id })),
+      },
+    ]);
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (item: Item) => words.every((w) => item.text.toLowerCase().includes(w));
     const hitItems: Item[] = hits.map((hit) => {
       const m = hit.message;
       const who = m.author.kind === "me" ? "You" : `@${agentNames.get(m.author.id) ?? "agent"}`;
+      const room = rooms.find((r) => r.id === m.roomId);
+      const place = room?.dmAgentId
+        ? `@${agentNames.get(room.dmAgentId) ?? room.name}`
+        : `#${room?.name ?? "room"}`;
       return {
         id: `message:${m.id}`,
         group: "Messages",
@@ -216,14 +232,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
               <Snippet text={hit.snippet} />
             </span>
             <span className="text-[11px] text-muted-foreground">
-              #{roomNames.get(m.roomId) ?? "room"} · {who} · {formatDay(m.createdAt)}{" "}
-              {formatTime(m.createdAt)}
+              {place}
+              {m.threadId ? " thread" : ""} · {who} · {formatDay(m.createdAt)} {formatTime(m.createdAt)}
             </span>
           </span>
         ),
         text: "",
         icon: <MessageSquare />,
-        run: close(() => void app.openMessage(m.roomId, m.id)),
+        run: close(() => void app.openMessage(m.roomId, m.id, m.threadId)),
       };
     });
     if (words.length === 0) return [...actions, ...roomItems, ...agentItems];

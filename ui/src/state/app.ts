@@ -31,6 +31,12 @@ type AppState = {
   /** Last error to show in the toast; cleared by the user or the next success. */
   error: string | null;
   paletteOpen: boolean;
+  /** The thread open in the side panel: the id of the message that started it. */
+  openThreadId: string | null;
+  /** Thread replies by thread id, oldest first; the first message stays in its room's list. */
+  threads: Record<string, Message[]>;
+  /** The first message of the open thread (it may not be loaded in its room). */
+  threadRoot: Message | null;
   focus: FocusTarget | null;
   agentsRequest: AgentsRequest | null;
 
@@ -42,7 +48,11 @@ type AppState = {
   deleteRoom: (id: string) => Promise<void>;
   loadLatest: (roomId: string) => Promise<void>;
   loadOlder: (roomId: string) => Promise<number>;
-  sendMessage: (roomId: string, body: string) => Promise<boolean>;
+  sendMessage: (roomId: string, body: string, threadId?: string | null) => Promise<boolean>;
+  openThread: (threadId: string) => Promise<void>;
+  closeThread: () => void;
+  /** Opens (creating if needed) the direct-message room with an agent. */
+  openDm: (agentId: string) => Promise<void>;
   /** Adds or replaces a message (from `message-changed` events). */
   upsertMessage: (message: Message) => void;
   stopMessage: (messageId: string) => Promise<void>;
@@ -51,9 +61,9 @@ type AppState = {
   setError: (error: string | null) => void;
   setPaletteOpen: (open: boolean) => void;
   /** Opens a room at a message, loading older pages until it is there. */
-  openMessage: (roomId: string, messageId: string) => Promise<void>;
+  openMessage: (roomId: string, messageId: string, threadId?: string | null) => Promise<void>;
   /** Removes a message (from `message-deleted` events). */
-  removeMessage: (roomId: string, messageId: string) => void;
+  removeMessage: (roomId: string, messageId: string, threadId?: string | null) => void;
   retryMessage: (messageId: string) => Promise<void>;
   requestAgents: (request: AgentsRequest | null) => void;
 };
@@ -89,6 +99,9 @@ export const useApp = create<AppState>()((set, get) => ({
   permissions: {},
   error: null,
   paletteOpen: false,
+  openThreadId: null,
+  threads: {},
+  threadRoot: null,
   focus: null,
   agentsRequest: null,
 
@@ -110,7 +123,12 @@ export const useApp = create<AppState>()((set, get) => ({
 
   selectRoom(id) {
     rememberRoom(id);
-    set({ selectedRoomId: id, view: "room" });
+    set((s) => ({
+      selectedRoomId: id,
+      view: "room",
+      // A thread belongs to its room.
+      ...(s.selectedRoomId !== id ? { openThreadId: null, threadRoot: null } : {}),
+    }));
   },
 
   setView(view) {
@@ -181,9 +199,9 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
-  async sendMessage(roomId, body) {
+  async sendMessage(roomId, body, threadId = null) {
     try {
-      const message = await commands.postMessage(roomId, body);
+      const message = await commands.postMessage(roomId, body, threadId);
       get().upsertMessage(message);
       set({ error: null });
       return true;
@@ -194,6 +212,33 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   upsertMessage(message) {
+    if (message.threadId) {
+      const threadId = message.threadId;
+      set((s) => {
+        const replies = s.threads[threadId] ?? [];
+        const index = replies.findIndex((m) => m.id === message.id);
+        const next = index === -1 ? insertSorted(replies, message) : replies.with(index, message);
+        // A new reply bumps the count shown under the thread's first message.
+        const bump = (m: Message) =>
+          m.id === threadId && index === -1
+            ? { ...m, replyCount: m.replyCount + 1, lastReplyAt: message.createdAt }
+            : m;
+        const roomMessages = s.messages[message.roomId];
+        return {
+          threads: { ...s.threads, [threadId]: next },
+          messages: roomMessages ? { ...s.messages, [message.roomId]: roomMessages.map(bump) } : s.messages,
+          threadRoot: s.threadRoot ? bump(s.threadRoot) : null,
+          rooms: s.rooms
+            .map((r) =>
+              r.id === message.roomId && message.createdAt > r.lastActivityAt
+                ? { ...r, lastActivityAt: message.createdAt }
+                : r,
+            )
+            .sort(byActivity),
+        };
+      });
+      return;
+    }
     set((s) => {
       const current = s.messages[message.roomId];
       // Rooms not loaded yet pick the message up when they load.
@@ -251,8 +296,13 @@ export const useApp = create<AppState>()((set, get) => ({
     set({ paletteOpen: open });
   },
 
-  async openMessage(roomId, messageId) {
+  async openMessage(roomId, messageId, threadId = null) {
     get().selectRoom(roomId);
+    // A thread reply: open its thread, and show the message that started it in the room.
+    if (threadId) {
+      await get().openThread(threadId);
+      messageId = threadId;
+    }
     if (!get().messages[roomId]) await get().loadLatest(roomId);
     // Ids sort by time: load older pages while the oldest loaded message is newer than the target.
     for (let page = 0; page < MAX_JUMP_PAGES; page++) {
@@ -265,12 +315,55 @@ export const useApp = create<AppState>()((set, get) => ({
     set({ focus: { roomId, messageId, at: Date.now() } });
   },
 
-  removeMessage(roomId, messageId) {
+  removeMessage(roomId, messageId, threadId = null) {
     set((s) => {
+      if (threadId) {
+        const replies = s.threads[threadId];
+        if (!replies?.some((m) => m.id === messageId)) return {};
+        const drop = (m: Message) =>
+          m.id === threadId ? { ...m, replyCount: Math.max(0, m.replyCount - 1) } : m;
+        const roomMessages = s.messages[roomId];
+        return {
+          threads: { ...s.threads, [threadId]: replies.filter((m) => m.id !== messageId) },
+          messages: roomMessages ? { ...s.messages, [roomId]: roomMessages.map(drop) } : s.messages,
+          threadRoot: s.threadRoot ? drop(s.threadRoot) : null,
+        };
+      }
       const current = s.messages[roomId];
       if (!current) return {};
-      return { messages: { ...s.messages, [roomId]: current.filter((m) => m.id !== messageId) } };
+      const closing = s.openThreadId === messageId;
+      return {
+        messages: { ...s.messages, [roomId]: current.filter((m) => m.id !== messageId) },
+        ...(closing ? { openThreadId: null, threadRoot: null } : {}),
+      };
     });
+  },
+
+  async openThread(threadId) {
+    set({ openThreadId: threadId });
+    try {
+      const [root, ...replies] = await commands.listThread(threadId);
+      if (get().openThreadId !== threadId || !root) return;
+      set((s) => ({ threadRoot: root, threads: { ...s.threads, [threadId]: replies } }));
+    } catch (error) {
+      set({ openThreadId: null, threadRoot: null, error: errorMessage(error) });
+    }
+  },
+
+  closeThread() {
+    set({ openThreadId: null, threadRoot: null });
+  },
+
+  async openDm(agentId) {
+    try {
+      const room = await commands.openDm(agentId);
+      set((s) => ({
+        rooms: s.rooms.some((r) => r.id === room.id) ? s.rooms : [room, ...s.rooms].sort(byActivity),
+      }));
+      get().selectRoom(room.id);
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    }
   },
 
   async retryMessage(messageId) {
@@ -292,7 +385,9 @@ export async function subscribeToBackend(): Promise<() => void> {
   const { upsertMessage } = useApp.getState();
   const unlisten = await Promise.all([
     events.messageChanged.listen((e) => upsertMessage(e.payload)),
-    events.messageDeleted.listen((e) => useApp.getState().removeMessage(e.payload.roomId, e.payload.id)),
+    events.messageDeleted.listen((e) =>
+      useApp.getState().removeMessage(e.payload.roomId, e.payload.id, e.payload.threadId),
+    ),
     events.runsChanged.listen((e) => useApp.setState({ activeRuns: e.payload.active })),
     events.permissionRequested.listen((e) =>
       useApp.setState((s) => ({ permissions: { ...s.permissions, [e.payload.id]: e.payload } })),

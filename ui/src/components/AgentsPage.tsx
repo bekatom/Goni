@@ -1,4 +1,4 @@
-import { Bot, Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Copy, MessageCircle, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { commands } from "@/bindings";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
@@ -115,6 +115,15 @@ function AgentRow({
           {agent.instructions && ` · ${agent.instructions}`}
         </p>
       </div>
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => void useApp.getState().openDm(agent.id)}
+        title="Message privately"
+      >
+        <MessageCircle />
+        <span className="sr-only">Message @{agent.name}</span>
+      </Button>
       <Button variant="ghost" size="icon" onClick={onEdit} title="Edit agent">
         <Pencil />
         <span className="sr-only">Edit @{agent.name}</span>

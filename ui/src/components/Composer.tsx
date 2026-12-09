@@ -11,7 +11,14 @@ import { useWorkspace } from "@/state/workspace";
 const MAX_HEIGHT = 240;
 const MAX_SUGGESTIONS = 6;
 
-type Props = { roomId: string; roomName: string };
+type Props = {
+  roomId: string;
+  roomName: string;
+  /** Replies go to this thread. */
+  threadId?: string | null;
+  /** In a DM: the agent's name. Every message goes to it; no @mention needed. */
+  dmAgentName?: string | null;
+};
 
 /** The @handle being typed just before the caret, if any. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
@@ -22,10 +29,18 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
 }
 
 /** Enter sends, Shift+Enter adds a line, @ suggests agents. Drafts are kept per room while the app runs. */
-export function Composer({ roomId, roomName }: Props) {
+export function Composer({ roomId, roomName, threadId = null, dmAgentName = null }: Props) {
   const sendMessage = useApp((s) => s.sendMessage);
   const stopRoom = useApp((s) => s.stopRoom);
-  const working = useApp((s) => s.activeRuns.filter((r) => r.roomId === roomId).length);
+  const working = useApp(
+    (s) => s.activeRuns.filter((r) => r.roomId === roomId && (!threadId || r.threadId === threadId)).length,
+  );
+  const draftKey = threadId ?? roomId;
+  const label = threadId
+    ? "Reply in thread"
+    : dmAgentName
+      ? `Message @${dmAgentName}`
+      : `Message #${roomName}`;
   const agents = useWorkspace((s) => s.agents);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -33,18 +48,19 @@ export function Composer({ roomId, roomName }: Props) {
   const [highlight, setHighlight] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const value = drafts[roomId] ?? "";
+  const value = drafts[draftKey] ?? "";
 
-  const mention = dismissed ? null : mentionAt(value, caret);
+  // A DM goes to its agent alone, so there is no one to @mention.
+  const mention = dismissed || dmAgentName ? null : mentionAt(value, caret);
   const suggestions: Agent[] = mention
     ? agents.filter((a) => a.name.startsWith(mention.query)).slice(0, MAX_SUGGESTIONS)
     : [];
   const showSuggestions = mention !== null && (suggestions.length > 0 || agents.length === 0);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refocus whenever the room changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refocus whenever the room or thread changes.
   useEffect(() => {
     ref.current?.focus();
-  }, [roomId]);
+  }, [draftKey]);
 
   // Grow with the text up to MAX_HEIGHT, then scroll.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure whenever the text changes.
@@ -56,7 +72,7 @@ export function Composer({ roomId, roomName }: Props) {
   }, [value]);
 
   function setValue(next: string, nextCaret?: number) {
-    setDrafts((d) => ({ ...d, [roomId]: next }));
+    setDrafts((d) => ({ ...d, [draftKey]: next }));
     if (nextCaret !== undefined) {
       setCaret(nextCaret);
       requestAnimationFrame(() => ref.current?.setSelectionRange(nextCaret, nextCaret));
@@ -75,7 +91,7 @@ export function Composer({ roomId, roomName }: Props) {
   async function send() {
     if (!value.trim() || sending) return;
     setSending(true);
-    const ok = await sendMessage(roomId, value);
+    const ok = await sendMessage(roomId, value, threadId);
     setSending(false);
     if (ok) setValue("", 0);
     ref.current?.focus();
@@ -161,8 +177,8 @@ export function Composer({ roomId, roomName }: Props) {
           onKeyDown={onKeyDown}
           onBlur={() => setDismissed(true)}
           onFocus={() => setDismissed(false)}
-          placeholder={agents.length ? `Message #${roomName} — @ to ask an agent` : `Message #${roomName}`}
-          aria-label={`Message #${roomName}`}
+          placeholder={agents.length && !dmAgentName ? `${label} — @ to ask an agent` : label}
+          aria-label={label}
           aria-autocomplete="list"
           className="max-h-60 min-h-7 flex-1 resize-none bg-transparent py-1 text-[14px] leading-5 outline-none placeholder:text-muted-foreground/70"
         />

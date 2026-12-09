@@ -9,6 +9,8 @@ const COMMANDS: &[&str] = &[
     "post_message",
     "search_messages",
     "retry_message",
+    "list_thread",
+    "open_dm",
     "list_active_runs",
     "list_permissions",
     "respond_permission",

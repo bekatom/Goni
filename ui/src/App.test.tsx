@@ -53,6 +53,9 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     error: null,
     hops: 0,
     errorAction: null,
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
   });
 
   mockIPC(
@@ -71,6 +74,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             topic: String(a.topic),
             createdAt: Date.now(),
             lastActivityAt: Date.now(),
+            dmAgentId: null,
           };
           db.rooms.push(room);
           return room;
@@ -78,13 +82,39 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "list_messages":
           return structuredClone(
             db.messages
-              .filter((m) => m.roomId === a.roomId && (!a.before || m.id < String(a.before)))
+              .filter((m) => m.roomId === a.roomId && !m.threadId && (!a.before || m.id < String(a.before)))
+              .map((m) => {
+                const replies = db.messages.filter((r) => r.threadId === m.id);
+                return { ...m, replyCount: replies.length, lastReplyAt: replies.at(-1)?.createdAt ?? null };
+              })
               .slice(-Number(a.limit)),
           );
         case "post_message": {
-          const m = message(String(a.roomId), String(a.body));
+          const m = {
+            ...message(String(a.roomId), String(a.body)),
+            threadId: (a.threadId as string | null) ?? null,
+          };
           db.messages.push(m);
           return m;
+        }
+        case "list_thread": {
+          const root = db.messages.find((m) => m.id === a.threadId);
+          return structuredClone([root, ...db.messages.filter((m) => m.threadId === a.threadId)]);
+        }
+        case "open_dm": {
+          const existing = db.rooms.find((r) => r.dmAgentId === a.agentId);
+          if (existing) return existing;
+          const agent = db.agents.find((x) => x.id === a.agentId) as Agent;
+          const dm: Room = {
+            id: id(),
+            name: agent.name,
+            topic: "",
+            createdAt: Date.now(),
+            lastActivityAt: Date.now(),
+            dmAgentId: agent.id,
+          };
+          db.rooms.push(dm);
+          return dm;
         }
         case "delete_room":
           db.rooms = db.rooms.filter((r) => r.id !== a.id);
@@ -304,6 +334,9 @@ beforeEach(() => {
     permissions: {},
     error: null,
     paletteOpen: false,
+    openThreadId: null,
+    threads: {},
+    threadRoot: null,
     focus: null,
     agentsRequest: null,
   });
@@ -408,6 +441,9 @@ describe("agents in rooms", () => {
       error: null,
       hops: 0,
       errorAction: null,
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -477,6 +513,9 @@ describe("agents in rooms", () => {
         error: "Authentication required. Open Accounts and sign in to this agent's account.",
         hops: 0,
         errorAction: "signIn",
+        threadId: null,
+        replyCount: 0,
+        lastReplyAt: null,
       } satisfies Message),
     );
     const card = await screen.findByRole("region", { name: "Reply failed" });
@@ -500,6 +539,9 @@ describe("error cards and usage limits", () => {
     error: "Claude AI usage limit reached. This account has hit its usage limit.",
     hops: 0,
     errorAction: "usageLimit",
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
     ...extra,
   });
 
@@ -553,8 +595,99 @@ describe("error cards and usage limits", () => {
   });
 });
 
+describe("threads", () => {
+  it("replies in a thread beside the room, and agents answer there", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const input = await createRoom(user, "general");
+    await user.type(input, "Plan the launch{Enter}");
+    const root = (await screen.findByText("Plan the launch")).closest("article") as HTMLElement;
+    await user.click(within(root).getByRole("button", { name: "Reply in thread" }));
+
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    expect(await within(panel).findByText("No replies yet")).toBeTruthy();
+    await user.type(within(panel).getByLabelText("Reply in thread"), "@claude draft the email{Enter}");
+    const rootId = db.messages[0]?.id as string;
+    expect(db.calls.find((c) => c.cmd === "post_message" && c.args.threadId)?.args).toEqual({
+      roomId: db.messages[0]?.roomId,
+      body: "@claude draft the email",
+      threadId: rootId,
+    });
+    expect(await within(panel).findByText(/draft the email/)).toBeTruthy();
+    // The room shows the count, not the reply.
+    expect(await within(root).findByRole("button", { name: /1 reply/ })).toBeTruthy();
+    expect(within(screen.getByTestId("message-list")).queryByText(/draft the email/)).toBeNull();
+
+    // An agent's reply in the thread streams into the panel.
+    await act(() =>
+      emit("message-changed", {
+        id: "id-9100",
+        roomId: db.messages[0]?.roomId as string,
+        author: { kind: "agent", id: "a1" },
+        body: "Here is a draft.",
+        createdAt: Date.now(),
+        status: "complete",
+        steps: [],
+        error: null,
+        hops: 0,
+        errorAction: null,
+        threadId: rootId,
+        replyCount: 0,
+        lastReplyAt: null,
+      } satisfies Message),
+    );
+    expect(await within(panel).findByText("Here is a draft.")).toBeTruthy();
+    expect(await within(root).findByRole("button", { name: /2 replies/ })).toBeTruthy();
+
+    await user.click(within(panel).getByRole("button", { name: "Close thread" }));
+    expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
+  });
+});
+
+describe("direct messages", () => {
+  it("opens a private conversation with an agent that needs no mention", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "gpt")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Message an agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: "@claude" }));
+
+    const composer = (await screen.findByLabelText("Message @claude")) as HTMLTextAreaElement;
+    expect(screen.getByText(/Your private conversation with @claude/)).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: /@claude/ })).toBeTruthy();
+    // A DM is not listed with the rooms.
+    expect(within(nav).queryByText("No rooms yet")).toBeTruthy();
+
+    await user.type(composer, "@g");
+    expect(screen.queryByRole("listbox", { name: "Agents" })).toBeNull();
+    await user.clear(composer);
+    await user.type(composer, "What changed today?{Enter}");
+    const dm = db.rooms.find((r) => r.dmAgentId === "a1");
+    expect(db.calls.find((c) => c.cmd === "post_message")?.args).toEqual({
+      roomId: dm?.id,
+      body: "What changed today?",
+      threadId: null,
+    });
+
+    // Opening it again goes to the same conversation, also from the Agents page.
+    useApp.setState({ view: "agents" });
+    await user.click(await screen.findByRole("button", { name: "Message @claude" }));
+    expect(await screen.findByLabelText("Message @claude")).toBeTruthy();
+    expect(db.rooms.filter((r) => r.dmAgentId === "a1")).toHaveLength(1);
+  });
+});
+
 describe("search and the command palette", () => {
-  const room = (id: string, name: string): Room => ({ id, name, topic: "", createdAt: 1, lastActivityAt: 1 });
+  const room = (id: string, name: string): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+  });
   const old = (n: number, roomId: string, body: string): Message => ({
     id: `m-${String(n).padStart(4, "0")}`,
     roomId,
@@ -566,6 +699,9 @@ describe("search and the command palette", () => {
     error: null,
     hops: 0,
     errorAction: null,
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
   });
 
   async function openPalette(user: ReturnType<typeof userEvent.setup>) {
@@ -734,6 +870,9 @@ describe("hand-offs", () => {
       error,
       hops,
       errorAction: null,
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
     await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));

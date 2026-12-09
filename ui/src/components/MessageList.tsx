@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, Hash } from "lucide-react";
+import { Bot, Hash, MessageSquareReply } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
@@ -13,9 +13,9 @@ const STICK_THRESHOLD = 80;
 /** How long a message found by search stays highlighted. */
 const HIGHLIGHT_MS = 2500;
 
-type Row = { message: Message; showHeader: boolean; showDay: boolean };
+export type Row = { message: Message; showHeader: boolean; showDay: boolean };
 
-function toRows(messages: Message[]): Row[] {
+export function toRows(messages: Message[]): Row[] {
   return messages.map((message, i) => {
     const prev = messages[i - 1];
     const showDay = !prev || !isSameDay(prev.createdAt, message.createdAt);
@@ -159,6 +159,21 @@ function RoomIntro({ room }: { room: Room }) {
     const names = agents.slice(0, 3).map((a) => `@${a.name}`);
     next = `Mention ${names.join(" or ")} to give it work. Agents can hand work to each other.`;
   }
+  if (room.dmAgentId) {
+    const name = agents.find((a) => a.id === room.dmAgentId)?.name ?? room.name;
+    return (
+      <div className="px-5 pt-10 pb-4">
+        <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
+          <Bot className="size-5" />
+        </div>
+        <h2 className="text-xl font-semibold">@{name}</h2>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          Your private conversation with @{name}. Everything you write here goes to it, no @mention needed,
+          and no other agent sees it.
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="px-5 pt-10 pb-4">
       <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
@@ -173,8 +188,11 @@ function RoomIntro({ room }: { room: Room }) {
   );
 }
 
-function MessageRow({ row }: { row: Row }) {
+export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boolean }) {
   const { message, showHeader, showDay } = row;
+  const openThread = useApp((s) => s.openThread);
+  const threadOpen = useApp((s) => s.openThreadId === message.id);
+  const canThread = !inThread && !message.threadId && message.status !== "streaming";
   const agents = useWorkspace((s) => s.agents);
   const isMe = message.author.kind === "me";
   const agentId = message.author.kind === "agent" ? message.author.id : null;
@@ -195,7 +213,11 @@ function MessageRow({ row }: { row: Row }) {
         </div>
       )}
       <article
-        className={cn("group flex gap-3 px-5 hover:bg-hover/60", showHeader ? "pt-2.5 pb-0.5" : "py-0.5")}
+        className={cn(
+          "group relative flex gap-3 px-5 hover:bg-hover/60",
+          showHeader ? "pt-2.5 pb-0.5" : "py-0.5",
+          threadOpen && "bg-primary/5",
+        )}
         aria-label={`${name}${message.status === "streaming" ? ", writing" : ""}`}
       >
         <div className="w-8 shrink-0">
@@ -234,7 +256,33 @@ function MessageRow({ row }: { row: Row }) {
           {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
           {isAgent && <PermissionCards messageId={message.id} />}
           {isAgent && <MessageFooter message={message} />}
+          {!inThread && message.replyCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void openThread(message.id)}
+              className="mt-1 flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] font-medium text-primary hover:bg-hover"
+            >
+              <MessageSquareReply className="size-3.5" />
+              {message.replyCount === 1 ? "1 reply" : `${message.replyCount} replies`}
+              {message.lastReplyAt && (
+                <span className="font-normal text-muted-foreground">
+                  · Last reply {formatTime(message.lastReplyAt)}
+                </span>
+              )}
+            </button>
+          )}
         </div>
+        {canThread && (
+          <button
+            type="button"
+            onClick={() => void openThread(message.id)}
+            title="Reply in thread"
+            className="absolute top-1 right-4 hidden rounded-md border border-border bg-background p-1 text-muted-foreground shadow-sm hover:text-foreground focus-visible:flex group-hover:flex"
+          >
+            <MessageSquareReply className="size-3.5" />
+            <span className="sr-only">Reply in thread</span>
+          </button>
+        )}
       </article>
     </div>
   );

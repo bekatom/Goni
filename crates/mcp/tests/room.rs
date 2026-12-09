@@ -57,9 +57,9 @@ async fn tool(
 async fn tools_reach_the_app_as_their_own_session() {
     let app = Arc::new(FakeApp::default());
     let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
-    let token = bridge.token("a1", "r1");
-    assert_eq!(bridge.token("a1", "r1"), token, "one token per session");
-    assert_ne!(bridge.token("a1", "r2"), token);
+    let token = bridge.token(Session::new("a1", "r1", None));
+    assert_eq!(bridge.token(Session::new("a1", "r1", None)), token, "one token per session");
+    assert_ne!(bridge.token(Session::new("a1", "r2", None)), token);
 
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let server = RoomServer::new(bridge.addr().to_string(), token);
@@ -95,10 +95,10 @@ async fn tools_reach_the_app_as_their_own_session() {
 
     let calls = app.calls.lock().unwrap().clone();
     assert!(calls.contains(&(
-        Session { agent_id: "a1".into(), room_id: "r1".into() },
+        Session::new("a1", "r1", None),
         Call::MemoryAdd { text: "Uses pnpm".into(), scope: Some("room".into()), tags: Some(vec!["goni".into()]) }
     )));
-    assert!(calls.iter().all(|(s, _)| s == &Session { agent_id: "a1".into(), room_id: "r1".into() }));
+    assert!(calls.iter().all(|(s, _)| s == &Session::new("a1", "r1", None)));
     assert_eq!(calls[0].1, Call::Post { text: "@gpt review".into() });
     client.cancel().await.unwrap();
 }
@@ -107,7 +107,7 @@ async fn tools_reach_the_app_as_their_own_session() {
 async fn unknown_and_forgotten_tokens_are_refused() {
     let app = Arc::new(FakeApp::default());
     let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
-    let token = bridge.token("a1", "r1");
+    let token = bridge.token(Session::new("a1", "r1", None));
     bridge.forget_agent("a1");
 
     for token in [token, "made-up".to_owned()] {

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { commands, events } from "@/bindings";
 import type { Account, AccountStatus, Agent, ModelChoice, Provider, RuntimeStatus } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
+import { useApp } from "@/state/app";
 
 /** Keep this many lines of a sign-in or install log. */
 const LOG_LINES = 200;
@@ -205,6 +206,16 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   async deleteAgent(id) {
     await commands.deleteAgent(id);
     set((s) => ({ agents: s.agents.filter((a) => a.id !== id) }));
+    // Its DM room went with it.
+    const app = useApp.getState();
+    const dm = app.rooms.find((r) => r.dmAgentId === id);
+    if (dm) {
+      useApp.setState((s) => ({
+        rooms: s.rooms.filter((r) => r.id !== dm.id),
+        selectedRoomId:
+          s.selectedRoomId === dm.id ? (s.rooms.find((r) => r.id !== dm.id)?.id ?? null) : s.selectedRoomId,
+      }));
+    }
   },
 }));
 

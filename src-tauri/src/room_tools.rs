@@ -32,12 +32,17 @@ impl RoomHost for RoomTools {
 
 async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let Some(run_hops) = state.runs.hops(&session.agent_id, &session.room_id) else {
+    let conv = runner::Conv::new(&session.room_id, session.thread_id.as_deref());
+    let Some(run_hops) = state.runs.hops(&session.agent_id, &conv) else {
         return Err("You can post to the room only while you are working on a request there.".to_owned());
     };
     let agent_id = session.agent_id.clone();
-    let (agents, settings) =
-        with_store(&state.store, |s| Ok((s.list_agents()?, s.settings()?))).await.map_err(|e| e.message)?;
+    let room_id = session.room_id.clone();
+    let (room, agents, settings) =
+        with_store(&state.store, move |s| Ok((s.get_room(&room_id)?, s.list_agents()?, s.settings()?)))
+            .await
+            .map_err(|e| e.message)?;
+    let is_dm = room.dm_agent_id.is_some();
     let Some(poster) = agents.iter().find(|a| a.id == agent_id) else {
         return Err("This agent no longer exists.".to_owned());
     };
@@ -45,6 +50,10 @@ async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String
     let guard = LoopGuard { max_handoffs: settings.max_handoffs };
     let decision = guard.post(&poster.name, run_hops, &text);
     let (hops, mentioned, blocked) = match decision {
+        // No one else joins a direct-message conversation.
+        HandOff::Start { hops, .. } | HandOff::Blocked { hops, .. } | HandOff::None { hops } if is_dm => {
+            (hops, Vec::new(), false)
+        }
         HandOff::Start { hops, agents } => (hops, agents, false),
         HandOff::Blocked { hops, agents } => (hops, agents, true),
         HandOff::None { hops } => (hops, Vec::new(), false),
@@ -56,15 +65,20 @@ async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String
     };
     let note = (blocked && !targets.is_empty()).then(|| blocked_note(settings.max_handoffs));
 
-    let (room_id, poster_id, body, note_db) =
-        (session.room_id.clone(), session.agent_id.clone(), text.clone(), note.clone());
-    let message =
-        with_store(&state.store, move |s| s.post_handoff(&room_id, &poster_id, &body, hops, note_db.as_deref()))
-            .await
-            .map_err(|e| e.message)?;
+    let (room_id, poster_id, body, note_db, thread_id) =
+        (session.room_id.clone(), session.agent_id.clone(), text.clone(), note.clone(), session.thread_id.clone());
+    let message = with_store(&state.store, move |s| {
+        s.post_handoff(&room_id, &poster_id, &body, hops, note_db.as_deref(), thread_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.message)?;
     let _ = MessageChanged(message).emit(app);
 
-    let mut answer = "Posted.".to_owned();
+    let mut answer = if is_dm {
+        "Posted. This is a direct-message conversation, so no other agent joins it.".to_owned()
+    } else {
+        "Posted.".to_owned()
+    };
     if !targets.is_empty() {
         let names = targets.iter().map(|a| format!("@{}", a.name)).collect::<Vec<_>>().join(", ");
         if blocked {
@@ -74,9 +88,10 @@ async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String
             ));
         } else {
             for target in &targets {
-                runner::start(app.clone(), target.id.clone(), session.room_id.clone(), hops);
+                runner::start(app.clone(), target.id.clone(), conv.clone(), hops);
             }
-            answer.push_str(&format!(" Started {names}; they will reply in the room."));
+            let place = if conv.thread_id.is_some() { "this thread" } else { "the room" };
+            answer.push_str(&format!(" Started {names}; they will reply in {place}."));
         }
     }
     if !unknown.is_empty() {
@@ -96,13 +111,15 @@ fn blocked_note(max: u32) -> String {
 
 async fn read(app: &AppHandle, session: &Session, limit: u32) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let room_id = session.room_id.clone();
+    let (room_id, thread_id) = (session.room_id.clone(), session.thread_id.clone());
     let (room, messages, agents) = with_store(&state.store, move |s| {
-        Ok((s.get_room(&room_id)?, s.recent_messages(&room_id, limit)?, s.list_agents()?))
+        Ok((s.get_room(&room_id)?, s.recent_messages(&room_id, thread_id.as_deref(), limit)?, s.list_agents()?))
     })
     .await
     .map_err(|e| e.message)?;
-    let mut out = format!("#{} — the latest {} messages, oldest first:\n", room.name, messages.len());
+    let place =
+        if session.thread_id.is_some() { format!("A thread in #{}", room.name) } else { format!("#{}", room.name) };
+    let mut out = format!("{place} — the latest {} messages, oldest first:\n", messages.len());
     for message in messages {
         let who = match &message.author {
             Author::Me => "You".to_owned(),
