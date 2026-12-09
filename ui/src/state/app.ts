@@ -3,7 +3,7 @@ import { commands, events } from "@/bindings";
 import type { ActiveRun, Message, PermissionRequest, Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
-export type View = "room" | "agents" | "memory" | "accounts" | "settings";
+export type View = "room" | "agents" | "schedule" | "memory" | "accounts" | "settings";
 
 /** Something another screen asked the Agents page to open. */
 export type AgentsRequest = { kind: "new" } | { kind: "edit"; agentId: string };
@@ -43,12 +43,21 @@ type AppState = {
   loadRooms: () => Promise<void>;
   selectRoom: (id: string) => void;
   setView: (view: View) => void;
-  createRoom: (name: string, topic: string) => Promise<Room>;
+  createRoom: (name: string, topic: string, agentIds: string[]) => Promise<Room>;
   updateRoom: (id: string, name: string, topic: string) => Promise<Room>;
+  /** Sets which agents are in a room. */
+  setRoomAgents: (id: string, agentIds: string[]) => Promise<Room>;
+  /** Puts a room changed elsewhere (an agent invited, a DM opened) in place, or adds it. */
+  replaceRoom: (room: Room) => void;
   deleteRoom: (id: string) => Promise<void>;
   loadLatest: (roomId: string) => Promise<void>;
   loadOlder: (roomId: string) => Promise<number>;
-  sendMessage: (roomId: string, body: string, threadId?: string | null) => Promise<boolean>;
+  sendMessage: (
+    roomId: string,
+    body: string,
+    threadId?: string | null,
+    attachmentIds?: string[],
+  ) => Promise<boolean>;
   openThread: (threadId: string) => Promise<void>;
   closeThread: () => void;
   /** Opens (creating if needed) the direct-message room with an agent. */
@@ -65,6 +74,8 @@ type AppState = {
   /** Removes a message (from `message-deleted` events). */
   removeMessage: (roomId: string, messageId: string, threadId?: string | null) => void;
   retryMessage: (messageId: string) => Promise<void>;
+  /** Deletes a message (and a thread it started); throws why it could not. */
+  deleteMessage: (message: Message) => Promise<void>;
   requestAgents: (request: AgentsRequest | null) => void;
 };
 
@@ -135,8 +146,8 @@ export const useApp = create<AppState>()((set, get) => ({
     set({ view });
   },
 
-  async createRoom(name, topic) {
-    const room = await commands.createRoom(name, topic);
+  async createRoom(name, topic, agentIds) {
+    const room = await commands.createRoom(name, topic, agentIds);
     rememberRoom(room.id);
     set((s) => ({
       rooms: [room, ...s.rooms].sort(byActivity),
@@ -153,6 +164,23 @@ export const useApp = create<AppState>()((set, get) => ({
     const room = await commands.updateRoom(id, name, topic);
     set((s) => ({ rooms: s.rooms.map((r) => (r.id === id ? room : r)), error: null }));
     return room;
+  },
+
+  async setRoomAgents(id, agentIds) {
+    const room = await commands.setRoomAgents(id, agentIds);
+    get().replaceRoom(room);
+    return room;
+  },
+
+  replaceRoom(room) {
+    set((s) =>
+      s.rooms.some((r) => r.id === room.id)
+        ? {
+            rooms: s.rooms.map((r) => (r.id === room.id ? { ...room, lastActivityAt: r.lastActivityAt } : r)),
+          }
+        : // A room opened elsewhere (a scheduled job's DM) joins the list.
+          { rooms: [room, ...s.rooms].sort(byActivity) },
+    );
   },
 
   async deleteRoom(id) {
@@ -199,9 +227,9 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
-  async sendMessage(roomId, body, threadId = null) {
+  async sendMessage(roomId, body, threadId = null, attachmentIds = []) {
     try {
-      const message = await commands.postMessage(roomId, body, threadId);
+      const message = await commands.postMessage(roomId, body, threadId, attachmentIds);
       get().upsertMessage(message);
       set({ error: null });
       return true;
@@ -375,6 +403,11 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
+  async deleteMessage(message) {
+    await commands.deleteMessage(message.id);
+    get().removeMessage(message.roomId, message.id, message.threadId);
+  },
+
   requestAgents(request) {
     set(request ? { agentsRequest: request, view: "agents" } : { agentsRequest: null });
   },
@@ -389,6 +422,7 @@ export async function subscribeToBackend(): Promise<() => void> {
       useApp.getState().removeMessage(e.payload.roomId, e.payload.id, e.payload.threadId),
     ),
     events.runsChanged.listen((e) => useApp.setState({ activeRuns: e.payload.active })),
+    events.roomChanged.listen((e) => useApp.getState().replaceRoom(e.payload)),
     events.permissionRequested.listen((e) =>
       useApp.setState((s) => ({ permissions: { ...s.permissions, [e.payload.id]: e.payload } })),
     ),

@@ -77,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tool, never in memory files of your own."
             .into(),
         model,
+        tools: Default::default(),
     };
 
     let pool = Arc::new(AgentPool::new());
@@ -91,7 +92,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Hand this to @gpt: call room_post once with exactly the text \
                  \"@gpt please review the login page\". Then reply with one word: done"
             };
-            pool.prompt_with(&spec, "smoke-room", prompt.into(), tx, &[server]).await
+            pool.prompt_with(
+                &spec,
+                "smoke-room",
+                vec![goni_agents::pool::PromptPart::Text(prompt.into())],
+                tx,
+                &[server],
+            )
+            .await
         })
     };
     let mut text = String::new();

@@ -39,6 +39,31 @@ beside the room, its replies stay out of the timeline (the message shows how man
 messages (sidebar → Direct messages → +, or Message on an agent) are a private conversation with one agent:
 everything you write goes to it without an @mention, and no other agent joins.
 
+Rooms have members: choose which agents to invite when you create a room, and change them from the avatars in
+the room's header (or Edit room). Only members answer in a room, and only members can be handed work by other
+agents; @mentioning an agent that is not in the room invites it. Rooms from before this change start with every
+agent.
+
+Schedule (sidebar → Schedule) gives an agent a task at a set time: once on a date, every day, on weekdays, or
+weekly on one day, in your local time. Each job has a title. At that time Goni gives the task to the agent (in a room,
+inviting it if needed, or in its direct messages) without posting it; only the agent's reply appears, labelled
+with the job's title, and Retry on a failed reply does the job again. Jobs missed while Goni was closed run once when it
+next opens. Run now, pause, edit and delete are on each job.
+
+Delete any finished message (yours or an agent's) from its hover menu in a room, a thread or a DM; a message
+that started a thread takes its replies with it. A reply still being written is stopped first, then deleted.
+
+Also built: attachments, avatars and tools. Attach files with the paperclip, by pasting or by dropping them on
+the composer (up to 10 per message, 20 MB each; a message can be files alone). Agents get images as images,
+text files up to 256 KB with their text, and anything else as a path to open with their own tools. Files are
+kept in Goni's data folder (`attachments/`); files you remove before sending are deleted, and so are those of
+deleted messages when Goni next starts. Each agent can have an emoji and a colour, shown in messages, direct
+messages, the `@` list and the palette. The Agents page (sidebar → Agents) lists them as rows or cards, with a
+search over name, account, model, folder and instructions; one dot on Agents in the sidebar shows when any is
+working or waiting for you. Its Tools switches turn off editing files, running commands, the web,
+hand-offs or shared memory: Goni's own tools that are off are not offered, Claude's are disallowed, and any
+permission request for a tool that is off is turned down without asking you.
+
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |
@@ -64,8 +89,8 @@ everything you write goes to it without an @mention, and no other agent joins.
    `claude auth login` with its own `CLAUDE_CONFIG_DIR`; ChatGPT runs `codex login` with its own
    `CODEX_HOME`. Or tick "Use this Mac's existing … login" to reuse `~/.claude` or `~/.codex`.
    Add more accounts to run agents on several plans at once.
-3. **Agents → New agent**: a name (`@claude`, `@gpt`), an account, a model, a working folder and optional
-   instructions. The model list comes from the account's adapter (what your plan offers); "Account
+3. **Agents → New agent**: a name (`@claude`, `@gpt`), an avatar, an account, a model, a working folder, the
+   tools it may use and optional instructions. The model list comes from the account's adapter (what your plan offers); "Account
    default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.
 4. In a room, write `@claude …`. One run per agent and room at a time; mention it again while it
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop

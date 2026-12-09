@@ -1,6 +1,6 @@
 //! Agent commands: create, edit and delete agents.
 
-use goni_core::Agent;
+use goni_core::{Agent, AgentTools};
 use goni_store::AgentInput;
 use tauri::State;
 
@@ -22,37 +22,53 @@ pub async fn default_working_dir() -> Result<String, CommandError> {
     Ok(DEFAULT_WORKING_DIR.to_owned())
 }
 
+/// An agent's settings as the agent dialog sends them.
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentForm {
+    pub name: String,
+    pub account_id: String,
+    pub instructions: String,
+    pub working_dir: String,
+    /// Blank for the account's default.
+    pub model: String,
+    /// Blank for none.
+    pub fallback_account_id: String,
+    /// One emoji, or blank.
+    pub avatar: String,
+    /// One of Goni's avatar colours, or blank.
+    pub color: String,
+    pub tools: AgentTools,
+}
+
+impl From<AgentForm> for AgentInput {
+    fn from(f: AgentForm) -> Self {
+        AgentInput {
+            name: f.name,
+            account_id: f.account_id,
+            instructions: f.instructions,
+            working_dir: f.working_dir,
+            model: f.model,
+            fallback_account_id: f.fallback_account_id,
+            avatar: f.avatar,
+            color: f.color,
+            tools: f.tools,
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
-pub async fn create_agent(
-    state: State<'_, AppState>,
-    name: String,
-    account_id: String,
-    instructions: String,
-    working_dir: String,
-    model: String,
-    fallback_account_id: String,
-) -> Result<Agent, CommandError> {
-    let input = AgentInput { name, account_id, instructions, working_dir, model, fallback_account_id };
+pub async fn create_agent(state: State<'_, AppState>, agent: AgentForm) -> Result<Agent, CommandError> {
+    let input = AgentInput::from(agent);
     with_store(&state.store, move |s| s.create_agent(&input)).await
 }
 
-/// Saves an agent. Its process restarts with the new settings (and model) on its next run.
+/// Saves an agent. Its process restarts with the new settings (model, tools) on its next run.
 #[tauri::command]
 #[specta::specta]
-// Each field is a named argument the UI passes; Tauri commands cannot group them more cheaply.
-#[allow(clippy::too_many_arguments)]
-pub async fn update_agent(
-    state: State<'_, AppState>,
-    id: String,
-    name: String,
-    account_id: String,
-    instructions: String,
-    working_dir: String,
-    model: String,
-    fallback_account_id: String,
-) -> Result<Agent, CommandError> {
-    let input = AgentInput { name, account_id, instructions, working_dir, model, fallback_account_id };
+pub async fn update_agent(state: State<'_, AppState>, id: String, agent: AgentForm) -> Result<Agent, CommandError> {
+    let input = AgentInput::from(agent);
     with_store(&state.store, move |s| s.update_agent(&id, &input)).await
 }
 

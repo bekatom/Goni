@@ -58,13 +58,27 @@ pub struct MemoryForgetArgs {
 pub struct RoomServer {
     addr: String,
     token: String,
-    #[allow(dead_code, reason = "read by the tool_handler macro")]
     tool_router: ToolRouter<Self>,
 }
 
 impl RoomServer {
     pub fn new(addr: impl Into<String>, token: impl Into<String>) -> Self {
         Self { addr: addr.into(), token: token.into(), tool_router: Self::tool_router() }
+    }
+
+    /// Leaves out the room tools or the memory tools.
+    pub fn with_groups(mut self, room: bool, memory: bool) -> Self {
+        if !room {
+            for name in ["room_post", "room_read", "room_members"] {
+                self.tool_router.remove_route(name);
+            }
+        }
+        if !memory {
+            for name in ["memory_search", "memory_add", "memory_update", "memory_forget"] {
+                self.tool_router.remove_route(name);
+            }
+        }
+        self
     }
 
     async fn forward(&self, request: Call) -> Result<CallToolResult, ErrorData> {
@@ -139,7 +153,7 @@ impl RoomServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for RoomServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())

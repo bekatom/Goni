@@ -1,11 +1,11 @@
 //! Goni's local SQLite store: rooms and messages, with full-text search.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goni_core::{
-    Account, Agent, Author, Message, MessageStatus, Provider, Room, SearchHit, Settings, TimestampMs, ToolStep,
-    ValidationError,
+    Account, Agent, AgentTools, Attachment, Author, Message, MessageStatus, Provider, Repeat, Room, Schedule,
+    SearchHit, Settings, TimestampMs, ToolStep, ValidationError, When,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -39,6 +39,11 @@ pub struct AgentInput {
     pub model: String,
     /// Blank for none.
     pub fallback_account_id: String,
+    /// One emoji, or blank for the default robot.
+    pub avatar: String,
+    /// One of Goni's avatar colours, or blank.
+    pub color: String,
+    pub tools: AgentTools,
 }
 
 impl AgentInput {
@@ -50,6 +55,9 @@ impl AgentInput {
             working_dir: working_dir.to_owned(),
             model: String::new(),
             fallback_account_id: String::new(),
+            avatar: String::new(),
+            color: String::new(),
+            tools: AgentTools::default(),
         }
     }
 }
@@ -67,9 +75,12 @@ fn new_id() -> String {
 }
 
 const ROOM_COLUMNS: &str = "r.id, r.name, r.topic, r.created_at,
-    COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at), r.dm_agent_id";
+    COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at), r.dm_agent_id,
+    (SELECT json_group_array(agent_id) FROM
+        (SELECT rm.agent_id FROM room_members rm WHERE rm.room_id = r.id ORDER BY rm.added_at, rm.agent_id))";
 
 fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
+    let members: String = row.get(6)?;
     Ok(Room {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -77,15 +88,77 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
         created_at: row.get(3)?,
         last_activity_at: row.get(4)?,
         dm_agent_id: row.get(5)?,
+        agent_ids: serde_json::from_str(&members).unwrap_or_default(),
     })
+}
+
+const SCHEDULE_COLUMNS: &str = "id, agent_id, room_id, task, repeat, time, date, weekday, enabled, next_run_at,
+    last_run_at, last_error, created_at, title";
+
+fn schedule_from_row(row: &Row<'_>) -> rusqlite::Result<Schedule> {
+    let repeat: String = row.get(4)?;
+    let weekday: Option<i64> = row.get(7)?;
+    Ok(Schedule {
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        room_id: row.get(2)?,
+        task: row.get(3)?,
+        when: When {
+            repeat: Repeat::parse(&repeat).unwrap_or(Repeat::Once),
+            time: row.get(5)?,
+            date: row.get(6)?,
+            weekday: weekday.and_then(|d| u8::try_from(d).ok()),
+        },
+        enabled: row.get(8)?,
+        next_run_at: row.get(9)?,
+        last_run_at: row.get(10)?,
+        last_error: row.get(11)?,
+        created_at: row.get(12)?,
+        title: row.get(13)?,
+    })
+}
+
+/// What I fill in when scheduling a job.
+#[derive(Debug, Clone)]
+pub struct ScheduleInput {
+    pub agent_id: String,
+    /// A room, or `None` for the agent's DM.
+    pub room_id: Option<String>,
+    pub title: String,
+    pub task: String,
+    pub when: When,
+    pub enabled: bool,
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status,
     m.steps, m.error, m.hops, m.thread_id,
     (SELECT COUNT(*) FROM messages t WHERE t.thread_id = m.id),
-    (SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id)";
+    (SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id),
+    (SELECT json_group_array(json_object('id', a.id, 'name', a.name, 'mime', a.mime, 'size', a.size))
+     FROM (SELECT * FROM attachments WHERE message_id = m.id ORDER BY created_at, id) a),
+    m.schedule_id, m.schedule_title";
 /// Index of the first column after [`MESSAGE_COLUMNS`].
-const AFTER_MESSAGE_COLUMNS: usize = 13;
+const AFTER_MESSAGE_COLUMNS: usize = 16;
+
+/// An agent's fields, checked and ready to save.
+struct CheckedAgent {
+    name: String,
+    instructions: String,
+    model: Option<String>,
+    fallback: Option<String>,
+    avatar: Option<String>,
+    color: Option<String>,
+    /// JSON.
+    tools: String,
+}
+
+/// A file attached to a message, with where it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentFile {
+    pub attachment: Attachment,
+    pub message_id: Option<String>,
+    pub path: PathBuf,
+}
 
 /// SQL that keeps messages of one conversation: the room timeline when `?thread` is NULL,
 /// otherwise the thread's first message and its replies. `{t}` is the table alias.
@@ -128,6 +201,13 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         thread_id: row.get(10)?,
         reply_count: row.get(11)?,
         last_reply_at: row.get(12)?,
+        // A malformed list only loses the attachments, never the message.
+        attachments: row
+            .get::<_, Option<String>>(13)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
+        schedule_id: row.get(14)?,
+        schedule_title: row.get(15)?,
     })
 }
 
@@ -145,7 +225,8 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id";
+const AGENT_COLUMNS: &str =
+    "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id, avatar, color, tools";
 
 fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -156,7 +237,24 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         working_dir: row.get(4)?,
         model: row.get(6)?,
         fallback_account_id: row.get(7)?,
+        avatar: row.get(8)?,
+        color: row.get(9)?,
+        tools: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
         created_at: row.get(5)?,
+    })
+}
+
+fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<AttachmentFile> {
+    let size: i64 = row.get(3)?;
+    Ok(AttachmentFile {
+        attachment: Attachment {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            mime: row.get(2)?,
+            size: u64::try_from(size).unwrap_or(0),
+        },
+        message_id: row.get(4)?,
+        path: PathBuf::from(row.get::<_, String>(5)?),
     })
 }
 
@@ -191,15 +289,60 @@ impl Store {
     }
 
     pub fn create_room(&self, name: &str, topic: &str) -> Result<Room> {
+        self.create_room_with(name, topic, &[])
+    }
+
+    /// Creates a room with the agents I invite to it.
+    pub fn create_room_with(&self, name: &str, topic: &str, agent_ids: &[String]) -> Result<Room> {
         let name = goni_core::room_name(name)?;
         let topic = goni_core::room_topic(topic)?;
         let id = new_id();
-        let now = now_ms();
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO rooms (id, name, topic, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, name, topic, now],
+            params![id, name, topic, now_ms()],
         )?;
-        Ok(Room { id, name, topic, created_at: now, last_activity_at: now, dm_agent_id: None })
+        self.insert_members(&id, agent_ids)?;
+        tx.commit()?;
+        self.get_room(&id)
+    }
+
+    fn insert_members(&self, room_id: &str, agent_ids: &[String]) -> Result<()> {
+        let now = now_ms();
+        for agent_id in agent_ids {
+            self.get_agent(agent_id)?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO room_members (room_id, agent_id, added_at) VALUES (?1, ?2, ?3)",
+                params![room_id, agent_id, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Sets which agents are in a room. A DM always has just its own agent.
+    pub fn set_room_agents(&self, room_id: &str, agent_ids: &[String]) -> Result<Room> {
+        let room = self.get_room(room_id)?;
+        if room.dm_agent_id.is_some() {
+            return Err(StoreError::Conflict("A direct-message conversation has only its own agent.".into()));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let keep = serde_json::to_string(agent_ids).unwrap_or_else(|_| "[]".into());
+        tx.execute(
+            "DELETE FROM room_members WHERE room_id = ?1 AND agent_id NOT IN (SELECT value FROM json_each(?2))",
+            params![room_id, keep],
+        )?;
+        self.insert_members(room_id, agent_ids)?;
+        tx.commit()?;
+        self.get_room(room_id)
+    }
+
+    /// Adds agents to a room, keeping those already there. A DM is left as it is.
+    pub fn add_room_agents(&self, room_id: &str, agent_ids: &[String]) -> Result<Room> {
+        let room = self.get_room(room_id)?;
+        if room.dm_agent_id.is_none() {
+            self.insert_members(room_id, agent_ids)?;
+        }
+        self.get_room(room_id)
     }
 
     /// The direct-message room with an agent, created the first time.
@@ -267,7 +410,30 @@ impl Store {
 
     /// Posts a message to a room's timeline, or to a thread in it.
     pub fn post_message(&self, room_id: &str, author: &Author, body: &str, thread_id: Option<&str>) -> Result<Message> {
-        let body = goni_core::message_body(body)?;
+        self.post_message_with(room_id, author, body, thread_id, &[])
+    }
+
+    /// [`post_message`](Self::post_message) with staged attachments, which then belong to the
+    /// message. A message with files may have no text.
+    pub fn post_message_with(
+        &self,
+        room_id: &str,
+        author: &Author,
+        body: &str,
+        thread_id: Option<&str>,
+        attachment_ids: &[String],
+    ) -> Result<Message> {
+        if attachment_ids.len() > goni_core::ATTACHMENTS_PER_MESSAGE {
+            return Err(StoreError::Conflict(format!(
+                "A message can have at most {} files.",
+                goni_core::ATTACHMENTS_PER_MESSAGE
+            )));
+        }
+        let body = if body.trim().is_empty() && !attachment_ids.is_empty() {
+            String::new()
+        } else {
+            goni_core::message_body(body)?
+        };
         let exists: bool =
             self.conn.query_row("SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1)", [room_id], |r| r.get(0))?;
         if !exists {
@@ -280,11 +446,22 @@ impl Store {
         };
         let id = new_id();
         let now = now_ms();
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, thread_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, room_id, kind, author_id, body, now, thread_id],
         )?;
+        for attachment_id in attachment_ids {
+            let linked = tx.execute(
+                "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
+                params![id, attachment_id],
+            )?;
+            if linked == 0 {
+                return Err(StoreError::NotFound("Attachment"));
+            }
+        }
+        tx.commit()?;
         self.get_message(&id)
     }
 
@@ -319,13 +496,26 @@ impl Store {
 
     /// Starts an empty, streaming message from an agent.
     pub fn start_agent_message(&self, room_id: &str, agent_id: &str, thread_id: Option<&str>) -> Result<Message> {
+        self.start_agent_message_for(room_id, agent_id, thread_id, None)
+    }
+
+    /// Starts an agent's reply; for a scheduled job, `schedule` is the job's id and title.
+    pub fn start_agent_message_for(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        thread_id: Option<&str>,
+        schedule: Option<(&str, &str)>,
+    ) -> Result<Message> {
         self.check_thread(room_id, thread_id)?;
         let id = new_id();
         let now = now_ms();
+        let (schedule_id, schedule_title) = schedule.unzip();
         self.conn.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, status, thread_id)
-             VALUES (?1, ?2, 'agent', ?3, '', ?4, 'streaming', ?5)",
-            params![id, room_id, agent_id, now, thread_id],
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, status, thread_id,
+                schedule_id, schedule_title)
+             VALUES (?1, ?2, 'agent', ?3, '', ?4, 'streaming', ?5, ?6, ?7)",
+            params![id, room_id, agent_id, now, thread_id, schedule_id, schedule_title],
         )?;
         self.get_message(&id)
     }
@@ -501,11 +691,7 @@ impl Store {
     // -----------------------------------------------------------------------------------------
     // Agents
 
-    fn check_agent_input(
-        &self,
-        input: &AgentInput,
-        except_id: Option<&str>,
-    ) -> Result<(String, String, Option<String>, Option<String>)> {
+    fn check_agent_input(&self, input: &AgentInput, except_id: Option<&str>) -> Result<CheckedAgent> {
         let name = goni_core::agent_name(&input.name)?;
         let instructions = goni_core::agent_instructions(&input.instructions)?;
         let model = goni_core::agent_model(&input.model)?;
@@ -536,27 +722,59 @@ impl Store {
         if taken {
             return Err(StoreError::Conflict(format!("An agent called @{name} already exists.")));
         }
-        Ok((name, instructions, model, fallback))
+        Ok(CheckedAgent {
+            name,
+            instructions,
+            model,
+            fallback,
+            avatar: goni_core::agent_avatar(&input.avatar)?,
+            color: goni_core::agent_color(&input.color)?,
+            tools: serde_json::to_string(&input.tools).unwrap_or_else(|_| "{}".to_owned()),
+        })
     }
 
     pub fn create_agent(&self, input: &AgentInput) -> Result<Agent> {
-        let (name, instructions, model, fallback) = self.check_agent_input(input, None)?;
+        let a = self.check_agent_input(input, None)?;
         let id = new_id();
         self.conn.execute(
-            "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, fallback_account_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, fallback, now_ms()],
+            "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, fallback_account_id,
+                                 avatar, color, tools, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                id,
+                a.name,
+                input.account_id,
+                a.instructions,
+                input.working_dir.trim(),
+                a.model,
+                a.fallback,
+                a.avatar,
+                a.color,
+                a.tools,
+                now_ms()
+            ],
         )?;
         self.get_agent(&id)
     }
 
     pub fn update_agent(&self, id: &str, input: &AgentInput) -> Result<Agent> {
-        let (name, instructions, model, fallback) = self.check_agent_input(input, Some(id))?;
+        let a = self.check_agent_input(input, Some(id))?;
         let changed = self.conn.execute(
             "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6,
-                               fallback_account_id = ?7
+                               fallback_account_id = ?7, avatar = ?8, color = ?9, tools = ?10
              WHERE id = ?1",
-            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, fallback],
+            params![
+                id,
+                a.name,
+                input.account_id,
+                a.instructions,
+                input.working_dir.trim(),
+                a.model,
+                a.fallback,
+                a.avatar,
+                a.color,
+                a.tools
+            ],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound("Agent"));
@@ -600,6 +818,75 @@ impl Store {
         Ok(messages)
     }
 
+    // -----------------------------------------------------------------------------------------
+    // Attachments
+
+    /// Records a file I am about to attach, kept in `dir/<id>/<name>`, and returns where to
+    /// write it. It belongs to no message until one is sent with it.
+    pub fn stage_attachment(&self, name: &str, mime: &str, size: u64, dir: &Path) -> Result<AttachmentFile> {
+        let name = goni_core::attachment_name(name)?;
+        let mime = goni_core::mime_for(&name, mime);
+        if usize::try_from(size).map_or(true, |s| s > goni_core::ATTACHMENT_MAX_BYTES) {
+            return Err(StoreError::Conflict(format!(
+                "{name} is larger than {} MB.",
+                goni_core::ATTACHMENT_MAX_BYTES / (1024 * 1024)
+            )));
+        }
+        let id = new_id();
+        let path = dir.join(&id).join(&name);
+        self.conn.execute(
+            "INSERT INTO attachments (id, message_id, name, mime, size, path, created_at)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, mime, i64::try_from(size).unwrap_or(i64::MAX), path.to_string_lossy(), now_ms()],
+        )?;
+        Ok(AttachmentFile { attachment: Attachment { id, name, mime, size }, message_id: None, path })
+    }
+
+    pub fn get_attachment(&self, id: &str) -> Result<AttachmentFile> {
+        self.conn
+            .query_row(
+                "SELECT id, name, mime, size, message_id, path FROM attachments WHERE id = ?1",
+                [id],
+                attachment_from_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound("Attachment"))
+    }
+
+    /// Forgets a staged file that was not sent. Returns where it was, to delete it.
+    pub fn discard_attachment(&self, id: &str) -> Result<Option<PathBuf>> {
+        let file = self.get_attachment(id)?;
+        if file.message_id.is_some() {
+            return Ok(None);
+        }
+        self.conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+        Ok(Some(file.path))
+    }
+
+    /// The files of these messages, in the order they were attached.
+    pub fn attachments_of(&self, message_ids: &[&str]) -> Result<Vec<AttachmentFile>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name, mime, size, message_id, path FROM attachments WHERE message_id = ?1
+             ORDER BY created_at, id",
+        )?;
+        let mut files = Vec::new();
+        for message_id in message_ids {
+            for file in stmt.query_map([message_id], attachment_from_row)? {
+                files.push(file?);
+            }
+        }
+        Ok(files)
+    }
+
+    /// Forgets staged files older than `before` that were never sent, and returns the ids of
+    /// every attachment still kept (their folders stay; any other folder can go).
+    pub fn prune_attachments(&self, before: TimestampMs) -> Result<Vec<String>> {
+        self.conn.execute("DELETE FROM attachments WHERE message_id IS NULL AND created_at < ?1", [before])?;
+        let mut stmt = self.conn.prepare("SELECT id FROM attachments")?;
+        let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     /// A thread: the message that started it, then its replies (the newest `limit`), oldest first.
     pub fn list_thread(&self, thread_id: &str, limit: u32) -> Result<Vec<Message>> {
         let root = self.get_message(thread_id)?;
@@ -627,6 +914,135 @@ impl Store {
     /// matched as a prefix; FTS syntax in it is not interpreted.
     /// Messages in every room that contain all the words of `query` (each as a prefix), best
     /// matches first, with a short excerpt around the match.
+    fn check_schedule(&self, input: &ScheduleInput) -> Result<(String, String, When)> {
+        let title = goni_core::schedule_title(&input.title)?;
+        let task = goni_core::schedule_task(&input.task)?;
+        let when = goni_core::schedule_when(&input.when)?;
+        self.get_agent(&input.agent_id)?;
+        if let Some(room_id) = &input.room_id
+            && self.get_room(room_id)?.dm_agent_id.is_some()
+        {
+            return Err(StoreError::Conflict("Choose a room, or the agent's direct messages.".into()));
+        }
+        Ok((title, task, when))
+    }
+
+    /// When an enabled job runs next, after `now`; a one-off whose time has passed is refused.
+    fn next_for(when: &When, enabled: bool, now: TimestampMs) -> Result<Option<TimestampMs>> {
+        if !enabled {
+            return Ok(None);
+        }
+        match goni_core::next_run_ms(when, now) {
+            Some(next) => Ok(Some(next)),
+            None => Err(StoreError::Invalid(ValidationError::Format { field: "Time", reason: "has already passed" })),
+        }
+    }
+
+    /// Schedules a job. The agent joins the job's room, so it can work there.
+    pub fn create_schedule(&self, input: &ScheduleInput) -> Result<Schedule> {
+        let (title, task, when) = self.check_schedule(input)?;
+        let now = now_ms();
+        let next = Self::next_for(&when, input.enabled, now)?;
+        let id = new_id();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO schedules (id, agent_id, room_id, task, repeat, time, date, weekday, enabled, next_run_at,
+                created_at, title) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                input.agent_id,
+                input.room_id,
+                task,
+                when.repeat.as_str(),
+                when.time,
+                when.date,
+                when.weekday,
+                input.enabled,
+                next,
+                now,
+                title
+            ],
+        )?;
+        if let Some(room_id) = &input.room_id {
+            self.insert_members(room_id, std::slice::from_ref(&input.agent_id))?;
+        }
+        tx.commit()?;
+        self.get_schedule(&id)
+    }
+
+    pub fn update_schedule(&self, id: &str, input: &ScheduleInput) -> Result<Schedule> {
+        self.get_schedule(id)?;
+        let (title, task, when) = self.check_schedule(input)?;
+        let next = Self::next_for(&when, input.enabled, now_ms())?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE schedules SET agent_id = ?2, room_id = ?3, task = ?4, repeat = ?5, time = ?6, date = ?7,
+                weekday = ?8, enabled = ?9, next_run_at = ?10, last_error = NULL, title = ?11 WHERE id = ?1",
+            params![
+                id,
+                input.agent_id,
+                input.room_id,
+                task,
+                when.repeat.as_str(),
+                when.time,
+                when.date,
+                when.weekday,
+                input.enabled,
+                next,
+                title
+            ],
+        )?;
+        if let Some(room_id) = &input.room_id {
+            self.insert_members(room_id, std::slice::from_ref(&input.agent_id))?;
+        }
+        tx.commit()?;
+        self.get_schedule(id)
+    }
+
+    pub fn get_schedule(&self, id: &str) -> Result<Schedule> {
+        self.conn
+            .query_row(&format!("SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE id = ?1"), [id], schedule_from_row)
+            .optional()?
+            .ok_or(StoreError::NotFound("Scheduled job"))
+    }
+
+    /// Jobs, the next to run first; those that will not run again last.
+    pub fn list_schedules(&self) -> Result<Vec<Schedule>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules ORDER BY next_run_at IS NULL, next_run_at, created_at DESC"
+        ))?;
+        let rows = stmt.query_map([], schedule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> Result<()> {
+        if self.conn.execute("DELETE FROM schedules WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::NotFound("Scheduled job"));
+        }
+        Ok(())
+    }
+
+    /// Enabled jobs whose time has come.
+    pub fn due_schedules(&self, now: TimestampMs) -> Result<Vec<Schedule>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE enabled = 1 AND next_run_at <= ?1 ORDER BY next_run_at"
+        ))?;
+        let rows = stmt.query_map([now], schedule_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records a run (or why it could not start) and sets the next one: a one-off job is done.
+    pub fn finish_schedule_run(&self, id: &str, ran_at: TimestampMs, error: Option<&str>) -> Result<Schedule> {
+        let schedule = self.get_schedule(id)?;
+        let next = goni_core::next_run_ms(&schedule.when, ran_at.max(now_ms()));
+        self.conn.execute(
+            "UPDATE schedules SET last_run_at = ?2, last_error = ?3, next_run_at = ?4,
+                enabled = CASE WHEN ?4 IS NULL THEN 0 ELSE enabled END WHERE id = ?1",
+            params![id, ran_at, error, next],
+        )?;
+        self.get_schedule(id)
+    }
+
     pub fn search_messages(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
         let fts_query = query
             .split(|c: char| !c.is_alphanumeric())
@@ -806,6 +1222,139 @@ mod tests {
         store.post_message(&dm.id, &Author::Me, "hi", None).unwrap();
         store.delete_agent(&agent.id).unwrap();
         assert!(store.get_room(&dm.id).is_err());
+    }
+
+    #[test]
+    fn rooms_have_the_agents_i_invite() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, claude) = account_and_agent(&store);
+        let reviewer = store.create_agent(&AgentInput::new("reviewer", &account.id, "", "/tmp/w")).unwrap();
+        let room = store.create_room_with("dev", "", std::slice::from_ref(&claude.id)).unwrap();
+        assert_eq!(room.agent_ids, vec![claude.id.clone()]);
+        assert!(room.has_agent(&claude.id) && !room.has_agent(&reviewer.id));
+        assert!(store.create_room_with("bad", "", &["nope".into()]).is_err());
+        assert_eq!(store.list_rooms().unwrap().len(), 1, "a failed create leaves no room");
+
+        let room = store.add_room_agents(&room.id, std::slice::from_ref(&reviewer.id)).unwrap();
+        assert_eq!(room.agent_ids, vec![claude.id.clone(), reviewer.id.clone()]);
+        let room = store.set_room_agents(&room.id, std::slice::from_ref(&reviewer.id)).unwrap();
+        assert_eq!(room.agent_ids, vec![reviewer.id.clone()]);
+        store.delete_agent(&reviewer.id).unwrap();
+        assert!(store.get_room(&room.id).unwrap().agent_ids.is_empty());
+
+        let dm = store.open_dm(&claude.id).unwrap();
+        assert!(dm.has_agent(&claude.id) && dm.agent_ids.is_empty());
+        assert!(store.set_room_agents(&dm.id, &[]).is_err());
+    }
+
+    #[test]
+    fn schedules_run_then_move_on() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("standup", "").unwrap();
+        let daily = ScheduleInput {
+            agent_id: agent.id.clone(),
+            room_id: Some(room.id.clone()),
+            title: "Standup notes".into(),
+            task: "  Summarise yesterday's commits.  ".into(),
+            when: When { repeat: Repeat::Daily, time: "9:00".into(), date: None, weekday: None },
+            enabled: true,
+        };
+        let job = store.create_schedule(&daily).unwrap();
+        assert_eq!((job.title.as_str(), job.task.as_str()), ("Standup notes", "Summarise yesterday's commits."));
+        assert!(store.create_schedule(&ScheduleInput { title: " ".into(), ..daily.clone() }).is_err());
+        // A reply to the job carries its title, and keeps it when the job is gone.
+        let reply = store.start_agent_message_for(&room.id, &agent.id, None, Some((&job.id, &job.title))).unwrap();
+        assert_eq!(reply.schedule_title.as_deref(), Some("Standup notes"));
+        assert_eq!(job.when.time, "09:00");
+        let next = job.next_run_at.unwrap();
+        assert!(next > now_ms());
+        // Scheduling an agent into a room invites it.
+        assert!(store.get_room(&room.id).unwrap().has_agent(&agent.id));
+
+        assert!(store.due_schedules(next - 1).unwrap().is_empty());
+        assert_eq!(store.due_schedules(next).unwrap().len(), 1);
+        let ran = store.finish_schedule_run(&job.id, next, None).unwrap();
+        assert_eq!(ran.last_run_at, Some(next));
+        assert!(ran.next_run_at.unwrap() > next && ran.enabled);
+
+        // A one-off job is done after its run; one in the past is refused.
+        let tomorrow = chrono::Local::now() + chrono::Duration::days(1);
+        let once = ScheduleInput {
+            room_id: None,
+            when: When {
+                repeat: Repeat::Once,
+                time: "10:00".into(),
+                date: Some(tomorrow.format("%Y-%m-%d").to_string()),
+                weekday: None,
+            },
+            ..daily.clone()
+        };
+        let job = store.create_schedule(&once).unwrap();
+        let done = store.finish_schedule_run(&job.id, job.next_run_at.unwrap(), Some("boom")).unwrap();
+        assert_eq!((done.next_run_at, done.enabled, done.last_error.as_deref()), (None, false, Some("boom")));
+        let past =
+            ScheduleInput { when: When { date: Some("2020-01-01".into()), ..once.when.clone() }, ..once.clone() };
+        assert!(store.create_schedule(&past).is_err());
+        // Turned off, it has no next run; deleting the agent deletes its jobs.
+        let off = store.update_schedule(&job.id, &ScheduleInput { enabled: false, ..once }).unwrap();
+        assert_eq!(off.next_run_at, None);
+        assert_eq!(store.list_schedules().unwrap().len(), 2);
+        store.delete_agent(&agent.id).unwrap();
+        assert!(store.list_schedules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn attachments_are_staged_then_belong_to_a_message() {
+        let store = Store::open_in_memory().unwrap();
+        let room = store.create_room("general", "").unwrap();
+        let dir = Path::new("/tmp/goni-attachments");
+        let shot = store.stage_attachment("../shot.PNG", "", 1200, dir).unwrap();
+        assert_eq!(shot.attachment.name, "shot.PNG");
+        assert_eq!(shot.attachment.mime, "image/png");
+        assert_eq!(shot.path, dir.join(&shot.attachment.id).join("shot.PNG"));
+        let notes = store.stage_attachment("notes.md", "text/markdown", 40, dir).unwrap();
+        assert!(store.stage_attachment("huge.bin", "", 200 * 1024 * 1024, dir).is_err());
+
+        // Files alone are a message; the text may be empty.
+        let ids = vec![shot.attachment.id.clone(), notes.attachment.id.clone()];
+        let message = store.post_message_with(&room.id, &Author::Me, "  ", None, &ids).unwrap();
+        assert_eq!(message.body, "");
+        assert_eq!(message.attachments, vec![shot.attachment.clone(), notes.attachment.clone()]);
+        assert_eq!(store.list_messages(&room.id, None, 10).unwrap()[0].attachments.len(), 2);
+        assert_eq!(store.attachments_of(&[message.id.as_str()]).unwrap().len(), 2);
+        // A sent file cannot be sent again or discarded.
+        assert!(store.post_message_with(&room.id, &Author::Me, "again", None, &ids[..1]).is_err());
+        assert_eq!(store.discard_attachment(&shot.attachment.id).unwrap(), None);
+        assert!(store.post_message(&room.id, &Author::Me, " ", None).is_err());
+
+        let unsent = store.stage_attachment("draft.txt", "", 5, dir).unwrap();
+        assert_eq!(store.discard_attachment(&unsent.attachment.id).unwrap(), Some(unsent.path));
+        let old = store.stage_attachment("old.txt", "", 5, dir).unwrap();
+        let kept = store.prune_attachments(now_ms() + 1).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(!kept.contains(&old.attachment.id));
+        // Deleting the message forgets its files.
+        store.delete_message(&message.id).unwrap();
+        assert!(store.prune_attachments(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn agents_keep_their_avatar_and_tools() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, agent) = account_and_agent(&store);
+        assert_eq!(agent.tools, AgentTools::default());
+        assert_eq!(agent.avatar, None);
+        let mut input = AgentInput::new("claude", &account.id, "", "~/Goni");
+        input.avatar = "🦊".into();
+        input.color = "teal".into();
+        input.tools = AgentTools { run_commands: false, memory: false, ..AgentTools::default() };
+        let saved = store.update_agent(&agent.id, &input).unwrap();
+        assert_eq!(saved.avatar.as_deref(), Some("🦊"));
+        assert_eq!(saved.color.as_deref(), Some("teal"));
+        assert!(!saved.tools.run_commands && !saved.tools.memory && saved.tools.edit_files);
+        input.color = "neon".into();
+        assert!(store.update_agent(&agent.id, &input).is_err());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goni_core::{ModelChoice, PermissionOption, Provider, StepStatus};
+use goni_core::{AgentTools, ModelChoice, PermissionOption, Provider, StepStatus};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -28,6 +28,63 @@ pub struct AgentSpec {
     pub system_prompt: String,
     /// Model to switch each new session to; `None` keeps the account's default.
     pub model: Option<String>,
+    /// What the agent may use: its own tools that are off are disallowed where the adapter
+    /// supports it, and their permission requests are turned down.
+    pub tools: AgentTools,
+}
+
+/// One piece of a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptPart {
+    Text(String),
+    /// An image, base64.
+    Image {
+        mime: String,
+        data: String,
+    },
+    /// A file's text, given in full.
+    File {
+        uri: String,
+        mime: String,
+        text: String,
+    },
+    /// A file the agent can open itself.
+    Link {
+        uri: String,
+        name: String,
+        mime: String,
+        size: u64,
+    },
+}
+
+impl PromptPart {
+    fn to_acp(&self) -> Value {
+        match self {
+            Self::Text(text) => json!({ "type": "text", "text": text }),
+            Self::Image { mime, data } => json!({ "type": "image", "mimeType": mime, "data": data }),
+            Self::File { uri, mime, text } => {
+                json!({ "type": "resource", "resource": { "uri": uri, "mimeType": mime, "text": text } })
+            }
+            Self::Link { uri, name, mime, size } => {
+                json!({ "type": "resource_link", "uri": uri, "name": name, "mimeType": mime, "size": size })
+            }
+        }
+    }
+}
+
+/// Claude Code's tools for each switch in [`AgentTools`].
+fn claude_disallowed_tools(tools: &AgentTools) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if !tools.edit_files {
+        names.extend(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+    }
+    if !tools.run_commands {
+        names.extend(["Bash", "BashOutput", "KillShell", "KillBash"]);
+    }
+    if !tools.web {
+        names.extend(["WebFetch", "WebSearch"]);
+    }
+    names
 }
 
 /// A stdio MCP server to start with a session (the agent's adapter runs it).
@@ -140,7 +197,7 @@ impl AgentPool {
         text: String,
         events: mpsc::UnboundedSender<RunEvent>,
     ) -> Result<Outcome, PoolError> {
-        self.prompt_with(spec, room_id, text, events, &[]).await
+        self.prompt_with(spec, room_id, vec![PromptPart::Text(text)], events, &[]).await
     }
 
     /// [`prompt`](Self::prompt), giving the room's session these MCP servers when it is created.
@@ -149,7 +206,7 @@ impl AgentPool {
         &self,
         spec: &AgentSpec,
         room_id: &str,
-        text: String,
+        parts: Vec<PromptPart>,
         events: mpsc::UnboundedSender<RunEvent>,
         mcp_servers: &[McpServer],
     ) -> Result<Outcome, PoolError> {
@@ -160,7 +217,10 @@ impl AgentPool {
         }
         let result = conn
             .process
-            .request("session/prompt", json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] }))
+            .request(
+                "session/prompt",
+                json!({ "sessionId": session_id, "prompt": parts.iter().map(PromptPart::to_acp).collect::<Vec<_>>() }),
+            )
             .await;
         if let Ok(mut runs) = conn.runs.lock() {
             runs.remove(&session_id);
@@ -258,7 +318,13 @@ impl AgentPool {
     async fn start(&self, spec: &AgentSpec) -> Result<Arc<Conn>, PoolError> {
         let (process, inbound) = AcpProcess::spawn(&spec.process).map_err(|e| PoolError::Spawn(e.to_string()))?;
         let runs: Runs = Arc::default();
-        tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::clone(&runs), Arc::clone(&self.permissions)));
+        tokio::spawn(dispatch(
+            inbound,
+            Arc::clone(&process),
+            Arc::clone(&runs),
+            Arc::clone(&self.permissions),
+            spec.tools.denied_kinds(),
+        ));
         initialize(&process).await?;
         tracing::info!(agent = %spec.agent_id, "agent process started");
         Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs }))
@@ -289,12 +355,19 @@ fn new_session_params(
     cwd: &std::path::Path,
     system_prompt: &str,
     mcp_servers: &[McpServer],
+    tools: &AgentTools,
 ) -> Value {
     let servers: Vec<Value> = mcp_servers.iter().map(McpServer::to_acp).collect();
     let mut params = json!({ "cwd": cwd, "mcpServers": servers });
+    if provider == Provider::Claude {
+        let disallowed = claude_disallowed_tools(tools);
+        if !disallowed.is_empty() {
+            params["_meta"]["claudeCode"] = json!({ "options": { "disallowedTools": disallowed } });
+        }
+    }
     if !system_prompt.trim().is_empty() {
         match provider {
-            Provider::Claude => params["_meta"] = json!({ "systemPrompt": { "append": system_prompt } }),
+            Provider::Claude => params["_meta"]["systemPrompt"] = json!({ "append": system_prompt }),
             Provider::Codex => {
                 params["systemPrompt"] =
                     json!({ "mode": "append", "content": [{ "type": "text", "text": system_prompt }] });
@@ -355,12 +428,12 @@ pub async fn list_models(
 ) -> Result<Vec<ModelChoice>, PoolError> {
     let (process, inbound) = AcpProcess::spawn(process).map_err(|e| PoolError::Spawn(e.to_string()))?;
     let permissions: Permissions = Arc::default();
-    tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions));
+    tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions, Vec::new()));
     let result = async {
         initialize(&process).await?;
         let response = tokio::time::timeout(
             START_TIMEOUT,
-            process.request("session/new", new_session_params(provider, cwd, "", &[])),
+            process.request("session/new", new_session_params(provider, cwd, "", &[], &AgentTools::default())),
         )
         .await
         .map_err(|_| PoolError::StartTimeout)??;
@@ -377,7 +450,13 @@ impl Conn {
         if let Some(id) = sessions.get(room_id) {
             return Ok(id.clone());
         }
-        let params = new_session_params(self.spec.provider, &self.spec.cwd, &self.spec.system_prompt, mcp_servers);
+        let params = new_session_params(
+            self.spec.provider,
+            &self.spec.cwd,
+            &self.spec.system_prompt,
+            mcp_servers,
+            &self.spec.tools,
+        );
         let response = self.process.request("session/new", params).await?;
         let id = new_session_id(&response)?;
         if let Some(model) = &self.spec.model {
@@ -403,6 +482,7 @@ async fn dispatch(
     process: Arc<AcpProcess>,
     runs: Runs,
     permissions: Permissions,
+    denied_kinds: Vec<String>,
 ) {
     while let Some(message) = inbound.recv().await {
         match message {
@@ -419,6 +499,11 @@ async fn dispatch(
                     process.respond(id, Ok(json!({ "outcome": { "outcome": "cancelled" } })));
                     continue;
                 };
+                // A tool the person turned off for this agent: turned down without asking.
+                if let Some(answer) = refusal_for(&params, &denied_kinds) {
+                    process.respond(id, Ok(answer));
+                    continue;
+                }
                 let permission_id = uuid::Uuid::now_v7().to_string();
                 let (title, options) = permission_details(&params);
                 if let Ok(mut pending) = permissions.lock() {
@@ -447,6 +532,23 @@ async fn dispatch(
             }
         }
     }
+}
+
+/// The answer that turns down a permission request whose tool kind is in `denied`: its reject
+/// option, or a cancellation when it has none. `None` when the kind is allowed.
+fn refusal_for(params: &Value, denied: &[String]) -> Option<Value> {
+    let kind = params.get("toolCall")?.get("kind")?.as_str()?;
+    if !denied.iter().any(|d| d == kind) {
+        return None;
+    }
+    let options = params.get("options").and_then(Value::as_array);
+    let reject = options.and_then(|options| {
+        options.iter().find(|o| o.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("reject")))
+    });
+    Some(match reject.and_then(|o| o.get("optionId")) {
+        Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+        None => json!({ "outcome": { "outcome": "cancelled" } }),
+    })
 }
 
 fn session_id(params: &Value) -> Option<&str> {
@@ -580,11 +682,61 @@ mod tests {
     #[test]
     fn puts_the_system_prompt_where_each_adapter_reads_it() {
         let cwd = std::path::Path::new("/tmp");
-        let claude = new_session_params(Provider::Claude, cwd, "Be brief.", &[]);
+        let claude = new_session_params(Provider::Claude, cwd, "Be brief.", &[], &AgentTools::default());
         assert_eq!(claude["_meta"]["systemPrompt"]["append"], "Be brief.");
-        let codex = new_session_params(Provider::Codex, cwd, "Be brief.", &[]);
+        let codex = new_session_params(Provider::Codex, cwd, "Be brief.", &[], &AgentTools::default());
         assert_eq!(codex["systemPrompt"]["content"][0]["text"], "Be brief.");
-        assert!(new_session_params(Provider::Codex, cwd, " ", &[]).get("systemPrompt").is_none());
+        assert!(
+            new_session_params(Provider::Codex, cwd, " ", &[], &AgentTools::default()).get("systemPrompt").is_none()
+        );
+    }
+
+    #[test]
+    fn tools_that_are_off_are_disallowed_and_refused() {
+        let tools = AgentTools { run_commands: false, web: false, ..AgentTools::default() };
+        let claude = new_session_params(Provider::Claude, std::path::Path::new("/w"), "Be brief.", &[], &tools);
+        let disallowed = &claude["_meta"]["claudeCode"]["options"]["disallowedTools"];
+        assert!(disallowed.as_array().unwrap().contains(&json!("Bash")));
+        assert!(disallowed.as_array().unwrap().contains(&json!("WebSearch")));
+        assert!(!disallowed.as_array().unwrap().contains(&json!("Edit")));
+        assert_eq!(claude["_meta"]["systemPrompt"]["append"], "Be brief.");
+        let all = new_session_params(Provider::Claude, std::path::Path::new("/w"), "", &[], &AgentTools::default());
+        assert!(all.get("_meta").is_none());
+
+        let ask = |kind: &str| {
+            json!({ "sessionId": "s1", "toolCall": { "toolCallId": "t1", "kind": kind },
+                    "options": [{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }] })
+        };
+        let denied = tools.denied_kinds();
+        assert_eq!(
+            refusal_for(&ask("execute"), &denied),
+            Some(json!({ "outcome": { "outcome": "selected", "optionId": "no" } }))
+        );
+        assert_eq!(refusal_for(&ask("edit"), &denied), None);
+        let no_reject = json!({ "toolCall": { "kind": "fetch" }, "options": [] });
+        assert_eq!(refusal_for(&no_reject, &denied), Some(json!({ "outcome": { "outcome": "cancelled" } })));
+    }
+
+    #[test]
+    fn prompt_parts_go_in_the_acp_shape() {
+        assert_eq!(
+            PromptPart::Image { mime: "image/png".into(), data: "AA==".into() }.to_acp(),
+            json!({ "type": "image", "mimeType": "image/png", "data": "AA==" })
+        );
+        assert_eq!(
+            PromptPart::File { uri: "file:///a.md".into(), mime: "text/markdown".into(), text: "# A".into() }.to_acp(),
+            json!({ "type": "resource", "resource": { "uri": "file:///a.md", "mimeType": "text/markdown", "text": "# A" } })
+        );
+        assert_eq!(
+            PromptPart::Link {
+                uri: "file:///a.pdf".into(),
+                name: "a.pdf".into(),
+                mime: "application/pdf".into(),
+                size: 9
+            }
+            .to_acp()["type"],
+            "resource_link"
+        );
     }
 
     #[test]
@@ -595,7 +747,8 @@ mod tests {
             args: vec!["--mcp".into()],
             env: vec![("GONI_ROOM_TOKEN".into(), "t".into())],
         };
-        let params = new_session_params(Provider::Claude, std::path::Path::new("/w"), "", &[server]);
+        let params =
+            new_session_params(Provider::Claude, std::path::Path::new("/w"), "", &[server], &AgentTools::default());
         assert_eq!(
             params["mcpServers"],
             json!([{ "name": "goni", "command": "/app/goni", "args": ["--mcp"],

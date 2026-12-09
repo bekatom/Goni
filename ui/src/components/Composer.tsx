@@ -1,15 +1,29 @@
-import { ArrowUp, Bot, Square } from "lucide-react";
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { commands } from "@/bindings";
+import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { DraftAttachments, type DraftFile, readAsBase64 } from "@/components/Attachments";
 import { ProviderBadge } from "@/components/ProviderBadge";
 import { Button } from "@/components/ui/button";
 import type { Agent } from "@/lib/types";
-import { cn, isMac } from "@/lib/utils";
+import { cn, errorMessage, isMac } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";
 
 const MAX_HEIGHT = 240;
 const MAX_SUGGESTIONS = 6;
+/** Match the limits in Rust (`goni_core::attach`). */
+export const MAX_FILES = 10;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 type Props = {
   roomId: string;
@@ -28,7 +42,10 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
   return { start: caret - query.length - 1, query: query.toLowerCase() };
 }
 
-/** Enter sends, Shift+Enter adds a line, @ suggests agents. Drafts are kept per room while the app runs. */
+/**
+ * Enter sends, Shift+Enter adds a line, @ suggests agents. Files can be attached with the
+ * paperclip, pasted or dropped. Drafts are kept per room while the app runs.
+ */
 export function Composer({ roomId, roomName, threadId = null, dmAgentName = null }: Props) {
   const sendMessage = useApp((s) => s.sendMessage);
   const stopRoom = useApp((s) => s.stopRoom);
@@ -43,17 +60,31 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
       : `Message #${roomName}`;
   const agents = useWorkspace((s) => s.agents);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [draftFiles, setDraftFiles] = useState<Record<string, DraftFile[]>>({});
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const setError = useApp((s) => s.setError);
   const [sending, setSending] = useState(false);
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const value = drafts[draftKey] ?? "";
+  const files = draftFiles[draftKey] ?? [];
+  const staging = files.some((f) => f.status === "staging");
+  const readyIds = files.flatMap((f) => (f.status === "ready" ? [f.attachment.id] : []));
+  const canSend = (value.trim() !== "" || readyIds.length > 0) && !staging && !sending;
 
   // A DM goes to its agent alone, so there is no one to @mention.
   const mention = dismissed || dmAgentName ? null : mentionAt(value, caret);
+  // Agents in the room come first; mentioning one that is not invites it.
+  const members = useApp((s) => s.rooms.find((r) => r.id === roomId)?.agentIds);
+  const isMember = (agent: Agent) => members?.includes(agent.id) ?? true;
   const suggestions: Agent[] = mention
-    ? agents.filter((a) => a.name.startsWith(mention.query)).slice(0, MAX_SUGGESTIONS)
+    ? agents
+        .filter((a) => a.name.startsWith(mention.query))
+        .sort((a, b) => Number(isMember(b)) - Number(isMember(a)))
+        .slice(0, MAX_SUGGESTIONS)
     : [];
   const showSuggestions = mention !== null && (suggestions.length > 0 || agents.length === 0);
 
@@ -88,12 +119,71 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
     setHighlight(0);
   }
 
+  function updateFiles(key: string, change: (files: DraftFile[]) => DraftFile[]) {
+    setDraftFiles((d) => ({ ...d, [key]: change(d[key] ?? []) }));
+  }
+
+  async function addFiles(list: File[]) {
+    const key = draftKey;
+    const room = MAX_FILES - files.length;
+    if (list.length > room) setError(`A message can have at most ${MAX_FILES} files.`);
+    for (const file of list.slice(0, Math.max(room, 0))) {
+      if (file.size > MAX_FILE_BYTES) {
+        setError(`${file.name} is larger than ${MAX_FILE_BYTES / (1024 * 1024)} MB.`);
+        continue;
+      }
+      const tempKey = `${Date.now()}-${Math.random()}`;
+      const name = file.name || "Pasted image.png";
+      updateFiles(key, (fs) => [...fs, { key: tempKey, status: "staging", name }]);
+      try {
+        const attachment = await commands.stageAttachment(name, file.type, await readAsBase64(file));
+        updateFiles(key, (fs) => {
+          // Removed while it was being added.
+          if (!fs.some((f) => f.key === tempKey)) {
+            void commands.discardAttachment(attachment.id).catch(() => {});
+            return fs;
+          }
+          return fs.map((f) => (f.key === tempKey ? { key: tempKey, status: "ready", attachment } : f));
+        });
+      } catch (error) {
+        updateFiles(key, (fs) => fs.filter((f) => f.key !== tempKey));
+        setError(errorMessage(error));
+      }
+    }
+  }
+
+  function removeFile(fileKey: string) {
+    const file = files.find((f) => f.key === fileKey);
+    if (file?.status === "ready") void commands.discardAttachment(file.attachment.id).catch(() => {});
+    updateFiles(draftKey, (fs) => fs.filter((f) => f.key !== fileKey));
+    ref.current?.focus();
+  }
+
+  function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = Array.from(event.clipboardData.files);
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    void addFiles(pasted);
+  }
+
+  function onDrop(event: DragEvent<HTMLDivElement>) {
+    setDragging(false);
+    const dropped = Array.from(event.dataTransfer.files);
+    if (dropped.length === 0) return;
+    event.preventDefault();
+    void addFiles(dropped);
+    ref.current?.focus();
+  }
+
   async function send() {
-    if (!value.trim() || sending) return;
+    if (!canSend) return;
     setSending(true);
-    const ok = await sendMessage(roomId, value, threadId);
+    const ok = await sendMessage(roomId, value, threadId, readyIds);
     setSending(false);
-    if (ok) setValue("", 0);
+    if (ok) {
+      setValue("", 0);
+      updateFiles(draftKey, () => []);
+    }
     ref.current?.focus();
   }
 
@@ -153,55 +243,95 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
                   i === highlight && "bg-hover",
                 )}
               >
-                <Bot className="size-3.5 shrink-0 text-muted-foreground" />
+                <AgentAvatar agent={agent} size="sm" />
                 <span className="font-medium">@{agent.name}</span>
                 <AgentStatusDot agentId={agent.id} />
-                <AgentDetails agent={agent} />
+                {isMember(agent) ? (
+                  <AgentDetails agent={agent} />
+                ) : (
+                  <span className="ml-auto truncate text-[12px] text-muted-foreground">Invites to room</span>
+                )}
               </div>
             ))
           )}
         </div>
       )}
-      <div className="flex items-end gap-2 rounded-xl border border-input bg-background p-2 pl-3 transition-shadow duration-150 focus-within:border-primary focus-within:ring-3 focus-within:ring-ring/30">
-        <textarea
-          ref={ref}
-          rows={1}
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setCaret(e.target.selectionStart);
-            setDismissed(false);
-            setHighlight(0);
-          }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-          onKeyDown={onKeyDown}
-          onBlur={() => setDismissed(true)}
-          onFocus={() => setDismissed(false)}
-          placeholder={agents.length && !dmAgentName ? `${label} — @ to ask an agent` : label}
-          aria-label={label}
-          aria-autocomplete="list"
-          className="max-h-60 min-h-7 flex-1 resize-none bg-transparent py-1 text-[14px] leading-5 outline-none placeholder:text-muted-foreground/70"
-        />
-        {working > 0 && (
-          <Button
-            variant="secondary"
-            size="icon"
-            onClick={() => void stopRoom(roomId)}
-            title={`Stop agents (${isMac ? "⌘" : "Ctrl+"}.)`}
-          >
-            <Square className="fill-current" />
-            <span className="sr-only">Stop agents in this room</span>
-          </Button>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: dropping files is a shortcut; the paperclip button does the same. */}
+      <div
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={onDrop}
+        className={cn(
+          "rounded-xl border border-input bg-background p-2 transition-shadow duration-150 focus-within:border-primary focus-within:ring-3 focus-within:ring-ring/30",
+          dragging && "border-primary bg-primary/5 ring-3 ring-ring/30",
         )}
-        <Button
-          size="icon"
-          onClick={() => void send()}
-          disabled={!value.trim() || sending}
-          title="Send (Enter)"
-        >
-          <ArrowUp />
-          <span className="sr-only">Send</span>
-        </Button>
+      >
+        <DraftAttachments files={files} onRemove={removeFile} />
+        <div className="flex items-end gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            aria-hidden
+            tabIndex={-1}
+            onChange={(e) => {
+              void addFiles(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => fileInput.current?.click()}
+            title="Attach files"
+            disabled={files.length >= MAX_FILES}
+          >
+            <Paperclip />
+            <span className="sr-only">Attach files</span>
+          </Button>
+          <textarea
+            ref={ref}
+            rows={1}
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setCaret(e.target.selectionStart);
+              setDismissed(false);
+              setHighlight(0);
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onBlur={() => setDismissed(true)}
+            onFocus={() => setDismissed(false)}
+            placeholder={agents.length && !dmAgentName ? `${label} — @ to ask an agent` : label}
+            aria-label={label}
+            aria-autocomplete="list"
+            className="max-h-60 min-h-7 flex-1 resize-none bg-transparent py-1 text-[14px] leading-5 outline-none placeholder:text-muted-foreground/70"
+          />
+          {working > 0 && (
+            <Button
+              variant="secondary"
+              size="icon"
+              onClick={() => void stopRoom(roomId)}
+              title={`Stop agents (${isMac ? "⌘" : "Ctrl+"}.)`}
+            >
+              <Square className="fill-current" />
+              <span className="sr-only">Stop agents in this room</span>
+            </Button>
+          )}
+          <Button size="icon" onClick={() => void send()} disabled={!canSend} title="Send (Enter)">
+            <ArrowUp />
+            <span className="sr-only">Send</span>
+          </Button>
+        </div>
       </div>
     </div>
   );

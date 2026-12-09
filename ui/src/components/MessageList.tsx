@@ -1,10 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, Hash, MessageSquareReply } from "lucide-react";
+import { CalendarClock, Hash, MessageSquareReply, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AgentAvatar } from "@/components/AgentAvatar";
+import { MessageAttachments } from "@/components/Attachments";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
 import type { Message, Room } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";
 
@@ -24,9 +28,13 @@ export function toRows(messages: Message[]): Row[] {
       prev.author.kind === message.author.kind &&
       (prev.author.kind === "me" ||
         (message.author.kind === "agent" && prev.author.id === message.author.id));
-    // A hand-off always gets its own header, so it reads as a separate post.
+    // A hand-off or a scheduled job's reply always gets its own header, so it reads as a separate post.
     const showHeader =
-      showDay || !sameAuthor || message.hops > 0 || message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
+      showDay ||
+      !sameAuthor ||
+      message.hops > 0 ||
+      message.scheduleTitle !== null ||
+      message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
     return { message, showHeader, showDay };
   });
 }
@@ -160,12 +168,11 @@ function RoomIntro({ room }: { room: Room }) {
     next = `Mention ${names.join(" or ")} to give it work. Agents can hand work to each other.`;
   }
   if (room.dmAgentId) {
-    const name = agents.find((a) => a.id === room.dmAgentId)?.name ?? room.name;
+    const dmAgent = agents.find((a) => a.id === room.dmAgentId);
+    const name = dmAgent?.name ?? room.name;
     return (
       <div className="px-5 pt-10 pb-4">
-        <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
-          <Bot className="size-5" />
-        </div>
+        <AgentAvatar agent={dmAgent} size="lg" className="mb-3" />
         <h2 className="text-xl font-semibold">@{name}</h2>
         <p className="mt-1 text-[13px] text-muted-foreground">
           Your private conversation with @{name}. Everything you write here goes to it, no @mention needed,
@@ -193,10 +200,14 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
   const openThread = useApp((s) => s.openThread);
   const threadOpen = useApp((s) => s.openThreadId === message.id);
   const canThread = !inThread && !message.threadId && message.status !== "streaming";
+  // A reply being written can only be stopped; it can be deleted once it ends.
+  const canDelete = message.status !== "streaming";
+  const [deleting, setDeleting] = useState(false);
   const agents = useWorkspace((s) => s.agents);
   const isMe = message.author.kind === "me";
   const agentId = message.author.kind === "agent" ? message.author.id : null;
-  const agentName = agentId ? agents.find((a) => a.id === agentId)?.name : null;
+  const author = agentId ? agents.find((a) => a.id === agentId) : undefined;
+  const agentName = author?.name;
   const name = isMe ? "You" : agentName ? `@${agentName}` : "Deleted agent";
   const agentNames = new Set(agents.map((a) => a.name));
   const isAgent = !isMe;
@@ -222,15 +233,16 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
       >
         <div className="w-8 shrink-0">
           {showHeader ? (
-            <div
-              className={cn(
-                "flex size-8 items-center justify-center rounded-lg text-[13px] font-semibold",
-                isMe ? "bg-primary text-primary-foreground" : "bg-muted text-foreground",
-              )}
-              aria-hidden
-            >
-              {isMe ? "Y" : <Bot className="size-4" />}
-            </div>
+            isMe ? (
+              <div
+                className="flex size-8 items-center justify-center rounded-lg bg-primary text-[13px] font-semibold text-primary-foreground"
+                aria-hidden
+              >
+                Y
+              </div>
+            ) : (
+              <AgentAvatar agent={author} />
+            )
           ) : (
             <time className="hidden pt-0.5 text-right text-[10px] leading-5 text-muted-foreground group-hover:block">
               {formatTime(message.createdAt)}
@@ -249,11 +261,21 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
                   Hand-off {message.hops}
                 </span>
               )}
+              {message.scheduleTitle !== null && (
+                <span
+                  className="inline-flex max-w-72 items-center gap-1 self-center rounded-full bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground"
+                  title={`Scheduled job: ${message.scheduleTitle}`}
+                >
+                  <CalendarClock className="size-3 shrink-0" aria-hidden />
+                  <span className="truncate">{message.scheduleTitle}</span>
+                </span>
+              )}
               <time className="text-[11px] text-muted-foreground">{formatTime(message.createdAt)}</time>
             </div>
           )}
           {isAgent && <Steps steps={message.steps} streaming={message.status === "streaming"} />}
           {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
+          <MessageAttachments attachments={message.attachments} />
           {isAgent && <PermissionCards messageId={message.id} />}
           {isAgent && <MessageFooter message={message} />}
           {!inThread && message.replyCount > 0 && (
@@ -272,18 +294,77 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
             </button>
           )}
         </div>
-        {canThread && (
-          <button
-            type="button"
-            onClick={() => void openThread(message.id)}
-            title="Reply in thread"
-            className="absolute top-1 right-4 hidden rounded-md border border-border bg-background p-1 text-muted-foreground shadow-sm hover:text-foreground focus-visible:flex group-hover:flex"
-          >
-            <MessageSquareReply className="size-3.5" />
-            <span className="sr-only">Reply in thread</span>
-          </button>
+        {(canThread || canDelete) && (
+          <div className="absolute top-1 right-4 hidden items-center gap-px rounded-md border border-border bg-background p-px shadow-sm focus-within:flex group-hover:flex">
+            {canThread && (
+              <button
+                type="button"
+                onClick={() => void openThread(message.id)}
+                title="Reply in thread"
+                className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground"
+              >
+                <MessageSquareReply className="size-3.5" />
+                <span className="sr-only">Reply in thread</span>
+              </button>
+            )}
+            {canDelete && (
+              <button
+                type="button"
+                onClick={() => setDeleting(true)}
+                title="Delete message"
+                className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-destructive"
+              >
+                <Trash2 className="size-3.5" />
+                <span className="sr-only">Delete message</span>
+              </button>
+            )}
+          </div>
         )}
+        {deleting && <DeleteMessageDialog message={message} onClose={() => setDeleting(false)} />}
       </article>
     </div>
+  );
+}
+
+function DeleteMessageDialog({ message, onClose }: { message: Message; onClose: () => void }) {
+  const deleteMessage = useApp((s) => s.deleteMessage);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const replies = message.threadId ? 0 : message.replyCount;
+  const description =
+    replies > 0
+      ? `Its thread goes too: ${replies === 1 ? "1 reply" : `${replies} replies`}. This can't be undone.`
+      : "It goes for good, with any files attached to it. This can't be undone.";
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title="Delete this message?"
+      description={description}
+    >
+      {error && (
+        <p role="alert" className="mb-3 text-[13px] text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          variant="destructive"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            deleteMessage(message).then(onClose, (e: unknown) => {
+              setError(errorMessage(e));
+              setBusy(false);
+            });
+          }}
+        >
+          Delete
+        </Button>
+      </div>
+    </Dialog>
   );
 }

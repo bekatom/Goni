@@ -6,13 +6,27 @@ import { MemoryPage } from "@/components/MemoryPage";
 import { NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
 import { RoomView } from "@/components/RoomView";
+import { SchedulePage } from "@/components/SchedulePage";
 import { Sidebar } from "@/components/Sidebar";
 import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
 import { subscribeToBackend, useApp } from "@/state/app";
 import { subscribeToMemory } from "@/state/memory";
+import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
 import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
+
+/** The key a shortcut means. On a non-Latin layout (Georgian, Russian…) `event.key` is that
+ * layout's letter, so the physical key decides: ⌘K is the K key whatever the layout. */
+export function shortcutKey(event: Pick<KeyboardEvent, "key" | "code">): string {
+  const key = event.key.toLowerCase();
+  if (/^[a-z0-9,.]$/.test(key)) return key;
+  if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+  if (event.code === "Comma") return ",";
+  if (event.code === "Period") return ".";
+  return key;
+}
 
 export function App() {
   const loadRooms = useApp((s) => s.loadRooms);
@@ -27,7 +41,12 @@ export function App() {
       .getState()
       .load()
       .catch(() => useApp.getState().setError("Could not load accounts and agents."));
-    const subscriptions = [subscribeToBackend(), subscribeToWorkspace(), subscribeToMemory()];
+    const subscriptions = [
+      subscribeToBackend(),
+      subscribeToWorkspace(),
+      subscribeToMemory(),
+      subscribeToSchedules(),
+    ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
     };
@@ -37,7 +56,7 @@ export function App() {
     function onKeyDown(event: KeyboardEvent) {
       const mod = isMac ? event.metaKey : event.ctrlKey;
       if (!mod) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
       if (key === "k") {
         event.preventDefault();
         const { paletteOpen, setPaletteOpen } = useApp.getState();
@@ -65,6 +84,7 @@ export function App() {
 
   let main: React.ReactNode = null;
   if (view === "agents") main = <AgentsPage />;
+  else if (view === "schedule") main = <SchedulePage />;
   else if (view === "memory") main = <MemoryPage />;
   else if (view === "accounts") main = <AccountsPage />;
   else if (view === "settings") main = <SettingsPage />;

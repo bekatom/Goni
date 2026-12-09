@@ -3,10 +3,14 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+mod attach;
 mod errors;
 mod memory;
+mod schedule;
+pub use attach::*;
 pub use errors::*;
 pub use memory::*;
+pub use schedule::*;
 
 /// Longest room name, in characters.
 pub const ROOM_NAME_MAX: usize = 80;
@@ -32,6 +36,15 @@ pub struct Room {
     pub last_activity_at: TimestampMs,
     /// Set for a direct-message room: the one agent I talk to privately there.
     pub dm_agent_id: Option<String>,
+    /// The agents invited to the room, who can be started there. Empty for a DM.
+    pub agent_ids: Vec<String>,
+}
+
+impl Room {
+    /// Whether an agent works in this room: one of its members, or the agent of a DM.
+    pub fn has_agent(&self, agent_id: &str) -> bool {
+        self.dm_agent_id.as_deref() == Some(agent_id) || self.agent_ids.iter().any(|id| id == agent_id)
+    }
 }
 
 /// Who wrote a message. Agents arrive in milestone 2.
@@ -118,6 +131,11 @@ pub struct Message {
     pub reply_count: u32,
     #[specta(type = Option<specta_typescript::Number>)]
     pub last_reply_at: Option<TimestampMs>,
+    /// Files I attached.
+    pub attachments: Vec<Attachment>,
+    /// For an agent's reply to a scheduled job: the job, and its title when it ran.
+    pub schedule_id: Option<String>,
+    pub schedule_title: Option<String>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
@@ -203,6 +221,11 @@ pub struct Agent {
     pub model: Option<String>,
     /// Another account of the same provider to switch to while `account_id` is at its usage limit.
     pub fallback_account_id: Option<String>,
+    /// One emoji shown for the agent; `None` shows the default robot.
+    pub avatar: Option<String>,
+    /// One of [`AVATAR_COLORS`]; `None` is the default.
+    pub color: Option<String>,
+    pub tools: AgentTools,
     #[specta(type = specta_typescript::Number)]
     pub created_at: TimestampMs,
 }

@@ -1194,6 +1194,7 @@ dependencies = [
 name = "goni-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
  "specta",
@@ -1220,6 +1221,7 @@ dependencies = [
 name = "goni-store"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "goni-core",
  "rusqlite",
  "serde_json",

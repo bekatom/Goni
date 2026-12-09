@@ -14,34 +14,28 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { commands } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { usageLimitText } from "@/lib/format";
+import { renderMarkdown } from "@/lib/markdown";
 import type { Message, PermissionRequest, ToolStep } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";
 
-/** Message text with @mentions of known agents highlighted. */
+function openLink(url: string) {
+  commands.openMessageLink(url).catch((e) => useApp.getState().setError(errorMessage(e)));
+}
+
+/** Message text, rendered as Markdown, with @mentions of known agents highlighted. */
 export function MessageBody({ body, agentNames }: { body: string; agentNames: Set<string> }) {
-  const parts: ReactNode[] = [];
-  const pattern = /(^|[^\w.@-])@([a-z][a-z0-9_-]{1,31})/gi;
-  let last = 0;
-  for (const match of body.matchAll(pattern)) {
-    const name = match[2]?.toLowerCase() ?? "";
-    const start = (match.index ?? 0) + (match[1]?.length ?? 0);
-    if (!agentNames.has(name)) continue;
-    parts.push(body.slice(last, start));
-    parts.push(
-      <span key={start} className="rounded bg-primary-soft px-0.5 font-medium text-primary">
-        @{match[2]}
-      </span>,
-    );
-    last = start + 1 + (match[2]?.length ?? 0);
-  }
-  parts.push(body.slice(last));
-  return <p className="text-[14px] leading-[1.45rem] break-words whitespace-pre-wrap">{parts}</p>;
+  const content = useMemo(
+    () => renderMarkdown(body, { mentions: agentNames, onLink: openLink }),
+    [body, agentNames],
+  );
+  return <div className="text-[14px] leading-[1.45rem] break-words">{content}</div>;
 }
 
 const stepIcons: Record<string, ReactNode> = {

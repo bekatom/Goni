@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { commands, events } from "@/bindings";
+import { type AgentForm_Deserialize, commands, events } from "@/bindings";
 import type { Account, AccountStatus, Agent, ModelChoice, Provider, RuntimeStatus } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
@@ -44,17 +44,7 @@ type WorkspaceState = {
   signOut: (id: string) => Promise<void>;
   installAdapter: (provider: Provider) => Promise<void>;
   loadModels: (accountId: string, refresh?: boolean) => Promise<void>;
-  saveAgent: (
-    id: string | null,
-    fields: {
-      name: string;
-      accountId: string;
-      instructions: string;
-      workingDir: string;
-      model: string;
-      fallbackAccountId: string;
-    },
-  ) => Promise<Agent>;
+  saveAgent: (id: string | null, fields: AgentForm_Deserialize) => Promise<Agent>;
   deleteAgent: (id: string) => Promise<void>;
 };
 
@@ -195,10 +185,8 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
     }
   },
 
-  async saveAgent(id, { name, accountId, instructions, workingDir, model, fallbackAccountId }) {
-    const agent = id
-      ? await commands.updateAgent(id, name, accountId, instructions, workingDir, model, fallbackAccountId)
-      : await commands.createAgent(name, accountId, instructions, workingDir, model, fallbackAccountId);
+  async saveAgent(id, fields) {
+    const agent = id ? await commands.updateAgent(id, fields) : await commands.createAgent(fields);
     set((s) => ({ agents: [...s.agents.filter((a) => a.id !== agent.id), agent].sort(byName) }));
     return agent;
   },

@@ -9,7 +9,9 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	listRooms: (options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize[]>("list_rooms", undefined, options),
-	createRoom: (name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("create_room", { name, topic }, options),
+	createRoom: (name: string, topic: string, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("create_room", { name, topic, agentIds }, options),
+	/**  Sets which agents are in a room; only they can be started there. */
+	setRoomAgents: (id: string, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("set_room_agents", { id, agentIds }, options),
 	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("update_room", { id, name, topic }, options),
 	deleteRoom: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_room", { id }, options),
 	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_messages", { roomId, before, limit }, options),
@@ -17,10 +19,25 @@ export const commands = {
 	 *  Posts a message as me (to the room's timeline, or to a thread), and starts the agents it is
 	 *  for: those it @mentions, or the agent of a DM.
 	 */
-	postMessage: (roomId: string, body: string, threadId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId }, options),
+	postMessage: (roomId: string, body: string, threadId: string | null, attachmentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId, attachmentIds }, options),
 	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit_Serialize[]>("search_messages", { query }, options),
 	/**  Tries a failed reply again: the failed card goes and the agent answers afresh. */
 	retryMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_message", { id }, options),
+	/**
+	 *  Deletes a message, with the replies of a thread it started and its files. Not while an
+	 *  agent is writing it or replying in its thread: stop the agent first.
+	 */
+	deleteMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_message", { id }, options),
+	/**  Keeps a file I am attaching (sent as base64) until the message goes out. */
+	stageAttachment: (name: string, mime: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<Attachment>("stage_attachment", { name, mime, data }, options),
+	/**  Removes a file I attached and then took off before sending. */
+	discardAttachment: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_attachment", { id }, options),
+	/**  An attached image as a `data:` URL, for its thumbnail. */
+	attachmentPreview: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("attachment_preview", { id }, options),
+	/**  Opens an attached file in its default app. */
+	openAttachment: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_attachment", { id }, options),
+	/**  Opens a link from a message in the default browser (or mail app for mailto: links). */
+	openMessageLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_message_link", { url }, options),
 	/**  A thread: the message that started it, then its replies. */
 	listThread: (threadId: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_thread", { threadId }, options),
 	/**  The direct-message room with an agent, created the first time. */
@@ -69,9 +86,9 @@ export const commands = {
 	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize[]>("list_agents", undefined, options),
 	defaultWorkingDir: (options?: InvokeOptions) => __TAURI_INVOKE<string>("default_working_dir", undefined, options),
-	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
-	/**  Saves an agent. Its process restarts with the new settings (and model) on its next run. */
-	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
+	createAgent: (agent: AgentForm_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { agent }, options),
+	/**  Saves an agent. Its process restarts with the new settings (model, tools) on its next run. */
+	updateAgent: (id: string, agent: AgentForm_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, agent }, options),
 	/**  Deletes an agent and stops it. Its messages stay in their rooms; its DM room goes with it. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
 	/**  Memories and suggestions, best matches first when `query` is given. */
@@ -91,6 +108,16 @@ export const commands = {
 	importMemories: (items: ImportItem[], options?: InvokeOptions) => __TAURI_INVOKE<number>("import_memories", { items }, options),
 	/**  Writes my approved memories to the Downloads folder. Returns the file's path. */
 	exportMemories: (format: ExportFormat, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_memories", { format }, options),
+	listSchedules: (options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize[]>("list_schedules", undefined, options),
+	/**  Schedules a job; the agent joins the job's room. */
+	createSchedule: (schedule: ScheduleForm_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize>("create_schedule", { schedule }, options),
+	updateSchedule: (id: string, schedule: ScheduleForm_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize>("update_schedule", { id, schedule }, options),
+	deleteSchedule: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_schedule", { id }, options),
+	/**
+	 *  Runs a job now. A repeating job still runs at its next time (that is always the first one
+	 *  after now); a one-off job is then done.
+	 */
+	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize>("run_schedule_now", { id }, options),
 };
 
 /** Events */
@@ -103,7 +130,9 @@ export const events = {
 	messageDeleted: makeEvent<MessageDeleted_Serialize, MessageDeleted_Deserialize>("message-deleted"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
 	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
+	roomChanged: makeEvent<RoomChanged_Serialize, RoomChanged_Deserialize>("room-changed"),
 	runsChanged: makeEvent<RunsChanged_Serialize, RunsChanged_Deserialize>("runs-changed"),
+	schedulesChanged: makeEvent<SchedulesChanged, SchedulesChanged>("schedules-changed"),
 };
 
 /* Types */
@@ -193,6 +222,74 @@ export type AdapterStatus = {
 /**  An AI member of rooms, bound to one account. */
 export type Agent = Agent_Serialize | Agent_Deserialize;
 
+/**  An agent's settings as the agent dialog sends them. */
+export type AgentForm = AgentForm_Serialize | AgentForm_Deserialize;
+
+/**  An agent's settings as the agent dialog sends them. */
+export type AgentForm_Deserialize = {
+	name: string,
+	accountId: string,
+	instructions: string,
+	workingDir: string,
+	/**  Blank for the account's default. */
+	model: string,
+	/**  Blank for none. */
+	fallbackAccountId: string,
+	/**  One emoji, or blank. */
+	avatar: string,
+	/**  One of Goni's avatar colours, or blank. */
+	color: string,
+	tools: AgentTools_Deserialize,
+};
+
+/**  An agent's settings as the agent dialog sends them. */
+export type AgentForm_Serialize = {
+	name: string,
+	accountId: string,
+	instructions: string,
+	workingDir: string,
+	/**  Blank for the account's default. */
+	model: string,
+	/**  Blank for none. */
+	fallbackAccountId: string,
+	/**  One emoji, or blank. */
+	avatar: string,
+	/**  One of Goni's avatar colours, or blank. */
+	color: string,
+	tools: AgentTools_Serialize,
+};
+
+/**  What an agent may use. Everything is on for a new agent. */
+export type AgentTools = AgentTools_Serialize | AgentTools_Deserialize;
+
+/**  What an agent may use. Everything is on for a new agent. */
+export type AgentTools_Deserialize = {
+	/**  Create, edit and delete files in its working folder. */
+	editFiles?: boolean,
+	/**  Run terminal commands. */
+	runCommands?: boolean,
+	/**  Search and read the web. */
+	web?: boolean,
+	/**  Post in the room and hand work to other agents (Goni's room tools). */
+	handoffs?: boolean,
+	/**  Read and write Goni's shared memory. */
+	memory?: boolean,
+};
+
+/**  What an agent may use. Everything is on for a new agent. */
+export type AgentTools_Serialize = {
+	/**  Create, edit and delete files in its working folder. */
+	editFiles: boolean,
+	/**  Run terminal commands. */
+	runCommands: boolean,
+	/**  Search and read the web. */
+	web: boolean,
+	/**  Post in the room and hand work to other agents (Goni's room tools). */
+	handoffs: boolean,
+	/**  Read and write Goni's shared memory. */
+	memory: boolean,
+};
+
 /**  An AI member of rooms, bound to one account. */
 export type Agent_Deserialize = {
 	id: string,
@@ -207,6 +304,11 @@ export type Agent_Deserialize = {
 	model?: string | null,
 	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
 	fallbackAccountId?: string | null,
+	/**  One emoji shown for the agent; `None` shows the default robot. */
+	avatar?: string | null,
+	/**  One of [`AVATAR_COLORS`]; `None` is the default. */
+	color?: string | null,
+	tools: AgentTools_Deserialize,
 	createdAt: number,
 };
 
@@ -224,7 +326,20 @@ export type Agent_Serialize = {
 	model: string | null,
 	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
 	fallbackAccountId: string | null,
+	/**  One emoji shown for the agent; `None` shows the default robot. */
+	avatar: string | null,
+	/**  One of [`AVATAR_COLORS`]; `None` is the default. */
+	color: string | null,
+	tools: AgentTools_Serialize,
 	createdAt: number,
+};
+
+/**  A file attached to a message. Its bytes stay on disk in Goni's data folder. */
+export type Attachment = {
+	id: string,
+	name: string,
+	mime: string,
+	size: number,
 };
 
 /**  Who wrote a message. Agents arrive in milestone 2. */
@@ -418,6 +533,11 @@ export type Message_Deserialize = {
 	/**  For a message that started a thread: how many replies it has. */
 	replyCount: number,
 	lastReplyAt?: number | null,
+	/**  Files I attached. */
+	attachments: Attachment[],
+	/**  For an agent's reply to a scheduled job: the job, and its title when it ran. */
+	scheduleId?: string | null,
+	scheduleTitle?: string | null,
 };
 
 export type Message_Serialize = {
@@ -441,6 +561,11 @@ export type Message_Serialize = {
 	/**  For a message that started a thread: how many replies it has. */
 	replyCount: number,
 	lastReplyAt: number | null,
+	/**  Files I attached. */
+	attachments: Attachment[],
+	/**  For an agent's reply to a scheduled job: the job, and its title when it ran. */
+	scheduleId: string | null,
+	scheduleTitle: string | null,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -494,7 +619,24 @@ export type Provider =
 /**  A ChatGPT subscription, through OpenAI Codex. */
 "codex";
 
+export type Repeat = 
+/**  On one date. */
+"once" | "daily" | 
+/**  Monday to Friday. */
+"weekdays" | 
+/**  On one day of the week. */
+"weekly";
+
 export type Room = Room_Serialize | Room_Deserialize;
+
+/**  A room changed outside my own edits (an agent was invited by a mention or a schedule). */
+export type RoomChanged = RoomChanged_Serialize | RoomChanged_Deserialize;
+
+/**  A room changed outside my own edits (an agent was invited by a mention or a schedule). */
+export type RoomChanged_Deserialize = Room_Deserialize;
+
+/**  A room changed outside my own edits (an agent was invited by a mention or a schedule). */
+export type RoomChanged_Serialize = Room_Serialize;
 
 export type Room_Deserialize = {
 	id: string,
@@ -505,6 +647,8 @@ export type Room_Deserialize = {
 	lastActivityAt: number,
 	/**  Set for a direct-message room: the one agent I talk to privately there. */
 	dmAgentId?: string | null,
+	/**  The agents invited to the room, who can be started there. Empty for a DM. */
+	agentIds: string[],
 };
 
 export type Room_Serialize = {
@@ -516,6 +660,8 @@ export type Room_Serialize = {
 	lastActivityAt: number,
 	/**  Set for a direct-message room: the one agent I talk to privately there. */
 	dmAgentId: string | null,
+	/**  The agents invited to the room, who can be started there. Empty for a DM. */
+	agentIds: string[],
 };
 
 /**  Which agents are working right now changed. */
@@ -551,6 +697,74 @@ export type RuntimeStatus_Serialize = {
 	nodeProblem: string | null,
 	adapters: AdapterStatus[],
 };
+
+export type Schedule = Schedule_Serialize | Schedule_Deserialize;
+
+/**  What I fill in when scheduling a job. */
+export type ScheduleForm = ScheduleForm_Serialize | ScheduleForm_Deserialize;
+
+/**  What I fill in when scheduling a job. */
+export type ScheduleForm_Deserialize = {
+	agentId: string,
+	/**  A room, or `None` for the agent's direct messages. */
+	roomId?: string | null,
+	title: string,
+	task: string,
+	when: When_Deserialize,
+	enabled: boolean,
+};
+
+/**  What I fill in when scheduling a job. */
+export type ScheduleForm_Serialize = {
+	agentId: string,
+	/**  A room, or `None` for the agent's direct messages. */
+	roomId: string | null,
+	title: string,
+	task: string,
+	when: When_Serialize,
+	enabled: boolean,
+};
+
+export type Schedule_Deserialize = {
+	id: string,
+	agentId: string,
+	/**  Where the agent works: a room, or its DM when `None`. */
+	roomId?: string | null,
+	/**  A short name for the job, shown on the agent's reply. */
+	title: string,
+	/**  What the agent is to do; given to it when the job runs, not posted. */
+	task: string,
+	when: When_Deserialize,
+	enabled: boolean,
+	/**  The next run, or `None` once a one-off job has run (or is turned off). */
+	nextRunAt?: number | null,
+	lastRunAt?: number | null,
+	/**  Why the last run could not start, if it could not. */
+	lastError?: string | null,
+	createdAt: number,
+};
+
+export type Schedule_Serialize = {
+	id: string,
+	agentId: string,
+	/**  Where the agent works: a room, or its DM when `None`. */
+	roomId: string | null,
+	/**  A short name for the job, shown on the agent's reply. */
+	title: string,
+	/**  What the agent is to do; given to it when the job runs, not posted. */
+	task: string,
+	when: When_Serialize,
+	enabled: boolean,
+	/**  The next run, or `None` once a one-off job has run (or is turned off). */
+	nextRunAt: number | null,
+	lastRunAt: number | null,
+	/**  Why the last run could not start, if it could not. */
+	lastError: string | null,
+	createdAt: number,
+};
+
+/**  Scheduled jobs changed (one ran, or could not start). */
+export type SchedulesChanged = null;
 
 /**
  *  A message that matches a search, with an excerpt around the match. The excerpt marks matched
@@ -596,6 +810,31 @@ export type ToolStep = {
 	/**  ACP tool kind: read, edit, delete, move, search, execute, think, fetch, other. */
 	kind: string,
 	status: StepStatus,
+};
+
+/**  When a job runs, in my local time. */
+export type When = When_Serialize | When_Deserialize;
+
+/**  When a job runs, in my local time. */
+export type When_Deserialize = {
+	repeat: Repeat,
+	/**  Time of day, `HH:MM` (24-hour). */
+	time: string,
+	/**  The date of a one-off job, `YYYY-MM-DD`. */
+	date?: string | null,
+	/**  The day of a weekly job: 0 is Monday, 6 is Sunday. */
+	weekday?: number | null,
+};
+
+/**  When a job runs, in my local time. */
+export type When_Serialize = {
+	repeat: Repeat,
+	/**  Time of day, `HH:MM` (24-hour). */
+	time: string,
+	/**  The date of a one-off job, `YYYY-MM-DD`. */
+	date: string | null,
+	/**  The day of a weekly job: 0 is Monday, 6 is Sunday. */
+	weekday: number | null,
 };
 
 /* Tauri Specta runtime */

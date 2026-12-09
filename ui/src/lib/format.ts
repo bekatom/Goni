@@ -38,3 +38,9 @@ export function isSameDay(a: number, b: number): boolean {
 
 /** Consecutive messages by the same author within this gap share one header. */
 export const GROUP_GAP_MS = 5 * 60_000;
+
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} bytes`;
+}

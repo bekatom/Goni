@@ -112,6 +112,55 @@ const STEPS: &[&str] = &[
     CREATE INDEX messages_thread ON messages (thread_id, id) WHERE thread_id IS NOT NULL;
     ALTER TABLE rooms ADD COLUMN dm_agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE;
     CREATE UNIQUE INDEX rooms_dm_agent ON rooms (dm_agent_id) WHERE dm_agent_id IS NOT NULL;",
+    // 8: files attached to messages (staged with no message until it is sent), and agents'
+    // avatars and tool switches.
+    "CREATE TABLE attachments (
+        id          TEXT PRIMARY KEY,
+        message_id  TEXT REFERENCES messages(id) ON DELETE CASCADE,
+        name        TEXT NOT NULL,
+        mime        TEXT NOT NULL,
+        size        INTEGER NOT NULL,
+        path        TEXT NOT NULL,
+        created_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX attachments_message ON attachments (message_id);
+    ALTER TABLE agents ADD COLUMN avatar TEXT;
+    ALTER TABLE agents ADD COLUMN color TEXT;
+    ALTER TABLE agents ADD COLUMN tools TEXT NOT NULL DEFAULT '{}';",
+    // 9: the agents invited to each room (every existing room starts with every agent, as
+    // before), and scheduled jobs.
+    "CREATE TABLE room_members (
+        room_id     TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        agent_id    TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        added_at    INTEGER NOT NULL,
+        PRIMARY KEY (room_id, agent_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX room_members_agent ON room_members (agent_id);
+    INSERT INTO room_members (room_id, agent_id, added_at)
+        SELECT r.id, a.id, r.created_at FROM rooms r, agents a WHERE r.dm_agent_id IS NULL;
+    CREATE TABLE schedules (
+        id          TEXT PRIMARY KEY,
+        agent_id    TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        room_id     TEXT REFERENCES rooms(id) ON DELETE CASCADE,
+        task        TEXT NOT NULL,
+        repeat      TEXT NOT NULL CHECK (repeat IN ('once', 'daily', 'weekdays', 'weekly')),
+        time        TEXT NOT NULL,
+        date        TEXT,
+        weekday     INTEGER,
+        enabled     INTEGER NOT NULL DEFAULT 1,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_error  TEXT,
+        created_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX schedules_next_run ON schedules (next_run_at) WHERE enabled = 1;",
+    // 10: job titles (jobs from before take their task's start), and which job an agent's reply
+    // answers, with the job's title then.
+    "ALTER TABLE schedules ADD COLUMN title TEXT NOT NULL DEFAULT '';
+    UPDATE schedules SET title = substr(
+        CASE WHEN instr(task, char(10)) > 0 THEN substr(task, 1, instr(task, char(10)) - 1) ELSE task END, 1, 80);
+    ALTER TABLE messages ADD COLUMN schedule_id TEXT REFERENCES schedules(id) ON DELETE SET NULL;
+    ALTER TABLE messages ADD COLUMN schedule_title TEXT;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

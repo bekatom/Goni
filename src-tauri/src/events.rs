@@ -1,6 +1,6 @@
 //! Events the Rust side pushes to the UI. Typed in `ui/src/bindings.ts` as `events.*`.
 
-use goni_core::{Message, PermissionRequest, Provider};
+use goni_core::{Message, PermissionRequest, Provider, Room};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
@@ -77,3 +77,11 @@ pub struct ActiveRun {
     /// Set when the run is in a thread.
     pub thread_id: Option<String>,
 }
+
+/// A room changed outside my own edits (an agent was invited by a mention or a schedule).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct RoomChanged(pub Room);
+
+/// Scheduled jobs changed (one ran, or could not start).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct SchedulesChanged;

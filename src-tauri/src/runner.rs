@@ -1,24 +1,26 @@
 //! Turns @mentions into agent runs: one run at a time per agent and conversation (a room's
 //! timeline, or one thread), a reply message that streams into it, permission cards, and stopping.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentSpec, McpServer, Outcome, RunEvent};
+use goni_agents::pool::{AgentSpec, McpServer, Outcome, PromptPart, RunEvent};
 use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::mpsc;
 
 use crate::events::{
-    AccountLimitChanged, ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RunsChanged,
+    AccountLimitChanged, ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RoomChanged, RunsChanged,
 };
 use crate::state::{AppState, account_config, expand_home, with_store};
 
 /// How many unseen room messages an agent gets with each prompt.
 const CONTEXT_LIMIT: u32 = 30;
+/// The Codex adapter's starting permission mode.
+const CODEX_INITIAL_MODE: &str = "INITIAL_AGENT_MODE";
 /// Turns off Claude Code's built-in memory files for Goni's Claude agents.
 const DISABLE_CLAUDE_MEMORY: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 /// How many of the newest context messages pick the relevant memories.
@@ -72,8 +74,18 @@ struct RunsInner {
     permissions: HashMap<String, PermissionRequest>,
 }
 
+/// A scheduled job to do in a run: given to the agent as its task, not posted in the room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobTask {
+    pub schedule_id: String,
+    pub title: String,
+    pub task: String,
+}
+
 struct ActiveRunState {
     message_id: Option<String>,
+    /// Scheduled jobs waiting for this slot; each run takes the first.
+    jobs: VecDeque<JobTask>,
     /// Hand-offs that led to this run (0 when I started it).
     hops: u32,
     /// Mentioned again while running: run once more with the new messages when this one ends,
@@ -111,15 +123,22 @@ impl Runs {
 
     /// Claims the (agent, conversation) slot for a run `hops` hand-offs deep. False when a run is already
     /// going there (it is then asked to run again when it ends).
-    fn claim(&self, agent_id: &str, conv: &Conv, hops: u32) -> bool {
+    fn claim(&self, agent_id: &str, conv: &Conv, hops: u32, jobs: VecDeque<JobTask>) -> bool {
         let Ok(mut inner) = self.inner.lock() else { return false };
         let key = (agent_id.to_owned(), conv.clone());
         if let Some(run) = inner.active.get_mut(&key) {
             run.again = Some(run.again.map_or(hops, |again| again.min(hops)));
+            run.jobs.extend(jobs);
             return false;
         }
-        inner.active.insert(key, ActiveRunState { message_id: None, hops, again: None });
+        inner.active.insert(key, ActiveRunState { message_id: None, jobs, hops, again: None });
         true
+    }
+
+    /// The next scheduled job for the run going in (agent, conversation), if one waits.
+    fn take_job(&self, agent_id: &str, conv: &Conv) -> Option<JobTask> {
+        let mut inner = self.inner.lock().ok()?;
+        inner.active.get_mut(&(agent_id.to_owned(), conv.clone()))?.jobs.pop_front()
     }
 
     /// The hops of the run going in (agent, conversation), if one is.
@@ -136,21 +155,19 @@ impl Runs {
         }
     }
 
-    /// Releases the slot; the hops to run again at, if it should.
-    fn release(&self, agent_id: &str, conv: &Conv) -> Option<u32> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|mut inner| inner.active.remove(&(agent_id.to_owned(), conv.clone())))
-            .and_then(|run| run.again)
+    /// Releases the slot; the hops to run again at, and the jobs still waiting, if it should.
+    fn release(&self, agent_id: &str, conv: &Conv) -> Option<(u32, VecDeque<JobTask>)> {
+        let run = self.inner.lock().ok()?.active.remove(&(agent_id.to_owned(), conv.clone()))?;
+        run.again.map(|hops| (hops, run.jobs))
     }
 
-    /// Stops a queued re-run, so stopping really stops.
+    /// Stops a queued re-run (and waiting jobs), so stopping really stops.
     fn clear_again(&self, agent_id: &str, conv: &Conv) {
         if let Ok(mut inner) = self.inner.lock()
             && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), conv.clone()))
         {
             run.again = None;
+            run.jobs.clear();
         }
     }
 
@@ -179,7 +196,8 @@ fn emit_runs(app: &AppHandle, runs: &Runs) {
 }
 
 /// Starts runs for a message I wrote, a new chain 0 hand-offs deep: in a DM, the DM's agent; in
-/// a room, every agent it @mentions. They answer where I wrote it (the timeline or the thread).
+/// a room, every agent it @mentions. Mentioning an agent that is not in the room invites it.
+/// They answer where I wrote it (the timeline or the thread).
 pub async fn on_my_message(app: &AppHandle, message: &Message) {
     let state = app.state::<AppState>();
     let room_id = message.room_id.clone();
@@ -191,7 +209,18 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
         Some(agent_id) => vec![agent_id.clone()],
         None => {
             let names = goni_core::mentions(&message.body);
-            agents.into_iter().filter(|a| names.contains(&a.name)).map(|a| a.id).collect()
+            let mentioned: Vec<String> = agents.into_iter().filter(|a| names.contains(&a.name)).map(|a| a.id).collect();
+            let invited: Vec<String> = mentioned.iter().filter(|id| !room.has_agent(id)).cloned().collect();
+            if !invited.is_empty() {
+                let room_id = room.id.clone();
+                match with_store(&state.store, move |s| s.add_room_agents(&room_id, &invited)).await {
+                    Ok(room) => {
+                        let _ = RoomChanged(room).emit(app);
+                    }
+                    Err(error) => tracing::warn!("could not invite agents: {}", error.message),
+                }
+            }
+            mentioned
         }
     };
     for agent_id in targets {
@@ -202,8 +231,17 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
 /// Starts a run of `agent_id` in a conversation, `hops` hand-offs deep, unless one is going
 /// there (then it runs again after).
 pub fn start(app: AppHandle, agent_id: String, conv: Conv, hops: u32) {
+    start_with(app, agent_id, conv, hops, None);
+}
+
+/// Starts a run that does a scheduled job; after the run going there, if there is one.
+pub fn start_job(app: AppHandle, agent_id: String, conv: Conv, job: JobTask) {
+    start_with(app, agent_id, conv, 0, Some(job));
+}
+
+fn start_with(app: AppHandle, agent_id: String, conv: Conv, hops: u32, job: Option<JobTask>) {
     let state = app.state::<AppState>();
-    if !state.runs.claim(&agent_id, &conv, hops) {
+    if !state.runs.claim(&agent_id, &conv, hops, job.into_iter().collect()) {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -212,9 +250,9 @@ pub fn start(app: AppHandle, agent_id: String, conv: Conv, hops: u32) {
             let state = app.state::<AppState>();
             let again = state.runs.release(&agent_id, &conv);
             emit_runs(&app, &state.runs);
-            match again {
-                Some(hops) if state.runs.claim(&agent_id, &conv, hops) => {}
-                _ => break,
+            let Some((hops, jobs)) = again else { break };
+            if !state.runs.claim(&agent_id, &conv, hops, jobs) {
+                break;
             }
         }
     });
@@ -245,6 +283,8 @@ pub fn respond_permission(app: &AppHandle, permission_id: &str, option_id: Optio
 async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     let state = app.state::<AppState>();
     let store = Arc::clone(&state.store);
+    let job = state.runs.take_job(agent_id, conv);
+    let job_db = job.clone();
     let (agent_id_owned, room_id_owned, thread_id) =
         (agent_id.to_owned(), conv.room_id.clone(), conv.thread_id.clone());
     let loaded = with_store(&store, move |s| {
@@ -259,11 +299,15 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             context.iter().rev().take(MEMORY_ABOUT_MESSAGES).map(|m| m.body.as_str()).collect::<Vec<_>>().join("\n");
         let (pinned, relevant) = s.memories_for_context(&agent_id_owned, &room_id_owned, &about, MEMORY_RELEVANT)?;
         let memories = goni_core::pick_for_context(pinned, relevant, goni_core::MEMORY_CONTEXT_CHARS);
-        let reply = s.start_agent_message(&room_id_owned, &agent_id_owned, thread_id.as_deref())?;
-        Ok((agent, account, fallback, room, context, agents, memories, reply))
+        let with_files: Vec<&str> =
+            context.iter().filter(|m| !m.attachments.is_empty()).map(|m| m.id.as_str()).collect();
+        let files = s.attachments_of(&with_files)?;
+        let schedule = job_db.as_ref().map(|j| (j.schedule_id.as_str(), j.title.as_str()));
+        let reply = s.start_agent_message_for(&room_id_owned, &agent_id_owned, thread_id.as_deref(), schedule)?;
+        Ok((agent, account, fallback, room, context, agents, memories, files, reply))
     })
     .await;
-    let Ok((agent, account, fallback, room, context, agents, memories, reply)) = loaded else {
+    let Ok((agent, account, fallback, room, context, agents, memories, files, reply)) = loaded else {
         tracing::warn!("could not start a run: agent, account or room is gone");
         return;
     };
@@ -271,8 +315,10 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     let _ = MessageChanged(reply.clone()).emit(app);
     emit_runs(app, &state.runs);
 
-    let prompt = build_prompt(&agent, &room, conv.thread_id.is_some(), &context, &agents, &memories);
-    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, conv).into_iter().collect();
+    let text = build_prompt(&agent, &room, conv.thread_id.is_some(), &context, &agents, &memories, job.as_ref());
+    let mut prompt = vec![PromptPart::Text(text)];
+    prompt.extend(attachment_parts(&files).await);
+    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, &agent.tools, conv).into_iter().collect();
     let session_key = conv.session_key();
     let accounts = account_order(&state.limits, account, fallback, goni_store::now_ms());
     for (i, account) in accounts.iter().enumerate() {
@@ -325,6 +371,50 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
         finish(app, &reply.id, body, steps, status, error).await;
         return;
     }
+}
+
+/// What an agent gets for each attached file: images as images, small text files with their
+/// text, anything else as a link to the file on disk that it can open with its own tools.
+async fn attachment_parts(files: &[goni_store::AttachmentFile]) -> Vec<PromptPart> {
+    let mut parts = Vec::new();
+    for file in files {
+        let a = &file.attachment;
+        let size = usize::try_from(a.size).unwrap_or(usize::MAX);
+        let uri = file_uri(&file.path);
+        if a.is_image() && size <= goni_core::IMAGE_FOR_AGENT_MAX_BYTES {
+            if let Ok(bytes) = tokio::fs::read(&file.path).await {
+                parts.push(PromptPart::Image { mime: a.mime.clone(), data: goni_core::base64_encode(&bytes) });
+                continue;
+            }
+        } else if size <= goni_core::TEXT_FOR_AGENT_MAX_BYTES
+            && !a.mime.starts_with("image/")
+            && let Ok(bytes) = tokio::fs::read(&file.path).await
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            parts.push(PromptPart::File { uri, mime: a.mime.clone(), text });
+            continue;
+        }
+        parts.push(PromptPart::Link {
+            uri: file_uri(&file.path),
+            name: a.name.clone(),
+            mime: a.mime.clone(),
+            size: a.size,
+        });
+    }
+    parts
+}
+
+/// A `file://` URI for a path, with characters that URIs reserve escaped.
+fn file_uri(path: &std::path::Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
 }
 
 /// The accounts to try, in order: the agent's own, then its fallback; any at its usage limit go
@@ -453,7 +543,12 @@ async fn finish(
 
 /// The `room` MCP server for an agent's session in a room: this executable in MCP mode, told how
 /// to reach the bridge. `None` (agents then work without room tools) if either is unavailable.
-fn room_tools_server(state: &AppState, agent_id: &str, conv: &Conv) -> Option<McpServer> {
+fn room_tools_server(
+    state: &AppState,
+    agent_id: &str,
+    tools: &goni_core::AgentTools,
+    conv: &Conv,
+) -> Option<McpServer> {
     let bridge = state.bridge.get()?;
     let command = match std::env::current_exe() {
         Ok(path) => path,
@@ -462,12 +557,16 @@ fn room_tools_server(state: &AppState, agent_id: &str, conv: &Conv) -> Option<Mc
             return None;
         }
     };
-    Some(McpServer {
-        name: goni_mcp::SERVER_NAME.to_owned(),
-        command,
-        args: vec![crate::MCP_FLAG.to_owned()],
-        env: bridge.server_env(conv.mcp_session(agent_id)),
-    })
+    let groups: Vec<&str> = [(tools.handoffs, goni_mcp::ROOM_TOOLS), (tools.memory, goni_mcp::MEMORY_TOOLS)]
+        .into_iter()
+        .filter_map(|(on, group)| on.then_some(group))
+        .collect();
+    if groups.is_empty() {
+        return None;
+    }
+    let mut env = bridge.server_env(conv.mcp_session(agent_id));
+    env.push((goni_mcp::TOOLS_ENV.to_owned(), groups.join(",")));
+    Some(McpServer { name: goni_mcp::SERVER_NAME.to_owned(), command, args: vec![crate::MCP_FLAG.to_owned()], env })
 }
 
 fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
@@ -482,6 +581,10 @@ fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> 
         // shared memory replaces it.
         env.push((DISABLE_CLAUDE_MEMORY.to_owned(), "1".into()));
     }
+    if account.provider == goni_core::Provider::Codex && agent.tools.restricts_own_tools() {
+        // Codex then asks before editing files or using the network, and Goni turns down what is off.
+        env.push((CODEX_INITIAL_MODE.to_owned(), "read-only".into()));
+    }
     Ok(AgentSpec {
         agent_id: agent.id.clone(),
         provider: account.provider,
@@ -489,6 +592,7 @@ fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> 
         cwd,
         system_prompt: system_prompt(agent),
         model: agent.model.clone(),
+        tools: agent.tools,
     })
 }
 
@@ -497,27 +601,43 @@ fn system_prompt(agent: &Agent) -> String {
     let mut prompt = format!(
         "You are @{name}, an AI agent in Goni, a desktop workspace where a person and AI agents work \
          together in rooms. Each prompt gives you the room messages you have not seen yet; messages \
-         from the person are marked \"You\". Your reply is posted in the room as one chat message, so \
-         write it for the room, in Markdown, and keep it focused. Your working folder is {dir}.\n\n\
-         You can hand work to the other agents in the room: call the room_post tool (from the goni \
-         MCP server) with a message that @mentions them, for example \"@reviewer please check \
-         this\". They start when you post and see the room. Mentions in your reply do not start \
-         anyone. Hand off only when it helps the person; room_members lists the agents.\n\n\
-         Goni keeps a memory shared by every agent, Claude and ChatGPT alike; each prompt shows the \
-         parts that matter now. When you learn something lasting about the person, their \
-         preferences or their projects, save it with Goni's memory_add tool (one fact per call; they \
-         approve it), never in memory files or notes of your own, which the other agents cannot see. \
-         Correct or remove outdated memories with memory_update and memory_forget, and use \
-         memory_search before asking something they may have said before. Never save secrets.",
+         from the person are marked \"You\". Files they attach come with the prompt. Your reply is \
+         posted in the room as one chat message, so write it for the room, in Markdown, and keep it \
+         focused. Your working folder is {dir}.",
         name = agent.name,
         dir = agent.working_dir,
     );
+    let off = agent.tools.off_sentence();
+    if !off.is_empty() {
+        prompt.push(' ');
+        prompt.push_str(&off);
+    }
+    if agent.tools.handoffs {
+        prompt.push_str(HANDOFF_GUIDE);
+    }
+    if agent.tools.memory {
+        prompt.push_str(MEMORY_GUIDE);
+    }
     if !agent.instructions.trim().is_empty() {
         prompt.push_str("\n\nInstructions from the person for you:\n");
         prompt.push_str(agent.instructions.trim());
     }
     prompt
 }
+
+const HANDOFF_GUIDE: &str = "\n\n\
+         You can hand work to the other agents in the room: call the room_post tool (from the goni \
+         MCP server) with a message that @mentions them, for example \"@reviewer please check \
+         this\". They start when you post and see the room. Mentions in your reply do not start \
+         anyone. Hand off only when it helps the person; room_members lists the agents.";
+
+const MEMORY_GUIDE: &str = "\n\n\
+         Goni keeps a memory shared by every agent, Claude and ChatGPT alike; each prompt shows the \
+         parts that matter now. When you learn something lasting about the person, their \
+         preferences or their projects, save it with Goni's memory_add tool (one fact per call; they \
+         approve it), never in memory files or notes of your own, which the other agents cannot see. \
+         Correct or remove outdated memories with memory_update and memory_forget, and use \
+         memory_search before asking something they may have said before. Never save secrets.";
 
 pub fn build_prompt(
     agent: &Agent,
@@ -526,6 +646,7 @@ pub fn build_prompt(
     context: &[Message],
     agents: &[Agent],
     memories: &[goni_core::Memory],
+    job: Option<&JobTask>,
 ) -> String {
     let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
     let mut prompt = if room.dm_agent_id.is_some() {
@@ -537,7 +658,11 @@ pub fn build_prompt(
         if !room.topic.is_empty() {
             header.push_str(&format!(" ({})", room.topic));
         }
-        let others: Vec<String> = agents.iter().filter(|a| a.id != agent.id).map(|a| format!("@{}", a.name)).collect();
+        let others: Vec<String> = agents
+            .iter()
+            .filter(|a| a.id != agent.id && room.has_agent(&a.id))
+            .map(|a| format!("@{}", a.name))
+            .collect();
         if !others.is_empty() {
             header.push_str(&format!("\nOther agents here: {}", others.join(", ")));
         }
@@ -555,16 +680,36 @@ pub fn build_prompt(
             prompt.push_str(&format!("\n- [{}] {}", memory.id, memory.text.replace('\n', " ")));
         }
     }
-    prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
+    if !context.is_empty() || job.is_none() {
+        prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
+    }
     for message in context {
         let who = match &message.author {
             Author::Me => "You".to_owned(),
             Author::Agent { id } => format!("@{}", names.get(id.as_str()).copied().unwrap_or("agent")),
         };
         prompt.push_str(&format!("\n--- {who} ---\n{}\n", message.body.trim()));
+        for file in &message.attachments {
+            prompt.push_str(&format!("[Attached: {} ({}, {})]\n", file.name, file.mime, human_size(file.size)));
+        }
     }
-    prompt.push_str(&format!("\nReply as @{} to what is addressed to you.", agent.name));
+    match job {
+        Some(job) => prompt.push_str(&format!(
+            "\n\nScheduled task \"{}\": the person set this up to run now. It is not a message in the \
+             conversation, and they will see only your reply.\n\n{}\n\nReply as @{} with the result of this task.",
+            job.title, job.task, agent.name
+        )),
+        None => prompt.push_str(&format!("\nReply as @{} to what is addressed to you.", agent.name)),
+    }
     prompt
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1024 * 1024 => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+        b if b >= 1024 => format!("{} KB", b / 1024),
+        b => format!("{b} bytes"),
+    }
 }
 
 fn stop_reason_text(reason: &str) -> String {
@@ -601,6 +746,9 @@ mod tests {
             working_dir: "~/Goni".into(),
             model: None,
             fallback_account_id: None,
+            avatar: None,
+            color: None,
+            tools: goni_core::AgentTools::default(),
             created_at: 0,
         }
     }
@@ -620,7 +768,44 @@ mod tests {
             thread_id: None,
             reply_count: 0,
             last_reply_at: None,
+            attachments: vec![],
+            schedule_id: None,
+            schedule_title: None,
         }
+    }
+
+    #[test]
+    fn a_scheduled_task_is_given_as_the_task_not_as_a_message() {
+        let claude = agent("a1", "claude");
+        let room = Room {
+            id: "r".into(),
+            name: "dev".into(),
+            topic: String::new(),
+            created_at: 0,
+            last_activity_at: 0,
+            dm_agent_id: None,
+            agent_ids: vec!["a1".into()],
+        };
+        let job = JobTask { schedule_id: "s1".into(), title: "PR review".into(), task: "Review open PRs.".into() };
+        let prompt = build_prompt(&claude, &room, false, &[], std::slice::from_ref(&claude), &[], Some(&job));
+        assert!(!prompt.contains("New messages"));
+        assert!(prompt.contains("Scheduled task \"PR review\""));
+        assert!(prompt.ends_with("Review open PRs.\n\nReply as @claude with the result of this task."));
+    }
+
+    #[test]
+    fn waiting_jobs_survive_a_re_run() {
+        let runs = Runs::default();
+        let conv = Conv::new("r", None);
+        let job = |id: &str| JobTask { schedule_id: id.into(), title: id.into(), task: "t".into() };
+        assert!(runs.claim("a1", &conv, 0, VecDeque::from([job("s1")])));
+        // The agent is busy here: a second job waits for the next run.
+        assert!(!runs.claim("a1", &conv, 0, VecDeque::from([job("s2")])));
+        assert_eq!(runs.take_job("a1", &conv), Some(job("s1")));
+        let (hops, jobs) = runs.release("a1", &conv).unwrap();
+        assert!(runs.claim("a1", &conv, hops, jobs));
+        assert_eq!(runs.take_job("a1", &conv), Some(job("s2")));
+        assert_eq!(runs.take_job("a1", &conv), None);
     }
 
     #[test]
@@ -634,13 +819,16 @@ mod tests {
             created_at: 0,
             last_activity_at: 0,
             dm_agent_id: None,
+            agent_ids: vec!["a1".into(), "a2".into()],
         };
         let context = [
             message(Author::Me, "@claude draft the notes"),
             message(Author::Agent { id: "a2".into() }, "I can check them after"),
         ];
-        let prompt = build_prompt(&claude, &room, false, &context, &[claude.clone(), reviewer], &[]);
-        assert!(prompt.starts_with("Room: #release (v0.2)\nOther agents here: @reviewer"));
+        // @writer is not in the room, so it is not offered.
+        let agents = [claude.clone(), reviewer, agent("a3", "writer")];
+        let prompt = build_prompt(&claude, &room, false, &context, &agents, &[], None);
+        assert!(prompt.starts_with("Room: #release (v0.2)\nOther agents here: @reviewer\n"));
         assert!(prompt.contains("--- You ---\n@claude draft the notes"));
         assert!(prompt.contains("--- @reviewer ---\nI can check them after"));
         assert!(prompt.ends_with("Reply as @claude to what is addressed to you."));
@@ -656,6 +844,7 @@ mod tests {
             created_at: 0,
             last_activity_at: 0,
             dm_agent_id: None,
+            agent_ids: vec![],
         };
         let memory = goni_core::Memory {
             id: "m1".into(),
@@ -672,10 +861,10 @@ mod tests {
             updated_at: 0,
         };
         let context = [message(Author::Me, "@claude install deps")];
-        let prompt = build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[memory]);
+        let prompt = build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[memory], None);
         assert!(prompt.contains("Shared memory (what Goni remembers; id in brackets, memory_search finds more):\n- [m1] Uses pnpm, not npm\n\nNew messages"));
         assert!(
-            !build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[])
+            !build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[], None)
                 .contains("Shared memory")
         );
     }
@@ -692,13 +881,13 @@ mod tests {
     fn runs_claim_once_and_rerun_when_mentioned_again() {
         let runs = Runs::default();
         let r = Conv::new("r", None);
-        assert!(runs.claim("a", &r, 2));
+        assert!(runs.claim("a", &r, 2, VecDeque::new()));
         assert_eq!(runs.hops("a", &r), Some(2));
-        assert!(!runs.claim("a", &r, 3));
-        assert_eq!(runs.release("a", &r), Some(3), "mentioned while running, so it runs again");
-        assert!(runs.claim("a", &r, 0));
+        assert!(!runs.claim("a", &r, 3, VecDeque::new()));
+        assert_eq!(runs.release("a", &r).map(|(hops, _)| hops), Some(3), "mentioned while running, so it runs again");
+        assert!(runs.claim("a", &r, 0, VecDeque::new()));
         runs.clear_again("a", &r);
-        assert_eq!(runs.release("a", &r), None);
+        assert_eq!(runs.release("a", &r).map(|(hops, _)| hops), None);
         assert_eq!(runs.hops("a", &r), None);
     }
 
@@ -706,19 +895,22 @@ mod tests {
     fn my_mention_during_a_chain_resets_the_rerun() {
         let runs = Runs::default();
         let r = Conv::new("r", None);
-        assert!(runs.claim("a", &r, 4));
-        assert!(!runs.claim("a", &r, 5));
-        assert!(!runs.claim("a", &r, 0));
-        assert!(!runs.claim("a", &r, 6));
-        assert_eq!(runs.release("a", &r), Some(0));
+        assert!(runs.claim("a", &r, 4, VecDeque::new()));
+        assert!(!runs.claim("a", &r, 5, VecDeque::new()));
+        assert!(!runs.claim("a", &r, 0, VecDeque::new()));
+        assert!(!runs.claim("a", &r, 6, VecDeque::new()));
+        assert_eq!(runs.release("a", &r).map(|(hops, _)| hops), Some(0));
     }
 
     #[test]
     fn a_thread_is_its_own_conversation() {
         let runs = Runs::default();
         let (room, thread) = (Conv::new("r", None), Conv::new("r", Some("t")));
-        assert!(runs.claim("a", &room, 0));
-        assert!(runs.claim("a", &thread, 0), "the same agent can work in the room and a thread at once");
+        assert!(runs.claim("a", &room, 0, VecDeque::new()));
+        assert!(
+            runs.claim("a", &thread, 0, VecDeque::new()),
+            "the same agent can work in the room and a thread at once"
+        );
         assert_eq!(runs.in_room("r").len(), 2);
         assert_eq!(thread.session_key(), "r/t");
         assert_eq!(room.session_key(), "r");
@@ -767,12 +959,48 @@ mod tests {
             created_at: 0,
             last_activity_at: 0,
             dm_agent_id: Some("a1".into()),
+            agent_ids: vec![],
         };
         let context = [message(Author::Me, "hi")];
-        let prompt = build_prompt(&claude, &dm, false, &context, &[claude.clone(), agent("a2", "gpt")], &[]);
+        let prompt = build_prompt(&claude, &dm, false, &context, &[claude.clone(), agent("a2", "gpt")], &[], None);
         assert!(prompt.starts_with("Direct messages"));
         assert!(!prompt.contains("@gpt"));
         let room = Room { dm_agent_id: None, name: "dev".into(), ..dm };
-        assert!(build_prompt(&claude, &room, true, &context, &[], &[]).contains("You are in a thread"));
+        assert!(build_prompt(&claude, &room, true, &context, &[], &[], None).contains("You are in a thread"));
+    }
+
+    #[test]
+    fn tools_shape_the_system_prompt() {
+        let mut a = agent("a1", "claude");
+        let full = system_prompt(&a);
+        assert!(full.contains("room_post") && full.contains("memory_add"));
+        a.tools = goni_core::AgentTools { handoffs: false, memory: false, run_commands: false, ..a.tools };
+        let limited = system_prompt(&a);
+        assert!(!limited.contains("room_post") && !limited.contains("memory_add"));
+        assert!(limited.contains("do not run terminal commands"));
+    }
+
+    #[test]
+    fn attachments_are_named_in_the_prompt_and_linked_safely() {
+        let claude = agent("a1", "claude");
+        let room = Room {
+            id: "r".into(),
+            name: "dev".into(),
+            topic: String::new(),
+            created_at: 0,
+            last_activity_at: 0,
+            dm_agent_id: None,
+            agent_ids: vec![],
+        };
+        let mut m = message(Author::Me, "see this");
+        m.attachments = vec![goni_core::Attachment {
+            id: "f1".into(),
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            size: 2048,
+        }];
+        let prompt = build_prompt(&claude, &room, false, &[m], &[], &[], None);
+        assert!(prompt.contains("[Attached: shot.png (image/png, 2 KB)]"));
+        assert_eq!(file_uri(std::path::Path::new("/a b/#1.pdf")), "file:///a%20b/%231.pdf");
     }
 }

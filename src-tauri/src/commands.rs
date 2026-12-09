@@ -19,8 +19,24 @@ pub async fn list_rooms(state: State<'_, AppState>) -> Result<Vec<Room>, Command
 
 #[tauri::command]
 #[specta::specta]
-pub async fn create_room(state: State<'_, AppState>, name: String, topic: String) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.create_room(&name, &topic)).await
+pub async fn create_room(
+    state: State<'_, AppState>,
+    name: String,
+    topic: String,
+    agent_ids: Vec<String>,
+) -> Result<Room, CommandError> {
+    with_store(&state.store, move |s| s.create_room_with(&name, &topic, &agent_ids)).await
+}
+
+/// Sets which agents are in a room; only they can be started there.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_room_agents(
+    state: State<'_, AppState>,
+    id: String,
+    agent_ids: Vec<String>,
+) -> Result<Room, CommandError> {
+    with_store(&state.store, move |s| s.set_room_agents(&id, &agent_ids)).await
 }
 
 #[tauri::command]
@@ -76,9 +92,12 @@ pub async fn post_message(
     room_id: String,
     body: String,
     thread_id: Option<String>,
+    attachment_ids: Vec<String>,
 ) -> Result<Message, CommandError> {
-    let message =
-        with_store(&state.store, move |s| s.post_message(&room_id, &Author::Me, &body, thread_id.as_deref())).await?;
+    let message = with_store(&state.store, move |s| {
+        s.post_message_with(&room_id, &Author::Me, &body, thread_id.as_deref(), &attachment_ids)
+    })
+    .await?;
     let _ = MessageChanged(message.clone()).emit(&app);
     runner::on_my_message(&app, &message).await;
     Ok(message)
@@ -116,7 +135,41 @@ pub async fn retry_message(app: AppHandle, state: State<'_, AppState>, id: Strin
         thread_id: message.thread_id.clone(),
     }
     .emit(&app);
-    runner::start(app, agent_id, conv, 0);
+    // A reply to a scheduled job does that job again, if it still exists.
+    let job = match message.schedule_id.clone() {
+        Some(id) => with_store(&state.store, move |s| s.get_schedule(&id)).await.ok(),
+        None => None,
+    };
+    match job {
+        Some(job) => runner::start_job(
+            app,
+            agent_id,
+            conv,
+            runner::JobTask { schedule_id: job.id, title: job.title, task: job.task },
+        ),
+        None => runner::start(app, agent_id, conv, 0),
+    }
+    Ok(())
+}
+
+/// Deletes a message, with the replies of a thread it started and its files. Not while an
+/// agent is writing it or replying in its thread: stop the agent first.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_message(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    let message = with_store(&state.store, {
+        let id = id.clone();
+        move |s| s.get_message(&id)
+    })
+    .await?;
+    if message.status == MessageStatus::Streaming {
+        return Err(CommandError::invalid("An agent is still writing this message. Stop it first."));
+    }
+    if state.runs.in_room(&message.room_id).iter().any(|(_, conv)| conv.thread_id.as_deref() == Some(id.as_str())) {
+        return Err(CommandError::invalid("An agent is replying in this thread. Stop it first."));
+    }
+    with_store(&state.store, move |s| s.delete_message(&id)).await?;
+    let _ = MessageDeleted { id: message.id, room_id: message.room_id, thread_id: message.thread_id }.emit(&app);
     Ok(())
 }
 

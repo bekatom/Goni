@@ -16,6 +16,11 @@ pub use server::RoomServer;
 pub const ADDR_ENV: &str = "GONI_ROOM_ADDR";
 /// The session's token, in the MCP server's environment.
 pub const TOKEN_ENV: &str = "GONI_ROOM_TOKEN";
+/// Which groups of tools to offer: a comma-separated list of [`ROOM_TOOLS`] and
+/// [`MEMORY_TOOLS`]. Unset offers both.
+pub const TOOLS_ENV: &str = "GONI_TOOLS";
+pub const ROOM_TOOLS: &str = "room";
+pub const MEMORY_TOOLS: &str = "memory";
 /// The MCP server's name as agents see it: tools show up as `room_post` on server `goni`.
 pub const SERVER_NAME: &str = "goni";
 
@@ -33,7 +38,10 @@ pub async fn serve_stdio_from_env() -> Result<(), McpError> {
     use rmcp::ServiceExt;
     let addr = std::env::var(ADDR_ENV).map_err(|_| McpError::MissingEnv(ADDR_ENV))?;
     let token = std::env::var(TOKEN_ENV).map_err(|_| McpError::MissingEnv(TOKEN_ENV))?;
+    let groups = std::env::var(TOOLS_ENV).ok();
+    let has = |group: &str| groups.as_deref().is_none_or(|list| list.split(',').any(|g| g.trim() == group));
     let running = RoomServer::new(addr, token)
+        .with_groups(has(ROOM_TOOLS), has(MEMORY_TOOLS))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| McpError::Serve(e.to_string()))?;

@@ -1,7 +1,8 @@
-import { Bot, Hash, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Hash, MoreHorizontal, Pencil, Trash2, UserPlus } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
 import type { Room } from "@/bindings";
+import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Composer } from "@/components/Composer";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
@@ -30,7 +31,7 @@ export function RoomView({ room }: { room: Room }) {
           className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-5"
         >
           {dmAgentName ? (
-            <Bot className="size-4 text-muted-foreground" aria-hidden />
+            <AgentAvatar agent={dmAgent} size="sm" />
           ) : (
             <Hash className="size-4 text-muted-foreground" aria-hidden />
           )}
@@ -46,7 +47,8 @@ export function RoomView({ room }: { room: Room }) {
               {room.topic}
             </p>
           )}
-          <div className="ml-auto">
+          <div className="ml-auto flex items-center gap-1">
+            {!dmAgentName && <RoomMembers room={room} onManage={() => setEditing(true)} />}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <Button
@@ -105,5 +107,36 @@ function MenuItem({
     >
       {children}
     </DropdownMenu.Item>
+  );
+}
+
+/** The agents in a room, as a stack of avatars that opens the room's settings. */
+function RoomMembers({ room, onManage }: { room: Room; onManage: () => void }) {
+  const agents = useWorkspace((s) => s.agents);
+  const members = room.agentIds.flatMap((id) => agents.filter((a) => a.id === id));
+  const shown = members.slice(0, 4);
+  const names = members.map((a) => `@${a.name}`).join(", ");
+  if (members.length === 0) {
+    return (
+      <Button variant="ghost" size="sm" onClick={onManage} title="Invite agents to this room">
+        <UserPlus /> Invite agents
+      </Button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onManage}
+      title={`In this room: ${names}`}
+      className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted-foreground hover:bg-hover hover:text-foreground"
+    >
+      <span className="flex -space-x-1.5">
+        {shown.map((agent) => (
+          <AgentAvatar key={agent.id} agent={agent} size="sm" className="ring-2 ring-background" />
+        ))}
+      </span>
+      {members.length > shown.length && <span>+{members.length - shown.length}</span>}
+      <span className="sr-only">Agents in this room: {names}</span>
+    </button>
   );
 }

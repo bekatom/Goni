@@ -54,7 +54,7 @@ for line in sys.stdin:
         elif "permission" in text:
             next_id += 1; waiting[next_id] = (mid, session)
             send({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {
-                "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`"},
+                "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`", "kind": "execute"},
                 "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
         elif "mcp?" in text:

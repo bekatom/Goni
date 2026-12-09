@@ -63,6 +63,8 @@ async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String
         let unknown = mentioned.iter().filter(|name| !agents.iter().any(|a| &a.name == *name)).collect();
         (found, unknown)
     };
+    // Only agents in the room can be started; the person invites the others.
+    let (targets, outside): (Vec<&Agent>, Vec<&Agent>) = targets.into_iter().partition(|a| room.has_agent(&a.id));
     let note = (blocked && !targets.is_empty()).then(|| blocked_note(settings.max_handoffs));
 
     let (room_id, poster_id, body, note_db, thread_id) =
@@ -93,6 +95,12 @@ async fn post(app: &AppHandle, session: &Session, text: String) -> Result<String
             let place = if conv.thread_id.is_some() { "this thread" } else { "the room" };
             answer.push_str(&format!(" Started {names}; they will reply in {place}."));
         }
+    }
+    if !outside.is_empty() {
+        let names = outside.iter().map(|a| format!("@{}", a.name)).collect::<Vec<_>>().join(", ");
+        answer.push_str(&format!(
+            " {names} did not start: not in this room. Ask the person to invite them if they should help."
+        ));
     }
     if !unknown.is_empty() {
         let names = unknown.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", ");
@@ -134,11 +142,14 @@ async fn read(app: &AppHandle, session: &Session, limit: u32) -> Result<String, 
 
 async fn members(app: &AppHandle, session: &Session) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let (agents, accounts) =
-        with_store(&state.store, |s| Ok((s.list_agents()?, s.list_accounts()?))).await.map_err(|e| e.message)?;
+    let room_id = session.room_id.clone();
+    let (room, agents, accounts) =
+        with_store(&state.store, move |s| Ok((s.get_room(&room_id)?, s.list_agents()?, s.list_accounts()?)))
+            .await
+            .map_err(|e| e.message)?;
     let others: Vec<String> = agents
         .iter()
-        .filter(|a| a.id != session.agent_id)
+        .filter(|a| a.id != session.agent_id && room.agent_ids.contains(&a.id))
         .map(|agent| {
             let provider =
                 accounts.iter().find(|acc| acc.id == agent.account_id).map_or("unknown", |acc| match acc.provider {
@@ -151,9 +162,11 @@ async fn members(app: &AppHandle, session: &Session) -> Result<String, String> {
             format!("- @{} ({provider}, {model}){about}", agent.name)
         })
         .collect();
-    Ok(if others.is_empty() {
-        "You are the only agent. The person can add more in Agents.".to_owned()
+    Ok(if room.dm_agent_id.is_some() {
+        "This is a direct-message conversation: no other agent is here.".to_owned()
+    } else if others.is_empty() {
+        "No other agent is in this room. The person can invite more from the room's header.".to_owned()
     } else {
-        format!("Agents you can hand work to by @mentioning them in room_post:\n{}", others.join("\n"))
+        format!("Agents in this room you can hand work to by @mentioning them in room_post:\n{}", others.join("\n"))
     })
 }

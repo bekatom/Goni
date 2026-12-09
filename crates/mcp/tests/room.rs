@@ -143,3 +143,30 @@ async fn the_server_explains_a_missing_app() {
     assert!(text.contains("not reachable"), "{text}");
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn tool_groups_that_are_off_are_not_offered() {
+    let app = Arc::new(FakeApp::default());
+    let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
+    let token = bridge.token(Session::new("a1", "r1", None));
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, true);
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let client = Client.serve(client_io).await.unwrap();
+    let mut names: Vec<String> = client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into()).collect();
+    names.sort();
+    assert_eq!(names, ["memory_add", "memory_forget", "memory_search", "memory_update"]);
+    let refused = client
+        .call_tool(
+            rmcp::model::CallToolRequestParams::new("room_post")
+                .with_arguments(json!({ "text": "@gpt hi" }).as_object().cloned().unwrap_or_default()),
+        )
+        .await;
+    assert!(refused.is_err() || refused.is_ok_and(|r| r.is_error == Some(true)));
+    assert!(app.calls.lock().unwrap().is_empty());
+    client.cancel().await.unwrap();
+}

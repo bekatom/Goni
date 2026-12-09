@@ -2,12 +2,15 @@
 
 mod accounts;
 mod agents;
+mod attachments;
 mod commands;
 mod error;
 mod events;
+mod links;
 mod memory;
 mod room_tools;
 mod runner;
+mod schedules;
 mod state;
 
 use goni_store::Store;
@@ -31,12 +34,19 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             commands::list_rooms,
             commands::create_room,
+            commands::set_room_agents,
             commands::update_room,
             commands::delete_room,
             commands::list_messages,
             commands::post_message,
             commands::search_messages,
             commands::retry_message,
+            commands::delete_message,
+            attachments::stage_attachment,
+            attachments::discard_attachment,
+            attachments::attachment_preview,
+            attachments::open_attachment,
+            links::open_message_link,
             commands::list_thread,
             commands::open_dm,
             commands::list_active_runs,
@@ -74,6 +84,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             memory::split_memory_import,
             memory::import_memories,
             memory::export_memories,
+            schedules::list_schedules,
+            schedules::create_schedule,
+            schedules::update_schedule,
+            schedules::delete_schedule,
+            schedules::run_schedule_now,
         ])
         .events(collect_events![
             events::MessageChanged,
@@ -85,6 +100,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::MemoryChanged,
             events::MessageDeleted,
             events::AccountLimitChanged,
+            events::RoomChanged,
+            events::SchedulesChanged,
         ])
 }
 
@@ -118,6 +135,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if recovered > 0 {
                 tracing::info!(recovered, "marked replies interrupted by the last quit as cancelled");
             }
+            attachments::prune(&store, &data_dir);
             app.manage(state::AppState::new(store, data_dir));
             tracing::info!("store opened");
             let tools = std::sync::Arc::new(room_tools::RoomTools { app: app.handle().clone() });
@@ -128,6 +146,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Agents still work, only without room tools.
                 Err(error) => tracing::warn!("room tools unavailable: {error}"),
             }
+            schedules::start(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())?

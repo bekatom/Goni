@@ -1,5 +1,4 @@
 import {
-  Bot,
   Brain,
   Hash,
   MessageCircle,
@@ -14,6 +13,7 @@ import {
 import { Dialog as RadixDialog } from "radix-ui";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { commands } from "@/bindings";
+import { AgentAvatar } from "@/components/AgentAvatar";
 import { formatDay, formatTime } from "@/lib/format";
 import type { SearchHit } from "@/lib/types";
 import { cn, errorMessage, isMac } from "@/lib/utils";
@@ -210,7 +210,7 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         group: "Agents",
         label: `Edit @${agent.name}`,
         text: `${agent.name} edit settings ${agent.instructions}`,
-        icon: <Bot />,
+        icon: <AgentAvatar agent={agent} size="xs" />,
         run: close(() => app.requestAgents({ kind: "edit", agentId: agent.id })),
       },
     ]);

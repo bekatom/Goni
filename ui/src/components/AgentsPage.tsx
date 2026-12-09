@@ -1,13 +1,15 @@
 import { Bot, Copy, MessageCircle, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { commands } from "@/bindings";
+import { AgentAvatar, AVATAR_COLORS, AVATAR_EMOJI, AVATAR_EMOJI_GROUPS } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { LayoutToggle, SearchField, useLayout } from "@/components/LayoutToggle";
 import { EmptyState, Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import type { Agent } from "@/lib/types";
-import { errorMessage } from "@/lib/utils";
+import type { Account, Agent, AgentTools } from "@/lib/types";
+import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { providerName, useWorkspace } from "@/state/workspace";
 
@@ -24,12 +26,37 @@ export function copyName(name: string, taken: string[]): string {
   }
 }
 
+/** Agents whose name, account, model, folder or instructions contain every word of the query. */
+export function filterAgents(agents: Agent[], accounts: Account[], query: string): Agent[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return agents;
+  return agents.filter((agent) => {
+    const account = accounts.find((a) => a.id === agent.accountId);
+    const text = [
+      agent.name,
+      `@${agent.name}`,
+      account?.label,
+      account && providerName(account.provider),
+      agent.model,
+      agent.workingDir,
+      agent.instructions,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+
 export function AgentsPage() {
   const agents = useWorkspace((s) => s.agents);
   const accounts = useWorkspace((s) => s.accounts);
   const setView = useApp((s) => s.setView);
   const [target, setTarget] = useState<DialogTarget | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
+  const [query, setQuery] = useState("");
+  const [layout, setLayout] = useLayout("goni.agentsLayout");
+  const shown = filterAgents(agents, accounts, query);
   const request = useApp((s) => s.agentsRequest);
   const requestAgents = useApp((s) => s.requestAgents);
 
@@ -68,17 +95,39 @@ export function AgentsPage() {
           )}
         </EmptyState>
       ) : (
-        <ul className="mx-auto max-w-2xl space-y-2 px-5 py-6">
-          {agents.map((agent) => (
-            <AgentRow
-              key={agent.id}
-              agent={agent}
-              onEdit={() => setTarget({ mode: "edit", agent })}
-              onDuplicate={() => setTarget({ mode: "duplicate", agent })}
-              onDelete={() => setDeleting(agent)}
-            />
-          ))}
-        </ul>
+        <div className={cn("mx-auto px-5 py-5", layout === "cards" ? "max-w-5xl" : "max-w-2xl")}>
+          <div className="mb-4 flex items-center gap-2">
+            <SearchField value={query} onChange={setQuery} label="Search agents" />
+            <LayoutToggle layout={layout} onChange={setLayout} />
+          </div>
+          {shown.length === 0 ? (
+            <p className="py-10 text-center text-[13px] text-muted-foreground">
+              No agents match “{query.trim()}”.
+            </p>
+          ) : (
+            <ul
+              aria-label="Agent list"
+              className={
+                layout === "cards"
+                  ? "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3"
+                  : "space-y-2"
+              }
+            >
+              {shown.map((agent) => {
+                const Item = layout === "cards" ? AgentCard : AgentRow;
+                return (
+                  <Item
+                    key={agent.id}
+                    agent={agent}
+                    onEdit={() => setTarget({ mode: "edit", agent })}
+                    onDuplicate={() => setTarget({ mode: "duplicate", agent })}
+                    onDelete={() => setDeleting(agent)}
+                  />
+                );
+              })}
+            </ul>
+          )}
+        </div>
       )}
       <AgentDialog target={target} onClose={() => setTarget(null)} />
       {deleting && <DeleteAgentDialog agent={deleting} onClose={() => setDeleting(null)} />}
@@ -86,35 +135,21 @@ export function AgentsPage() {
   );
 }
 
-function AgentRow({
-  agent,
-  onEdit,
-  onDuplicate,
-  onDelete,
-}: {
+type AgentItemProps = {
   agent: Agent;
   onEdit: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
-}) {
-  const account = useWorkspace((s) => s.accounts.find((a) => a.id === agent.accountId));
+};
+
+function accountText(account: Account | undefined): string {
+  return account ? `${account.label} (${providerName(account.provider)})` : "Missing account";
+}
+
+function AgentActions({ agent, onEdit, onDuplicate, onDelete }: AgentItemProps) {
   const otherAccounts = useWorkspace((s) => s.accounts.length > 1);
   return (
-    <li className="flex items-center gap-3 rounded-xl border border-border p-3.5">
-      <div className="flex size-9 items-center justify-center rounded-lg bg-muted">
-        <Bot className="size-4" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <h3 className="text-[14px] font-medium">@{agent.name}</h3>
-          <AgentStatusDot agentId={agent.id} />
-        </div>
-        <p className="truncate text-[12px] text-muted-foreground">
-          {account ? `${account.label} (${providerName(account.provider)})` : "Missing account"} ·{" "}
-          {agent.model ?? "default model"} · {agent.workingDir}
-          {agent.instructions && ` · ${agent.instructions}`}
-        </p>
-      </div>
+    <>
       <Button
         variant="ghost"
         size="icon"
@@ -142,6 +177,64 @@ function AgentRow({
         <Trash2 />
         <span className="sr-only">Delete @{agent.name}</span>
       </Button>
+    </>
+  );
+}
+
+function AgentRow(props: AgentItemProps) {
+  const { agent } = props;
+  const account = useWorkspace((s) => s.accounts.find((a) => a.id === agent.accountId));
+  return (
+    <li className="flex items-center gap-3 rounded-xl border border-border p-3.5">
+      <AgentAvatar agent={agent} size="lg" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <h3 className="text-[14px] font-medium">@{agent.name}</h3>
+          <AgentStatusDot agentId={agent.id} />
+        </div>
+        <p className="truncate text-[12px] text-muted-foreground">
+          {accountText(account)} · {agent.model ?? "default model"} · {agent.workingDir}
+          {agent.instructions && ` · ${agent.instructions}`}
+        </p>
+      </div>
+      <AgentActions {...props} />
+    </li>
+  );
+}
+
+function AgentCard(props: AgentItemProps) {
+  const { agent, onEdit } = props;
+  const account = useWorkspace((s) => s.accounts.find((a) => a.id === agent.accountId));
+  return (
+    <li className="flex flex-col rounded-xl border border-border">
+      <button
+        type="button"
+        onClick={onEdit}
+        className="flex flex-1 flex-col items-start gap-3 rounded-t-xl p-4 text-left transition-colors duration-150 hover:bg-hover"
+      >
+        <div className="flex w-full items-center gap-3">
+          <AgentAvatar agent={agent} size="lg" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h3 className="truncate text-[14px] font-medium">@{agent.name}</h3>
+              <AgentStatusDot agentId={agent.id} />
+            </div>
+            <p className="truncate text-[12px] text-muted-foreground">{accountText(account)}</p>
+          </div>
+        </div>
+        <dl className="grid w-full grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
+          <dt className="text-muted-foreground">Model</dt>
+          <dd className="truncate">{agent.model ?? "Default"}</dd>
+          <dt className="text-muted-foreground">Folder</dt>
+          <dd className="truncate">{agent.workingDir}</dd>
+        </dl>
+        {agent.instructions && (
+          <p className="line-clamp-2 text-[12px] text-muted-foreground">{agent.instructions}</p>
+        )}
+      </button>
+      <div className="flex justify-end gap-0.5 border-t border-border px-2 py-1.5">
+        <AgentActions {...props} />
+      </div>
     </li>
   );
 }
@@ -158,6 +251,9 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
   const [instructions, setInstructions] = useState("");
   const [model, setModel] = useState("");
   const [fallbackAccountId, setFallbackAccountId] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const [color, setColor] = useState("");
+  const [tools, setTools] = useState<AgentTools>(ALL_TOOLS);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -165,6 +261,10 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
     if (!target) return;
     setError(null);
     setFallbackAccountId(editing?.fallbackAccountId ?? "");
+    const look = editing ?? source;
+    setAvatar(look?.avatar ?? "");
+    setColor(look?.color ?? "");
+    setTools(look?.tools ?? ALL_TOOLS);
     if (source) {
       const sourceAccount = accounts.find((a) => a.id === source.accountId);
       const other = accounts.find((a) => a.id !== source.accountId);
@@ -211,6 +311,9 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         workingDir,
         model,
         fallbackAccountId: fallback?.id ?? "",
+        avatar,
+        color,
+        tools,
       });
       onClose();
     } catch (e) {
@@ -268,6 +371,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
             ))}
           </Select>
         </div>
+        <AvatarField avatar={avatar} color={color} onAvatar={setAvatar} onColor={setColor} />
         {accountId && <ModelField accountId={accountId} value={model} onChange={setModel} />}
         <FallbackField accountId={accountId} value={fallbackAccountId} onChange={setFallbackAccountId} />
         <div>
@@ -283,6 +387,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
             The agent reads and edits files here, asking you first. Created if missing.
           </p>
         </div>
+        <ToolsField tools={tools} onChange={setTools} />
         <div>
           <Label htmlFor="agent-instructions">Instructions (optional)</Label>
           <Textarea
@@ -298,7 +403,8 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
             {error}
           </p>
         )}
-        <div className="flex justify-end gap-2 pt-1">
+        {/* Stays in view while the form scrolls. */}
+        <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t border-border bg-background px-5 pt-3 pb-0.5">
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
@@ -308,6 +414,191 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         </div>
       </form>
     </Dialog>
+  );
+}
+
+const ALL_TOOLS: AgentTools = { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true };
+
+const TOOL_SWITCHES: { key: keyof AgentTools; label: string; hint: string }[] = [
+  { key: "editFiles", label: "Edit files", hint: "Create, change and delete files in its folder" },
+  { key: "runCommands", label: "Run commands", hint: "Use the terminal" },
+  { key: "web", label: "Web", hint: "Search and read web pages" },
+  { key: "handoffs", label: "Hand-offs", hint: "Post in the room and start other agents" },
+  { key: "memory", label: "Shared memory", hint: "Read and suggest memories" },
+];
+
+/** What the agent may use. Tools that are off are refused even if the agent tries them. */
+function ToolsField({ tools, onChange }: { tools: AgentTools; onChange: (tools: AgentTools) => void }) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-[13px] font-medium">Tools</legend>
+      <div className="grid grid-cols-2 gap-1.5">
+        {TOOL_SWITCHES.map(({ key, label, hint }) => (
+          <label
+            key={key}
+            className="flex cursor-default items-start gap-2 rounded-lg border border-border px-2.5 py-2 has-checked:border-primary/40 has-checked:bg-primary/5"
+          >
+            <input
+              type="checkbox"
+              checked={tools[key]}
+              onChange={(e) => onChange({ ...tools, [key]: e.target.checked })}
+              className="mt-0.5 accent-primary"
+            />
+            <span className="min-w-0">
+              <span className="block text-[13px] font-medium">{label}</span>
+              <span className="block text-[11px] leading-4 text-muted-foreground">{hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** One emoji on one of Goni's colours. */
+function AvatarField({
+  avatar,
+  color,
+  onAvatar,
+  onColor,
+}: {
+  avatar: string;
+  color: string;
+  onAvatar: (avatar: string) => void;
+  onColor: (color: string) => void;
+}) {
+  // Open the group of the chosen emoji; an emoji typed in by hand shows in the box below.
+  const [group, setGroup] = useState(() =>
+    Math.max(
+      0,
+      AVATAR_EMOJI_GROUPS.findIndex((g) => g.emoji.includes(avatar)),
+    ),
+  );
+  const custom = avatar && !AVATAR_EMOJI.includes(avatar) ? avatar : "";
+  const shown = AVATAR_EMOJI_GROUPS[group] ?? AVATAR_EMOJI_GROUPS[0];
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-[13px] font-medium">Avatar</legend>
+      <div className="flex items-start gap-3">
+        <AgentAvatar agent={{ avatar: avatar || null, color: color || null }} size="lg" />
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Emoji groups">
+            {AVATAR_EMOJI_GROUPS.map((g, n) => (
+              <button
+                key={g.name}
+                type="button"
+                role="tab"
+                aria-selected={n === group}
+                onClick={() => setGroup(n)}
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-[12px] text-muted-foreground transition-colors duration-150 hover:text-foreground",
+                  n === group && "bg-hover font-medium text-foreground",
+                )}
+              >
+                {g.name}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Emoji">
+            {group === 0 && (
+              <EmojiChoice label="Robot (default)" selected={!avatar} onClick={() => onAvatar("")}>
+                <Bot className="size-3.5" />
+              </EmojiChoice>
+            )}
+            {shown?.emoji.map((emoji) => (
+              <EmojiChoice
+                key={emoji}
+                label={emoji}
+                selected={avatar === emoji}
+                onClick={() => onAvatar(emoji)}
+              >
+                {emoji}
+              </EmojiChoice>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              aria-label="Any emoji"
+              value={custom}
+              onChange={(e) => onAvatar(e.target.value.trim())}
+              placeholder="Or type any emoji"
+              maxLength={16}
+              className={cn("h-7 w-36 text-[13px]", custom && "ring-1 ring-primary")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <span className="text-[11px] text-muted-foreground" title="Opens the macOS emoji picker">
+              ⌃⌘Space for all emoji
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Colour">
+            <ColorChoice name="Default" value="" selected={!color} onClick={() => onColor("")} />
+            {Object.entries(AVATAR_COLORS).map(([name, value]) => (
+              <ColorChoice
+                key={name}
+                name={name}
+                value={value}
+                selected={color === name}
+                onClick={() => onColor(name)}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+    </fieldset>
+  );
+}
+
+function EmojiChoice({
+  label,
+  selected,
+  onClick,
+  children,
+}: {
+  label: string;
+  selected: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <label
+      title={label}
+      className={cn(
+        "flex size-7 cursor-default items-center justify-center rounded-md text-[15px] hover:bg-hover has-focus-visible:ring-2 has-focus-visible:ring-ring",
+        selected && "bg-primary/10 ring-1 ring-primary",
+      )}
+    >
+      <input type="radio" name="agent-emoji" checked={selected} onChange={onClick} className="sr-only" />
+      <span aria-hidden>{children}</span>
+      <span className="sr-only">{label}</span>
+    </label>
+  );
+}
+
+function ColorChoice({
+  name,
+  value,
+  selected,
+  onClick,
+}: {
+  name: string;
+  value: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <label
+      title={name}
+      className={cn(
+        "size-[18px] cursor-default rounded-full border border-border has-focus-visible:ring-2 has-focus-visible:ring-ring",
+        !value && "bg-muted",
+        selected && "ring-2 ring-primary ring-offset-1 ring-offset-background",
+      )}
+      style={value ? { backgroundColor: value } : undefined}
+    >
+      <input type="radio" name="agent-color" checked={selected} onChange={onClick} className="sr-only" />
+      <span className="sr-only">{name}</span>
+    </label>
   );
 }
 

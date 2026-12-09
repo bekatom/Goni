@@ -1,7 +1,9 @@
-import { Bot, Brain, Hash, Moon, Plus, Search, Settings, Sun, UserRound } from "lucide-react";
+import { Bot, Brain, CalendarClock, Hash, Moon, Plus, Search, Settings, Sun, UserRound } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import type { ReactNode } from "react";
+import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { cn, isMac } from "@/lib/utils";
@@ -21,7 +23,6 @@ export function Sidebar({ onNewRoom }: Props) {
   const selectedRoomId = useApp((s) => s.selectedRoomId);
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
-  const agents = useWorkspace((s) => s.agents);
   const suggestions = useMemory((s) => s.suggestions);
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
@@ -81,48 +82,17 @@ export function Sidebar({ onNewRoom }: Props) {
 
         <DirectMessages dms={dms} activeRoomId={view === "room" ? selectedRoomId : null} />
 
-        <SectionHeader
-          action={
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6"
-              onClick={() => setView("agents")}
-              title="Manage agents"
-            >
-              <Plus />
-              <span className="sr-only">Manage agents</span>
-            </Button>
-          }
-        >
-          Agents
-        </SectionHeader>
-        <ul className="space-y-px">
-          {agents.map((agent) => (
-            <li key={agent.id}>
-              <NavItem
-                active={false}
-                onClick={() => useApp.getState().requestAgents({ kind: "edit", agentId: agent.id })}
-                icon={<Bot />}
-              >
-                <span className="flex items-center gap-2">
-                  {agent.name}
-                  <AgentStatusDot agentId={agent.id} hideIdle />
-                </span>
-              </NavItem>
-            </li>
-          ))}
-          {agents.length === 0 && (
-            <li>
-              <NavItem active={view === "agents"} onClick={() => setView("agents")} icon={<Bot />}>
-                <span className="text-muted-foreground">Add an agent</span>
-              </NavItem>
-            </li>
-          )}
-        </ul>
-
         <SectionHeader>Workspace</SectionHeader>
         <ul className="space-y-px">
+          <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
+            <span className="flex items-center gap-2">
+              Agents
+              <AgentsActivity />
+            </span>
+          </ViewItem>
+          <ViewItem view="schedule" current={view} setView={setView} icon={<CalendarClock />}>
+            Schedule
+          </ViewItem>
           <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
             <span className="flex items-center gap-2">
               Memory
@@ -263,7 +233,7 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
                     onSelect={() => void openDm(agent.id)}
                     className="flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-[13px] outline-none data-highlighted:bg-hover [&_svg]:size-3.5"
                   >
-                    <Bot /> @{agent.name}
+                    <AgentAvatar agent={agent} size="xs" /> @{agent.name}
                   </DropdownMenu.Item>
                 ))}
               </DropdownMenu.Content>
@@ -278,7 +248,11 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
           const agent = agents.find((a) => a.id === room.dmAgentId);
           return (
             <li key={room.id}>
-              <NavItem active={room.id === activeRoomId} onClick={() => selectRoom(room.id)} icon={<Bot />}>
+              <NavItem
+                active={room.id === activeRoomId}
+                onClick={() => selectRoom(room.id)}
+                icon={<AgentAvatar agent={agent} size="xs" />}
+              >
                 <span className="flex items-center gap-2">
                   @{agent?.name ?? room.name}
                   {room.dmAgentId && <AgentStatusDot agentId={room.dmAgentId} hideIdle />}
@@ -295,4 +269,13 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
       </ul>
     </>
   );
+}
+
+/** One dot for all agents: amber when one waits for my permission, pulsing while any works. */
+function AgentsActivity() {
+  const working = useApp((s) => new Set(s.activeRuns.map((r) => r.agentId)).size);
+  const waiting = useApp((s) => Object.keys(s.permissions).length > 0);
+  if (waiting) return <StatusDot tone="warn" label="An agent is waiting for your permission" />;
+  if (working === 0) return null;
+  return <StatusDot tone="busy" label={working === 1 ? "1 agent working" : `${working} agents working`} />;
 }

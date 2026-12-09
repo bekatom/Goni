@@ -22,6 +22,7 @@ fn spec(agent_id: &str, system_prompt: &str) -> AgentSpec {
         cwd: dir,
         system_prompt: system_prompt.into(),
         model: None,
+        tools: Default::default(),
     }
 }
 
@@ -84,6 +85,20 @@ async fn permission_round_trip() {
     assert_eq!(runner.await.unwrap().unwrap(), Outcome::Completed);
     let events = drain(rx).await;
     assert!(events.contains(&RunEvent::PermissionClosed { id }));
+    assert!(events.contains(&RunEvent::Text("chose no".into())));
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_that_are_off_are_refused_without_asking() {
+    let pool = AgentPool::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut no_commands = spec("a1", "");
+    no_commands.tools.run_commands = false;
+    let outcome = pool.prompt(&no_commands, "r1", "permission please".into(), tx).await.unwrap();
+    assert_eq!(outcome, Outcome::Completed);
+    let events = drain(rx).await;
+    assert!(!events.iter().any(|e| matches!(e, RunEvent::Permission { .. })), "no card for a tool that is off");
     assert!(events.contains(&RunEvent::Text("chose no".into())));
     pool.shutdown().await;
 }
@@ -159,7 +174,15 @@ async fn new_sessions_get_the_mcp_servers() {
         let pool = &pool;
         async move {
             let (tx, rx) = mpsc::unbounded_channel();
-            pool.prompt_with(&spec("a1", ""), room_id, "mcp?".into(), tx, &servers).await.unwrap();
+            pool.prompt_with(
+                &spec("a1", ""),
+                room_id,
+                vec![goni_agents::pool::PromptPart::Text("mcp?".into())],
+                tx,
+                &servers,
+            )
+            .await
+            .unwrap();
             text_of(&drain(rx).await)
         }
     };

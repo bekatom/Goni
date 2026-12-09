@@ -1,10 +1,12 @@
 import { type FormEvent, useEffect, useState } from "react";
 import type { Room } from "@/bindings";
+import { AgentPicker } from "@/components/AgentPicker";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useWorkspace } from "@/state/workspace";
 
 type Props = {
   open: boolean;
@@ -13,10 +15,13 @@ type Props = {
   room?: Room;
 };
 
-/** Create a room, or rename one and change its topic. */
+/** Create a room with the agents I invite, or change a room's name, topic and agents. */
 export function RoomDialog({ open, onOpenChange, room }: Props) {
   const createRoom = useApp((s) => s.createRoom);
   const updateRoom = useApp((s) => s.updateRoom);
+  const setRoomAgents = useApp((s) => s.setRoomAgents);
+  const agents = useWorkspace((s) => s.agents);
+  const [agentIds, setAgentIds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +31,7 @@ export function RoomDialog({ open, onOpenChange, room }: Props) {
     if (open) {
       setName(room?.name ?? "");
       setTopic(room?.topic ?? "");
+      setAgentIds(room?.agentIds ?? []);
       setError(null);
     }
   }, [open, room]);
@@ -34,8 +40,14 @@ export function RoomDialog({ open, onOpenChange, room }: Props) {
     event.preventDefault();
     setSaving(true);
     try {
-      if (room) await updateRoom(room.id, name, topic);
-      else await createRoom(name, topic);
+      if (room) {
+        await updateRoom(room.id, name, topic);
+        const same =
+          agentIds.length === room.agentIds.length && agentIds.every((id) => room.agentIds.includes(id));
+        if (!same) await setRoomAgents(room.id, agentIds);
+      } else {
+        await createRoom(name, topic, agentIds);
+      }
       onOpenChange(false);
     } catch (e) {
       setError(errorMessage(e));
@@ -76,6 +88,15 @@ export function RoomDialog({ open, onOpenChange, room }: Props) {
             autoComplete="off"
           />
         </div>
+        <AgentPicker
+          label={room ? "Agents in this room" : "Invite agents"}
+          agents={agents}
+          selected={agentIds}
+          onChange={setAgentIds}
+        />
+        <p className="-mt-2 text-[12px] text-muted-foreground">
+          Only agents in the room answer here. Mentioning another agent with @ invites it.
+        </p>
         {error && (
           <p role="alert" className="text-[13px] text-destructive">
             {error}
