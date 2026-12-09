@@ -15,7 +15,9 @@ export const commands = {
 	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_messages", { roomId, before, limit }, options),
 	/**  Posts a message as me, and starts a run for every agent it @mentions. */
 	postMessage: (roomId: string, body: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body }, options),
-	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("search_messages", { query }, options),
+	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit_Serialize[]>("search_messages", { query }, options),
+	/**  Tries a failed reply again: the failed card goes and the agent answers afresh. */
+	retryMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_message", { id }, options),
 	/**  Agents working right now. */
 	listActiveRuns: (options?: InvokeOptions) => __TAURI_INVOKE<ActiveRun[]>("list_active_runs", undefined, options),
 	/**  Permission cards waiting for an answer. */
@@ -60,9 +62,9 @@ export const commands = {
 	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize[]>("list_agents", undefined, options),
 	defaultWorkingDir: (options?: InvokeOptions) => __TAURI_INVOKE<string>("default_working_dir", undefined, options),
-	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { name, accountId, instructions, workingDir, model }, options),
+	createAgent: (name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("create_agent", { name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
 	/**  Saves an agent. Its process restarts with the new settings (and model) on its next run. */
-	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model }, options),
+	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, fallbackAccountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model, fallbackAccountId }, options),
 	/**  Deletes an agent and stops it. Its messages stay in their rooms. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
 	/**  Memories and suggestions, best matches first when `query` is given. */
@@ -86,10 +88,12 @@ export const commands = {
 
 /** Events */
 export const events = {
+	accountLimitChanged: makeEvent<AccountLimitChanged, AccountLimitChanged>("account-limit-changed"),
 	installProgress: makeEvent<InstallProgress_Serialize, InstallProgress_Deserialize>("install-progress"),
 	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
 	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
 	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
+	messageDeleted: makeEvent<MessageDeleted, MessageDeleted>("message-deleted"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
 	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
 	runsChanged: makeEvent<RunsChanged, RunsChanged>("runs-changed"),
@@ -113,7 +117,14 @@ export type Account = {
 	createdAt: number,
 };
 
-export type AccountState = "ready" | "signedOut" | "missingCli" | "error";
+/**  An account reached its usage limit, or its limit ended. */
+export type AccountLimitChanged = {
+	accountId: string,
+};
+
+export type AccountState = "ready" | "signedOut" | "missingCli" | 
+/**  Signed in, but at its plan's usage limit. */
+"limited" | "error";
 
 /**  Live sign-in state of an account, from the provider's CLI. Not stored. */
 export type AccountStatus = AccountStatus_Serialize | AccountStatus_Deserialize;
@@ -128,6 +139,8 @@ export type AccountStatus_Deserialize = {
 	/**  How it is signed in, when the CLI says, e.g. "ChatGPT". */
 	method?: string | null,
 	detail?: string | null,
+	/**  While `Limited`: when the limit ends, if the provider said. */
+	limitedUntil?: number | null,
 };
 
 /**  Live sign-in state of an account, from the provider's CLI. Not stored. */
@@ -140,6 +153,8 @@ export type AccountStatus_Serialize = {
 	/**  How it is signed in, when the CLI says, e.g. "ChatGPT". */
 	method: string | null,
 	detail: string | null,
+	/**  While `Limited`: when the limit ends, if the provider said. */
+	limitedUntil: number | null,
 };
 
 export type ActiveRun = {
@@ -171,6 +186,8 @@ export type Agent_Deserialize = {
 	workingDir: string,
 	/**  Model id the agent asks its provider for; `None` uses the account's default. */
 	model?: string | null,
+	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
+	fallbackAccountId?: string | null,
 	createdAt: number,
 };
 
@@ -186,6 +203,8 @@ export type Agent_Serialize = {
 	workingDir: string,
 	/**  Model id the agent asks its provider for; `None` uses the account's default. */
 	model: string | null,
+	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
+	fallbackAccountId: string | null,
 	createdAt: number,
 };
 
@@ -197,6 +216,17 @@ export type CommandError = {
 	kind: ErrorKind,
 	message: string,
 };
+
+/**  The fix a failed reply's card offers. */
+export type ErrorAction = 
+/**  The agent's account is signed out. */
+"signIn" | 
+/**  The provider's adapter is not installed. */
+"install" | 
+/**  The account hit its plan's usage limit. */
+"usageLimit" | 
+/**  Anything else: trying again may help. */
+"retry";
 
 export type ErrorKind = "invalid" | "notFound" | "internal";
 
@@ -321,6 +351,12 @@ export type MessageChanged_Deserialize = Message_Deserialize;
 /**  A message was created or changed (an agent streaming, finishing, failing). */
 export type MessageChanged_Serialize = Message_Serialize;
 
+/**  A message was deleted (a failed reply tried again). */
+export type MessageDeleted = {
+	id: string,
+	roomId: string,
+};
+
 export type MessageStatus = 
 /**  Finished, or written by me. */
 "complete" | 
@@ -345,6 +381,8 @@ export type Message_Deserialize = {
 	 *  agent posted with the `room` tool (see [`LoopGuard`]).
 	 */
 	hops: number,
+	/**  For a failed reply: the fix its card offers. */
+	errorAction?: ErrorAction | null,
 };
 
 export type Message_Serialize = {
@@ -361,6 +399,8 @@ export type Message_Serialize = {
 	 *  agent posted with the `room` tool (see [`LoopGuard`]).
 	 */
 	hops: number,
+	/**  For a failed reply: the fix its card offers. */
+	errorAction: ErrorAction | null,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -447,6 +487,30 @@ export type RuntimeStatus_Serialize = {
 	/**  `None` when Node.js is fine, else what is wrong. */
 	nodeProblem: string | null,
 	adapters: AdapterStatus[],
+};
+
+/**
+ *  A message that matches a search, with an excerpt around the match. The excerpt marks matched
+ *  words with [`SEARCH_MARK_START`] … [`SEARCH_MARK_END`].
+ */
+export type SearchHit = SearchHit_Serialize | SearchHit_Deserialize;
+
+/**
+ *  A message that matches a search, with an excerpt around the match. The excerpt marks matched
+ *  words with [`SEARCH_MARK_START`] … [`SEARCH_MARK_END`].
+ */
+export type SearchHit_Deserialize = {
+	message: Message_Deserialize,
+	snippet: string,
+};
+
+/**
+ *  A message that matches a search, with an excerpt around the match. The excerpt marks matched
+ *  words with [`SEARCH_MARK_START`] … [`SEARCH_MARK_END`].
+ */
+export type SearchHit_Serialize = {
+	message: Message_Serialize,
+	snippet: string,
 };
 
 /**  App-wide settings I can change. */

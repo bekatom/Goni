@@ -45,6 +45,21 @@ pub struct MemoryChanged {
     pub suggestions: u32,
 }
 
+/// A message was deleted (a failed reply tried again).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDeleted {
+    pub id: String,
+    pub room_id: String,
+}
+
+/// An account reached its usage limit, or its limit ended.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLimitChanged {
+    pub account_id: String,
+}
+
 /// Which agents are working right now changed.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]

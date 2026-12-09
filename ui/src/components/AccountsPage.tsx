@@ -8,6 +8,7 @@ import { type DotTone, StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
+import { usageLimitText } from "@/lib/format";
 import type { Account, AccountStatus, AdapterStatus, Provider } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
@@ -168,6 +169,11 @@ function statusView(status: AccountStatus | undefined, loggingIn: boolean): { to
     }
     case "signedOut":
       return { tone: "warn", text: "Signed out" };
+    case "limited":
+      return {
+        tone: "warn",
+        text: [usageLimitText(status.limitedUntil), status.email].filter(Boolean).join(" · "),
+      };
     case "missingCli":
       return { tone: "error", text: status.detail ?? "A required tool is not installed" };
     default:
@@ -208,7 +214,7 @@ function AccountCard({ account }: { account: Account }) {
           </p>
         </div>
         <div className="flex items-center gap-1">
-          {status?.state === "ready" ? (
+          {status?.state === "ready" || status?.state === "limited" ? (
             !account.sharedConfig && (
               <Button variant="ghost" size="sm" onClick={() => void run(() => signOut(account.id))}>
                 <LogOut /> Sign out

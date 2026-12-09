@@ -36,6 +36,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::list_messages,
             commands::post_message,
             commands::search_messages,
+            commands::retry_message,
             commands::list_active_runs,
             commands::list_permissions,
             commands::respond_permission,
@@ -80,6 +81,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::InstallProgress,
             events::RunsChanged,
             events::MemoryChanged,
+            events::MessageDeleted,
+            events::AccountLimitChanged,
         ])
 }
 

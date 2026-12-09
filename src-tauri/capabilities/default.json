@@ -13,6 +13,7 @@
     "allow-list-messages",
     "allow-post-message",
     "allow-search-messages",
+    "allow-retry-message",
     "allow-list-active-runs",
     "allow-list-permissions",
     "allow-respond-permission",

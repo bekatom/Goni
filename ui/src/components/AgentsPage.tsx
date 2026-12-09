@@ -30,6 +30,20 @@ export function AgentsPage() {
   const setView = useApp((s) => s.setView);
   const [target, setTarget] = useState<DialogTarget | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
+  const request = useApp((s) => s.agentsRequest);
+  const requestAgents = useApp((s) => s.requestAgents);
+
+  // Opens what the palette or sidebar asked for, once.
+  useEffect(() => {
+    if (!request) return;
+    if (request.kind === "new") {
+      if (accounts.length > 0) setTarget({ mode: "new" });
+    } else {
+      const agent = agents.find((a) => a.id === request.agentId);
+      if (agent) setTarget({ mode: "edit", agent });
+    }
+    requestAgents(null);
+  }, [request, agents, accounts.length, requestAgents]);
 
   const add = (
     <Button size="sm" onClick={() => setTarget({ mode: "new" })} disabled={accounts.length === 0}>
@@ -134,12 +148,14 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
   const [workingDir, setWorkingDir] = useState("");
   const [instructions, setInstructions] = useState("");
   const [model, setModel] = useState("");
+  const [fallbackAccountId, setFallbackAccountId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!target) return;
     setError(null);
+    setFallbackAccountId(editing?.fallbackAccountId ?? "");
     if (source) {
       const sourceAccount = accounts.find((a) => a.id === source.accountId);
       const other = accounts.find((a) => a.id !== source.accountId);
@@ -175,7 +191,18 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
     event.preventDefault();
     setSaving(true);
     try {
-      await saveAgent(editing?.id ?? null, { name, accountId, instructions, workingDir, model });
+      const provider = accounts.find((a) => a.id === accountId)?.provider;
+      const fallback = accounts.find(
+        (a) => a.id === fallbackAccountId && a.id !== accountId && a.provider === provider,
+      );
+      await saveAgent(editing?.id ?? null, {
+        name,
+        accountId,
+        instructions,
+        workingDir,
+        model,
+        fallbackAccountId: fallback?.id ?? "",
+      });
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -233,6 +260,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
           </Select>
         </div>
         {accountId && <ModelField accountId={accountId} value={model} onChange={setModel} />}
+        <FallbackField accountId={accountId} value={fallbackAccountId} onChange={setFallbackAccountId} />
         <div>
           <Label htmlFor="agent-dir">Working folder</Label>
           <Input
@@ -271,6 +299,39 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** Another account of the same provider to answer with while the agent's own is at its usage limit. */
+function FallbackField({
+  accountId,
+  value,
+  onChange,
+}: {
+  accountId: string;
+  value: string;
+  onChange: (accountId: string) => void;
+}) {
+  const accounts = useWorkspace((s) => s.accounts);
+  const provider = accounts.find((a) => a.id === accountId)?.provider;
+  const others = accounts.filter((a) => a.id !== accountId && a.provider === provider);
+  if (others.length === 0) return null;
+  return (
+    <div>
+      <Label htmlFor="agent-fallback">When this account hits its usage limit</Label>
+      <Select
+        id="agent-fallback"
+        value={others.some((a) => a.id === value) ? value : ""}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">Wait until the limit ends</option>
+        {others.map((account) => (
+          <option key={account.id} value={account.id}>
+            Switch to {account.label}
+          </option>
+        ))}
+      </Select>
+    </div>
   );
 }
 

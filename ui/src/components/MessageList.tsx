@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, Hash } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
 import type { Message, Room } from "@/lib/types";
@@ -10,6 +10,8 @@ import { useWorkspace } from "@/state/workspace";
 
 /** Within this many pixels of the bottom we follow new messages. */
 const STICK_THRESHOLD = 80;
+/** How long a message found by search stays highlighted. */
+const HIGHLIGHT_MS = 2500;
 
 type Row = { message: Message; showHeader: boolean; showDay: boolean };
 
@@ -64,6 +66,24 @@ export function MessageList({ room }: { room: Room }) {
     if (lastSignature && stickToBottom.current) virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
   }, [lastSignature, pendingPermissions, rows.length, virtualizer]);
 
+  // Jump to a message picked in search, and highlight it for a moment.
+  const focus = useApp((s) => s.focus);
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!focus || focus.roomId !== room.id) return;
+    const index = rows.findIndex((r) => r.message.id === focus.messageId);
+    if (index === -1) return;
+    stickToBottom.current = false;
+    virtualizer.scrollToIndex(index, { align: "center" });
+    setHighlighted(focus.messageId);
+    useApp.setState({ focus: null });
+  }, [focus, room.id, rows, virtualizer]);
+  useEffect(() => {
+    if (!highlighted) return;
+    const timer = setTimeout(() => setHighlighted(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlighted]);
+
   const onScroll = useCallback(async () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -92,7 +112,11 @@ export function MessageList({ room }: { room: Room }) {
               key={item.key}
               data-index={item.index}
               ref={virtualizer.measureElement}
-              className="absolute top-0 left-0 w-full"
+              className={cn(
+                "absolute top-0 left-0 w-full transition-colors duration-700",
+                row.message.id === highlighted && "bg-primary/10",
+              )}
+              data-highlighted={row.message.id === highlighted || undefined}
               style={{ transform: `translateY(${item.start}px)` }}
             >
               <MessageRow row={row} />
@@ -106,6 +130,35 @@ export function MessageList({ room }: { room: Room }) {
 }
 
 function RoomIntro({ room }: { room: Room }) {
+  const agents = useWorkspace((s) => s.agents);
+  const hasAccounts = useWorkspace((s) => s.accounts.length > 0);
+  const loaded = useWorkspace((s) => s.loaded);
+  const { setView, requestAgents } = useApp.getState();
+  const link = "font-medium text-primary hover:underline";
+  let next: React.ReactNode = null;
+  if (loaded && !hasAccounts) {
+    next = (
+      <>
+        To bring in agents,{" "}
+        <button type="button" className={link} onClick={() => setView("accounts")}>
+          add your Claude or ChatGPT account
+        </button>
+        .
+      </>
+    );
+  } else if (loaded && agents.length === 0) {
+    next = (
+      <>
+        <button type="button" className={link} onClick={() => requestAgents({ kind: "new" })}>
+          Add an agent
+        </button>
+        , then @mention it here to give it work.
+      </>
+    );
+  } else if (agents.length > 0) {
+    const names = agents.slice(0, 3).map((a) => `@${a.name}`);
+    next = `Mention ${names.join(" or ")} to give it work. Agents can hand work to each other.`;
+  }
   return (
     <div className="px-5 pt-10 pb-4">
       <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
@@ -113,8 +166,9 @@ function RoomIntro({ room }: { room: Room }) {
       </div>
       <h2 className="text-xl font-semibold">Welcome to #{room.name}</h2>
       <p className="mt-1 text-[13px] text-muted-foreground">
-        {room.topic || "This is the start of the room."} Agents you add later can be @mentioned here.
+        {room.topic || "This is the start of the room."}
       </p>
+      {next && <p className="mt-1 text-[13px] text-muted-foreground">{next}</p>}
     </div>
   );
 }

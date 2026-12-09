@@ -1,13 +1,13 @@
 //! Typed commands for rooms, messages and runs. Each command is also listed in `build.rs` and
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
-use goni_core::{Author, Message, PermissionRequest, Room, Settings};
+use goni_core::{Author, Message, MessageStatus, PermissionRequest, Room, SearchHit, Settings};
 use goni_store::Store;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
 use crate::error::CommandError;
-use crate::events::{ActiveRun, MessageChanged};
+use crate::events::{ActiveRun, MessageChanged, MessageDeleted};
 use crate::runner;
 use crate::state::{AppState, with_store};
 
@@ -69,8 +69,32 @@ pub async fn post_message(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn search_messages(state: State<'_, AppState>, query: String) -> Result<Vec<Message>, CommandError> {
+pub async fn search_messages(state: State<'_, AppState>, query: String) -> Result<Vec<SearchHit>, CommandError> {
     with_store(&state.store, move |s| s.search_messages(&query, 50)).await
+}
+
+/// Tries a failed reply again: the failed card goes and the agent answers afresh.
+#[tauri::command]
+#[specta::specta]
+pub async fn retry_message(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    let message = with_store(&state.store, {
+        let id = id.clone();
+        move |s| s.get_message(&id)
+    })
+    .await?;
+    let Author::Agent { id: agent_id } = message.author.clone() else {
+        return Err(CommandError::invalid("Only an agent's reply can be tried again."));
+    };
+    if message.status != MessageStatus::Failed {
+        return Err(CommandError::invalid("Only a failed reply can be tried again."));
+    }
+    if state.runs.hops(&agent_id, &message.room_id).is_some() {
+        return Err(CommandError::invalid("This agent is already working in this room."));
+    }
+    with_store(&state.store, move |s| s.delete_message(&id)).await?;
+    let _ = MessageDeleted { id: message.id.clone(), room_id: message.room_id.clone() }.emit(&app);
+    runner::start(app, agent_id, message.room_id, 0);
+    Ok(())
 }
 
 /// Agents working right now.

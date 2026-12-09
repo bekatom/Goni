@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+mod errors;
 mod memory;
+pub use errors::*;
 pub use memory::*;
 
 /// Longest room name, in characters.
@@ -106,6 +108,8 @@ pub struct Message {
     /// Hand-offs that led here: 0 for my messages and agents' replies; 1 or more for a message an
     /// agent posted with the `room` tool (see [`LoopGuard`]).
     pub hops: u32,
+    /// For a failed reply: the fix its card offers.
+    pub error_action: Option<ErrorAction>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
@@ -189,6 +193,8 @@ pub struct Agent {
     pub working_dir: String,
     /// Model id the agent asks its provider for; `None` uses the account's default.
     pub model: Option<String>,
+    /// Another account of the same provider to switch to while `account_id` is at its usage limit.
+    pub fallback_account_id: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub created_at: TimestampMs,
 }
@@ -334,6 +340,18 @@ pub fn mentions(body: &str) -> Vec<String> {
     }
     found
 }
+
+/// A message that matches a search, with an excerpt around the match. The excerpt marks matched
+/// words with [`SEARCH_MARK_START`] … [`SEARCH_MARK_END`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub message: Message,
+    pub snippet: String,
+}
+
+pub const SEARCH_MARK_START: char = '\u{E000}';
+pub const SEARCH_MARK_END: char = '\u{E001}';
 
 /// Most hand-offs in a chain when I have not chosen a limit.
 pub const DEFAULT_MAX_HANDOFFS: u32 = 6;

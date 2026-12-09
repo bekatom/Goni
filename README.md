@@ -26,6 +26,13 @@ edit or reject (Settings can auto-approve). The Memory panel searches, edits, pi
 pasted from ChatGPT or Claude (or a text, Markdown or JSON file) and exports JSON or Markdown to Downloads.
 Claude Code's own memory files are turned off for Goni's agents so facts stay where every agent sees them.
 
+Milestone 6, built except the signed build: polish. ⌘K (or the Search box) opens one palette for rooms, agents,
+actions and a full-text search of every message; picking a message opens its room at that message, even an old
+one. A failed reply becomes a card that says what went wrong, offers the fix (Open Accounts, Choose a fallback
+account) and Try again. When an account hits its usage limit, Accounts shows it until the limit ends, and an
+agent with a fallback account (same provider) answers with that one instead. First-run screens walk through
+account → agent → room. The signed, notarised macOS build is not done yet.
+
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |
@@ -33,7 +40,7 @@ Claude Code's own memory files are turned off for Goni's agents so facts stay wh
 | 3 | Codex agent, several accounts and agents in parallel | built; ChatGPT sign-in not yet tried |
 | 4 | Agent-to-agent hand-off | built; to try in the app |
 | 5 | Shared memory (MCP) | built; to try in the app |
-| 6 | Search, command palette, signed macOS build | |
+| 6 | Search, command palette, signed macOS build | built, except the signed build |
 
 ## Requirements
 

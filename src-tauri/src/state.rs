@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use goni_agents::account::{AccountConfig, ConfigDir, LoginSession};
 use goni_agents::pool::AgentPool;
-use goni_core::{Account, ModelChoice, Provider};
+use goni_core::{Account, ModelChoice, Provider, TimestampMs};
 use goni_store::{Store, StoreError};
 
 use crate::error::CommandError;
@@ -24,6 +24,54 @@ pub struct AppState {
     pub models: Mutex<HashMap<String, Vec<ModelChoice>>>,
     /// Where agents' `room` tool calls come in; set once the app has started.
     pub bridge: OnceLock<goni_mcp::Bridge>,
+    /// Accounts at their plan's usage limit right now.
+    pub limits: UsageLimits,
+}
+
+/// How long an account counts as limited when its error does not say when the limit ends.
+const UNKNOWN_LIMIT_MS: TimestampMs = 60 * 60 * 1000;
+
+/// When an account's usage limit ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    pub until: TimestampMs,
+    /// Whether the provider said when (otherwise `until` is a guess).
+    pub known: bool,
+}
+
+/// Accounts at their usage limit, learned from agents' errors. Not stored: a restart forgets them.
+#[derive(Debug, Default)]
+pub struct UsageLimits(Mutex<HashMap<String, Limit>>);
+
+impl UsageLimits {
+    pub fn mark(&self, account_id: &str, until: Option<TimestampMs>, now: TimestampMs) -> Limit {
+        let limit = match until {
+            Some(until) if until > now => Limit { until, known: true },
+            _ => Limit { until: now + UNKNOWN_LIMIT_MS, known: false },
+        };
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(account_id.to_owned(), limit);
+        }
+        limit
+    }
+
+    /// Forgets a limit (the account just answered).
+    pub fn clear(&self, account_id: &str) -> bool {
+        self.0.lock().map(|mut map| map.remove(account_id).is_some()).unwrap_or(false)
+    }
+
+    /// The account's limit, if it has not ended yet.
+    pub fn get(&self, account_id: &str, now: TimestampMs) -> Option<Limit> {
+        let mut map = self.0.lock().ok()?;
+        match map.get(account_id) {
+            Some(limit) if limit.until > now => Some(*limit),
+            Some(_) => {
+                map.remove(account_id);
+                None
+            }
+            None => None,
+        }
+    }
 }
 
 impl AppState {
@@ -37,6 +85,7 @@ impl AppState {
             installing: Mutex::default(),
             models: Mutex::default(),
             bridge: OnceLock::new(),
+            limits: UsageLimits::default(),
         }
     }
 

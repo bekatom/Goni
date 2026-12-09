@@ -31,14 +31,17 @@ pub async fn create_agent(
     instructions: String,
     working_dir: String,
     model: String,
+    fallback_account_id: String,
 ) -> Result<Agent, CommandError> {
-    let input = AgentInput { name, account_id, instructions, working_dir, model };
+    let input = AgentInput { name, account_id, instructions, working_dir, model, fallback_account_id };
     with_store(&state.store, move |s| s.create_agent(&input)).await
 }
 
 /// Saves an agent. Its process restarts with the new settings (and model) on its next run.
 #[tauri::command]
 #[specta::specta]
+// Each field is a named argument the UI passes; Tauri commands cannot group them more cheaply.
+#[allow(clippy::too_many_arguments)]
 pub async fn update_agent(
     state: State<'_, AppState>,
     id: String,
@@ -47,8 +50,9 @@ pub async fn update_agent(
     instructions: String,
     working_dir: String,
     model: String,
+    fallback_account_id: String,
 ) -> Result<Agent, CommandError> {
-    let input = AgentInput { name, account_id, instructions, working_dir, model };
+    let input = AgentInput { name, account_id, instructions, working_dir, model, fallback_account_id };
     with_store(&state.store, move |s| s.update_agent(&id, &input)).await
 }
 

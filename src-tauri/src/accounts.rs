@@ -22,6 +22,8 @@ pub enum AccountState {
     Ready,
     SignedOut,
     MissingCli,
+    /// Signed in, but at its plan's usage limit.
+    Limited,
     Error,
 }
 
@@ -37,6 +39,9 @@ pub struct AccountStatus {
     /// How it is signed in, when the CLI says, e.g. "ChatGPT".
     pub method: Option<String>,
     pub detail: Option<String>,
+    /// While `Limited`: when the limit ends, if the provider said.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub limited_until: Option<goni_core::TimestampMs>,
 }
 
 /// One provider's adapter.
@@ -95,6 +100,7 @@ pub async fn account_status(state: State<'_, AppState>, id: String) -> Result<Ac
         plan: None,
         method: None,
         detail: None,
+        limited_until: None,
     };
     match account::auth_status(&account_config(&account), &state.runtime_dir()).await {
         Ok(auth) if auth.logged_in => {
@@ -102,6 +108,10 @@ pub async fn account_status(state: State<'_, AppState>, id: String) -> Result<Ac
             status.email = auth.email;
             status.plan = auth.plan;
             status.method = auth.method;
+            if let Some(limit) = state.limits.get(&account.id, goni_store::now_ms()) {
+                status.state = AccountState::Limited;
+                status.limited_until = limit.known.then_some(limit.until);
+            }
         }
         Ok(_) => status.state = AccountState::SignedOut,
         Err(error @ AuthError::MissingCli(_)) => {

@@ -45,7 +45,14 @@ type WorkspaceState = {
   loadModels: (accountId: string, refresh?: boolean) => Promise<void>;
   saveAgent: (
     id: string | null,
-    fields: { name: string; accountId: string; instructions: string; workingDir: string; model: string },
+    fields: {
+      name: string;
+      accountId: string;
+      instructions: string;
+      workingDir: string;
+      model: string;
+      fallbackAccountId: string;
+    },
   ) => Promise<Agent>;
   deleteAgent: (id: string) => Promise<void>;
 };
@@ -88,6 +95,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
             plan: null,
             method: null,
             detail: errorMessage(error),
+            limitedUntil: null,
           },
         },
       }));
@@ -186,10 +194,10 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
     }
   },
 
-  async saveAgent(id, { name, accountId, instructions, workingDir, model }) {
+  async saveAgent(id, { name, accountId, instructions, workingDir, model, fallbackAccountId }) {
     const agent = id
-      ? await commands.updateAgent(id, name, accountId, instructions, workingDir, model)
-      : await commands.createAgent(name, accountId, instructions, workingDir, model);
+      ? await commands.updateAgent(id, name, accountId, instructions, workingDir, model, fallbackAccountId)
+      : await commands.createAgent(name, accountId, instructions, workingDir, model, fallbackAccountId);
     set((s) => ({ agents: [...s.agents.filter((a) => a.id !== agent.id), agent].sort(byName) }));
     return agent;
   },
@@ -216,6 +224,9 @@ export async function subscribeToWorkspace(): Promise<() => void> {
         });
         void useWorkspace.getState().refreshStatus(payload.accountId);
       }
+    }),
+    events.accountLimitChanged.listen(({ payload }) => {
+      void useWorkspace.getState().refreshStatus(payload.accountId);
     }),
     events.installProgress.listen(({ payload }) => {
       useWorkspace.setState((s) => {

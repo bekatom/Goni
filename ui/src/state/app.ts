@@ -5,7 +5,15 @@ import { errorMessage } from "@/lib/utils";
 
 export type View = "room" | "agents" | "memory" | "accounts" | "settings";
 
+/** Something another screen asked the Agents page to open. */
+export type AgentsRequest = { kind: "new" } | { kind: "edit"; agentId: string };
+
+/** A message to scroll to and highlight (from search). `at` makes repeated jumps distinct. */
+export type FocusTarget = { roomId: string; messageId: string; at: number };
+
 export const PAGE_SIZE = 50;
+/** Older pages loaded at most when jumping to an old message. */
+const MAX_JUMP_PAGES = 40;
 const LAST_ROOM_KEY = "goni.lastRoomId";
 
 type AppState = {
@@ -22,6 +30,9 @@ type AppState = {
   permissions: Record<string, PermissionRequest>;
   /** Last error to show in the toast; cleared by the user or the next success. */
   error: string | null;
+  paletteOpen: boolean;
+  focus: FocusTarget | null;
+  agentsRequest: AgentsRequest | null;
 
   loadRooms: () => Promise<void>;
   selectRoom: (id: string) => void;
@@ -38,6 +49,13 @@ type AppState = {
   stopRoom: (roomId: string) => Promise<void>;
   answerPermission: (id: string, optionId: string | null) => Promise<void>;
   setError: (error: string | null) => void;
+  setPaletteOpen: (open: boolean) => void;
+  /** Opens a room at a message, loading older pages until it is there. */
+  openMessage: (roomId: string, messageId: string) => Promise<void>;
+  /** Removes a message (from `message-deleted` events). */
+  removeMessage: (roomId: string, messageId: string) => void;
+  retryMessage: (messageId: string) => Promise<void>;
+  requestAgents: (request: AgentsRequest | null) => void;
 };
 
 /** Message ids are UUIDv7, so they sort by time. */
@@ -70,6 +88,9 @@ export const useApp = create<AppState>()((set, get) => ({
   activeRuns: [],
   permissions: {},
   error: null,
+  paletteOpen: false,
+  focus: null,
+  agentsRequest: null,
 
   async loadRooms() {
     try {
@@ -225,6 +246,45 @@ export const useApp = create<AppState>()((set, get) => ({
   setError(error) {
     set({ error });
   },
+
+  setPaletteOpen(open) {
+    set({ paletteOpen: open });
+  },
+
+  async openMessage(roomId, messageId) {
+    get().selectRoom(roomId);
+    if (!get().messages[roomId]) await get().loadLatest(roomId);
+    // Ids sort by time: load older pages while the oldest loaded message is newer than the target.
+    for (let page = 0; page < MAX_JUMP_PAGES; page++) {
+      const loaded = get().messages[roomId] ?? [];
+      if (loaded.some((m) => m.id === messageId)) break;
+      const oldest = loaded[0];
+      if (!oldest || oldest.id < messageId || !get().hasOlder[roomId]) break;
+      if ((await get().loadOlder(roomId)) === 0) break;
+    }
+    set({ focus: { roomId, messageId, at: Date.now() } });
+  },
+
+  removeMessage(roomId, messageId) {
+    set((s) => {
+      const current = s.messages[roomId];
+      if (!current) return {};
+      return { messages: { ...s.messages, [roomId]: current.filter((m) => m.id !== messageId) } };
+    });
+  },
+
+  async retryMessage(messageId) {
+    try {
+      await commands.retryMessage(messageId);
+      set({ error: null });
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    }
+  },
+
+  requestAgents(request) {
+    set(request ? { agentsRequest: request, view: "agents" } : { agentsRequest: null });
+  },
 }));
 
 /** Follows what the Rust side pushes. Call once; returns a function that stops listening. */
@@ -232,6 +292,7 @@ export async function subscribeToBackend(): Promise<() => void> {
   const { upsertMessage } = useApp.getState();
   const unlisten = await Promise.all([
     events.messageChanged.listen((e) => upsertMessage(e.payload)),
+    events.messageDeleted.listen((e) => useApp.getState().removeMessage(e.payload.roomId, e.payload.id)),
     events.runsChanged.listen((e) => useApp.setState({ activeRuns: e.payload.active })),
     events.permissionRequested.listen((e) =>
       useApp.setState((s) => ({ permissions: { ...s.permissions, [e.payload.id]: e.payload } })),

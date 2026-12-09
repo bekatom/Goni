@@ -12,7 +12,9 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::mpsc;
 
-use crate::events::{ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RunsChanged};
+use crate::events::{
+    AccountLimitChanged, ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RunsChanged,
+};
 use crate::state::{AppState, account_config, expand_home, with_store};
 
 /// How many unseen room messages an agent gets with each prompt.
@@ -210,15 +212,17 @@ async fn run_once(app: &AppHandle, agent_id: &str, room_id: &str) {
         let room = s.get_room(&room_id_owned)?;
         let context = s.context_for_agent(&room_id_owned, &agent_id_owned, CONTEXT_LIMIT)?;
         let agents = s.list_agents()?;
+        // A missing fallback account only means there is nothing to switch to.
+        let fallback = agent.fallback_account_id.as_deref().and_then(|id| s.get_account(id).ok());
         let about: String =
             context.iter().rev().take(MEMORY_ABOUT_MESSAGES).map(|m| m.body.as_str()).collect::<Vec<_>>().join("\n");
         let (pinned, relevant) = s.memories_for_context(&agent_id_owned, &room_id_owned, &about, MEMORY_RELEVANT)?;
         let memories = goni_core::pick_for_context(pinned, relevant, goni_core::MEMORY_CONTEXT_CHARS);
         let reply = s.start_agent_message(&room_id_owned, &agent_id_owned)?;
-        Ok((agent, account, room, context, agents, memories, reply))
+        Ok((agent, account, fallback, room, context, agents, memories, reply))
     })
     .await;
-    let Ok((agent, account, room, context, agents, memories, reply)) = loaded else {
+    let Ok((agent, account, fallback, room, context, agents, memories, reply)) = loaded else {
         tracing::warn!("could not start a run: agent, account or room is gone");
         return;
     };
@@ -226,34 +230,72 @@ async fn run_once(app: &AppHandle, agent_id: &str, room_id: &str) {
     let _ = MessageChanged(reply.clone()).emit(app);
     emit_runs(app, &state.runs);
 
-    let spec = match agent_spec(&state, &agent, &account) {
-        Ok(spec) => spec,
-        Err(error) => {
-            finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(error)).await;
+    let prompt = build_prompt(&agent, &room, &context, &agents, &memories);
+    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, room_id).into_iter().collect();
+    let accounts = account_order(&state.limits, account, fallback, goni_store::now_ms());
+    for (i, account) in accounts.iter().enumerate() {
+        let spec = match agent_spec(&state, &agent, account) {
+            Ok(spec) => spec,
+            Err(error) => {
+                finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(error)).await;
+                return;
+            }
+        };
+        if let Err(error) = std::fs::create_dir_all(&spec.cwd) {
+            let detail = format!("Could not create the working folder {}: {error}", spec.cwd.display());
+            finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(detail)).await;
             return;
         }
-    };
-    if let Err(error) = std::fs::create_dir_all(&spec.cwd) {
-        let detail = format!("Could not create the working folder {}: {error}", spec.cwd.display());
-        finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(detail)).await;
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
+        let outcome = state.pool.prompt_with(&spec, room_id, prompt.clone(), tx, &servers).await;
+        // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
+        let (body, steps) = progress.await.unwrap_or_default();
+
+        let switched = (account.id != agent.account_id).then(|| {
+            format!(
+                "Answered with the fallback account {}: the agent's own account is at its usage limit.",
+                account.label
+            )
+        });
+        let (status, error) = match outcome {
+            Ok(Outcome::Completed) => (MessageStatus::Complete, switched),
+            Ok(Outcome::Cancelled) => (MessageStatus::Cancelled, None),
+            Ok(Outcome::Stopped(reason)) => (MessageStatus::Complete, Some(stop_reason_text(&reason))),
+            Err(error) => {
+                let text = error.to_string();
+                if goni_core::is_usage_limit(&text) {
+                    let now = goni_store::now_ms();
+                    state.limits.mark(&account.id, goni_core::usage_limit_reset(&text, now), now);
+                    let _ = AccountLimitChanged { account_id: account.id.clone() }.emit(app);
+                    // Nothing was said yet: the next allowed account answers in the same reply.
+                    if body.is_empty() && i + 1 < accounts.len() {
+                        continue;
+                    }
+                }
+                (MessageStatus::Failed, Some(explain_error(&text)))
+            }
+        };
+        if status != MessageStatus::Failed && state.limits.clear(&account.id) {
+            let _ = AccountLimitChanged { account_id: account.id.clone() }.emit(app);
+        }
+        finish(app, &reply.id, body, steps, status, error).await;
         return;
     }
+}
 
-    let prompt = build_prompt(&agent, &room, &context, &agents, &memories);
-    let (tx, rx) = mpsc::unbounded_channel();
-    let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
-    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, room_id).into_iter().collect();
-    let outcome = state.pool.prompt_with(&spec, room_id, prompt, tx, &servers).await;
-    // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
-    let (body, steps) = progress.await.unwrap_or_default();
-
-    let (status, error) = match outcome {
-        Ok(Outcome::Completed) => (MessageStatus::Complete, None),
-        Ok(Outcome::Cancelled) => (MessageStatus::Cancelled, None),
-        Ok(Outcome::Stopped(reason)) => (MessageStatus::Complete, Some(stop_reason_text(&reason))),
-        Err(error) => (MessageStatus::Failed, Some(explain_error(&error.to_string()))),
-    };
-    finish(app, &reply.id, body, steps, status, error).await;
+/// The accounts to try, in order: the agent's own, then its fallback; any at its usage limit go
+/// last (a limit may have ended early, so it is still tried).
+fn account_order(
+    limits: &crate::state::UsageLimits,
+    account: goni_core::Account,
+    fallback: Option<goni_core::Account>,
+    now: goni_core::TimestampMs,
+) -> Vec<goni_core::Account> {
+    let mut accounts: Vec<_> = std::iter::once(account).chain(fallback).collect();
+    accounts.sort_by_key(|a| limits.get(&a.id, now).is_some());
+    accounts
 }
 
 /// Collects a run's events into the reply, pushing it to the UI as it grows.
@@ -502,6 +544,7 @@ mod tests {
             instructions: String::new(),
             working_dir: "~/Goni".into(),
             model: None,
+            fallback_account_id: None,
             created_at: 0,
         }
     }
@@ -517,6 +560,7 @@ mod tests {
             steps: Vec::new(),
             error: None,
             hops: 0,
+            error_action: None,
         }
     }
 
@@ -604,5 +648,25 @@ mod tests {
     fn stopping_unknown_messages_is_harmless() {
         let runs = Runs::default();
         assert_eq!(runs.find_by_message("nope"), None);
+    }
+
+    #[test]
+    fn limited_accounts_are_tried_last() {
+        let account = |id: &str| goni_core::Account {
+            id: id.into(),
+            provider: goni_core::Provider::Claude,
+            label: id.into(),
+            config_dir: String::new(),
+            shared_config: false,
+            created_at: 0,
+        };
+        let limits = crate::state::UsageLimits::default();
+        let ids = |list: Vec<goni_core::Account>| list.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(account_order(&limits, account("own"), Some(account("spare")), 0)), ["own", "spare"]);
+        limits.mark("own", Some(5_000), 0);
+        assert_eq!(ids(account_order(&limits, account("own"), Some(account("spare")), 1_000)), ["spare", "own"]);
+        assert_eq!(ids(account_order(&limits, account("own"), None, 1_000)), ["own"]);
+        // The limit ends on time.
+        assert_eq!(ids(account_order(&limits, account("own"), Some(account("spare")), 6_000)), ["own", "spare"]);
     }
 }

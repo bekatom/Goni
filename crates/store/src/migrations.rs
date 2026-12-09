@@ -104,6 +104,8 @@ const STEPS: &[&str] = &[
     CREATE TRIGGER agents_ad_memories AFTER DELETE ON agents BEGIN
         DELETE FROM memories WHERE scope_kind = 'agent' AND scope_id = old.id;
     END;",
+    // 6: the account an agent switches to while its own is at its usage limit.
+    "ALTER TABLE agents ADD COLUMN fallback_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -6,6 +6,7 @@ import {
   Globe,
   Loader2,
   Pencil,
+  RotateCw,
   Search,
   ShieldQuestion,
   Square,
@@ -16,9 +17,11 @@ import {
 import { type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
+import { usageLimitText } from "@/lib/format";
 import type { Message, PermissionRequest, ToolStep } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useWorkspace } from "@/state/workspace";
 
 /** Message text with @mentions of known agents highlighted. */
 export function MessageBody({ body, agentNames }: { body: string; agentNames: Set<string> }) {
@@ -173,18 +176,74 @@ export function MessageFooter({ message }: { message: Message }) {
   if (message.status === "cancelled") {
     return <p className="mt-0.5 text-[12px] text-muted-foreground">{message.error ?? "Stopped"}</p>;
   }
+  if (message.status === "failed") return <ErrorCard message={message} />;
   if (message.error) {
     return (
-      <p
-        className={cn(
-          "mt-1 flex items-start gap-1.5 text-[12px]",
-          message.status === "failed" ? "text-destructive" : "text-muted-foreground",
-        )}
-      >
+      <p className="mt-1 flex items-start gap-1.5 text-[12px] text-muted-foreground">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
         <span className="selectable">{message.error}</span>
       </p>
     );
   }
   return null;
+}
+
+const ERROR_TITLES = {
+  signIn: "This agent's account is signed out",
+  install: "This agent's adapter is not installed",
+  usageLimit: "This agent's account hit its usage limit",
+  retry: "The reply failed",
+} as const;
+
+/** A failed reply: what went wrong in plain words, the fix, and Try again. */
+export function ErrorCard({ message }: { message: Message }) {
+  const action = message.errorAction ?? "retry";
+  const agentId = message.author.kind === "agent" ? message.author.id : null;
+  const agent = useWorkspace((s) => s.agents.find((a) => a.id === agentId));
+  const status = useWorkspace((s) => (agent ? s.statuses[agent.accountId] : undefined));
+  const hasSpare = useWorkspace((s) => {
+    const own = s.accounts.find((a) => a.id === agent?.accountId);
+    return s.accounts.some((a) => a.id !== own?.id && a.provider === own?.provider);
+  });
+  const busy = useApp((s) => s.activeRuns.some((r) => r.agentId === agentId && r.roomId === message.roomId));
+  const { retryMessage, setView, requestAgents } = useApp.getState();
+  const until = status?.state === "limited" ? usageLimitText(status.limitedUntil) : null;
+
+  return (
+    <section
+      aria-label="Reply failed"
+      className="mt-1.5 max-w-[620px] rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5"
+    >
+      <p className="flex items-center gap-1.5 text-[13px] font-medium text-destructive">
+        <CircleAlert className="size-3.5 shrink-0" />
+        {ERROR_TITLES[action]}
+      </p>
+      <p className="selectable mt-1 text-[12px] text-muted-foreground">
+        {action === "usageLimit" && until ? `${until}. ` : ""}
+        {message.error}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {(action === "signIn" || action === "install") && (
+          <Button size="sm" onClick={() => setView("accounts")}>
+            Open Accounts
+          </Button>
+        )}
+        {action === "usageLimit" && agent && !agent.fallbackAccountId && hasSpare && (
+          <Button size="sm" onClick={() => requestAgents({ kind: "edit", agentId: agent.id })}>
+            Choose a fallback account
+          </Button>
+        )}
+        {agentId && (
+          <Button
+            size="sm"
+            variant={action === "retry" ? "primary" : "secondary"}
+            disabled={busy}
+            onClick={() => void retryMessage(message.id)}
+          >
+            <RotateCw /> Try again
+          </Button>
+        )}
+      </div>
+    </section>
+  );
 }

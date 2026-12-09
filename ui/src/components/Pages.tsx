@@ -7,13 +7,16 @@ import { Input } from "@/components/ui/input";
 import type { ThemePreference } from "@/lib/theme";
 import type { Settings } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
+import { useApp } from "@/state/app";
 import { useTheme } from "@/state/theme";
+import { useWorkspace } from "@/state/workspace";
 
 export function NoRoomsPage({ onNewRoom }: { onNewRoom: () => void }) {
   return (
     <Page title="Goni">
       <EmptyState icon={<Hash />} title="Create your first room">
         <p>Rooms are where you and your agents work together on one thing.</p>
+        <GettingStarted />
         <Button className="mt-4" onClick={onNewRoom}>
           New room
         </Button>
@@ -153,5 +156,42 @@ function HandoffSetting() {
         </p>
       )}
     </>
+  );
+}
+
+/** The three steps to a first reply, ticked off as they are done. */
+function GettingStarted() {
+  const hasAccounts = useWorkspace((s) => s.accounts.length > 0);
+  const hasAgents = useWorkspace((s) => s.agents.length > 0);
+  const { setView, requestAgents } = useApp.getState();
+  const steps = [
+    { done: hasAccounts, label: "Add your Claude or ChatGPT account", run: () => setView("accounts") },
+    { done: hasAgents, label: "Create an agent", run: () => requestAgents({ kind: "new" }) },
+    { done: false, label: "Create a room and @mention the agent", run: null },
+  ];
+  if (hasAccounts && hasAgents) return null;
+  return (
+    <ol className="mx-auto mt-4 w-fit space-y-1.5 text-left text-[13px]">
+      {steps.map((step, i) => (
+        <li key={step.label} className="flex items-center gap-2">
+          <span
+            className={
+              step.done
+                ? "flex size-5 items-center justify-center rounded-full bg-primary text-[11px] text-primary-foreground"
+                : "flex size-5 items-center justify-center rounded-full border border-border text-[11px] text-muted-foreground"
+            }
+          >
+            {step.done ? "✓" : i + 1}
+          </span>
+          {step.run && !step.done ? (
+            <button type="button" className="font-medium text-primary hover:underline" onClick={step.run}>
+              {step.label}
+            </button>
+          ) : (
+            <span className={step.done ? "text-muted-foreground line-through" : undefined}>{step.label}</span>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }

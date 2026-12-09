@@ -25,6 +25,13 @@ export function formatDay(ms: number, now: number = Date.now()): string {
   return dayWithYearFormat.format(ms);
 }
 
+/** "At its usage limit until 3:40 PM" (or "until Monday, December 1, 9:00 AM"). */
+export function usageLimitText(until: number | null, now: number = Date.now()): string {
+  if (until === null) return "At its usage limit";
+  const day = isSameDay(until, now) ? "" : `${formatDay(until, now)}, `;
+  return `At its usage limit until ${day}${formatTime(until)}`;
+}
+
 export function isSameDay(a: number, b: number): boolean {
   return startOfDay(a) === startOfDay(b);
 }

@@ -1,4 +1,4 @@
-import { Bot, Brain, Hash, Moon, Plus, Settings, Sun, UserRound } from "lucide-react";
+import { Bot, Brain, Hash, Moon, Plus, Search, Settings, Sun, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Button } from "@/components/ui/button";
@@ -22,11 +22,24 @@ export function Sidebar({ onNewRoom }: Props) {
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
+  const openPalette = () => useApp.getState().setPaletteOpen(true);
 
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar">
       {/* Title-bar strip: drags the window and leaves room for the macOS traffic lights. */}
       <div data-tauri-drag-region className="h-11 shrink-0" />
+
+      <div className="px-2 pb-2">
+        <button
+          type="button"
+          onClick={openPalette}
+          className="flex h-8 w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 text-[13px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
+        >
+          <Search className="size-3.5" />
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="text-[11px]">{mod}K</kbd>
+        </button>
+      </div>
 
       <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Workspace">
         <SectionHeader
@@ -81,7 +94,11 @@ export function Sidebar({ onNewRoom }: Props) {
         <ul className="space-y-px">
           {agents.map((agent) => (
             <li key={agent.id}>
-              <NavItem active={false} onClick={() => setView("agents")} icon={<Bot />}>
+              <NavItem
+                active={false}
+                onClick={() => useApp.getState().requestAgents({ kind: "edit", agentId: agent.id })}
+                icon={<Bot />}
+              >
                 <span className="flex items-center gap-2">
                   {agent.name}
                   <AgentStatusDot agentId={agent.id} hideIdle />

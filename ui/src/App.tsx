@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AccountsPage } from "@/components/AccountsPage";
 import { AgentsPage } from "@/components/AgentsPage";
+import { CommandPalette } from "@/components/CommandPalette";
 import { MemoryPage } from "@/components/MemoryPage";
 import { NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
@@ -37,7 +38,11 @@ export function App() {
       const mod = isMac ? event.metaKey : event.ctrlKey;
       if (!mod) return;
       const key = event.key.toLowerCase();
-      if (key === "n" && !event.shiftKey) {
+      if (key === "k") {
+        event.preventDefault();
+        const { paletteOpen, setPaletteOpen } = useApp.getState();
+        setPaletteOpen(!paletteOpen);
+      } else if (key === "n" && !event.shiftKey) {
         event.preventDefault();
         setCreating(true);
       } else if (key === "l" && event.shiftKey) {
@@ -71,6 +76,7 @@ export function App() {
       <Sidebar onNewRoom={() => setCreating(true)} />
       <main className="flex min-w-0 flex-1 flex-col">{main}</main>
       <RoomDialog open={creating} onOpenChange={setCreating} />
+      <CommandPalette onNewRoom={() => setCreating(true)} />
       <Toast />
     </div>
   );

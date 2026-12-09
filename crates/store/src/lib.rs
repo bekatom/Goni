@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goni_core::{
-    Account, Agent, Author, Message, MessageStatus, Provider, Room, Settings, TimestampMs, ToolStep, ValidationError,
+    Account, Agent, Author, Message, MessageStatus, Provider, Room, SearchHit, Settings, TimestampMs, ToolStep,
+    ValidationError,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -36,6 +37,8 @@ pub struct AgentInput {
     pub working_dir: String,
     /// Blank for the account's default model.
     pub model: String,
+    /// Blank for none.
+    pub fallback_account_id: String,
 }
 
 impl AgentInput {
@@ -46,6 +49,7 @@ impl AgentInput {
             instructions: instructions.to_owned(),
             working_dir: working_dir.to_owned(),
             model: String::new(),
+            fallback_account_id: String::new(),
         }
     }
 }
@@ -54,7 +58,7 @@ pub struct Store {
     conn: Connection,
 }
 
-fn now_ms() -> TimestampMs {
+pub fn now_ms() -> TimestampMs {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).unwrap_or(0)
 }
 
@@ -90,17 +94,24 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     };
     let status: String = row.get(6)?;
     let steps: String = row.get(7)?;
+    let status = MessageStatus::parse(&status);
+    let error: Option<String> = row.get(8)?;
+    let error_action = match (&status, &error) {
+        (MessageStatus::Failed, Some(error)) => Some(goni_core::error_action(error)),
+        _ => None,
+    };
     Ok(Message {
         id: row.get(0)?,
         room_id: row.get(1)?,
         author,
         body: row.get(4)?,
         created_at: row.get(5)?,
-        status: MessageStatus::parse(&status),
+        status,
         // A malformed column only loses the step list, never the message.
         steps: serde_json::from_str(&steps).unwrap_or_default(),
-        error: row.get(8)?,
+        error,
         hops: row.get(9)?,
+        error_action,
     })
 }
 
@@ -118,7 +129,7 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model";
+const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id";
 
 fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -128,6 +139,7 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         instructions: row.get(3)?,
         working_dir: row.get(4)?,
         model: row.get(6)?,
+        fallback_account_id: row.get(7)?,
         created_at: row.get(5)?,
     })
 }
@@ -300,14 +312,14 @@ impl Store {
     /// What an agent has not seen yet in a room: the messages after its own latest reply there,
     /// at most `limit` (the newest), oldest first. Streaming messages are left out. Its own
     /// hand-off posts do not count as replies: they come mid-turn, so messages before them may
-    /// still be new to it.
+    /// still be new to it. Nor do failed replies, so trying again sees the same messages.
     pub fn context_for_agent(&self, room_id: &str, agent_id: &str, limit: u32) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
              WHERE m.room_id = ?1 AND m.status != 'streaming'
                AND m.id > COALESCE((SELECT MAX(id) FROM messages
                                     WHERE room_id = ?1 AND author_kind = 'agent' AND author_id = ?2
-                                      AND status != 'streaming' AND hops = 0), '')
+                                      AND status NOT IN ('streaming', 'failed') AND hops = 0), '')
              ORDER BY m.id DESC LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![room_id, agent_id, limit.clamp(1, 200)], message_from_row)?;
@@ -432,14 +444,29 @@ impl Store {
         &self,
         input: &AgentInput,
         except_id: Option<&str>,
-    ) -> Result<(String, String, Option<String>)> {
+    ) -> Result<(String, String, Option<String>, Option<String>)> {
         let name = goni_core::agent_name(&input.name)?;
         let instructions = goni_core::agent_instructions(&input.instructions)?;
         let model = goni_core::agent_model(&input.model)?;
         if input.working_dir.trim().is_empty() {
             return Err(ValidationError::Empty { field: "Working folder" }.into());
         }
-        self.get_account(&input.account_id)?;
+        let account = self.get_account(&input.account_id)?;
+        let fallback = match input.fallback_account_id.trim() {
+            "" => None,
+            id if id == account.id => {
+                return Err(StoreError::Conflict("The fallback account must be a different account.".into()));
+            }
+            id => {
+                let fallback = self.get_account(id)?;
+                if fallback.provider != account.provider {
+                    return Err(StoreError::Conflict(
+                        "The fallback account must be the same kind (Claude or ChatGPT) as the agent's account.".into(),
+                    ));
+                }
+                Some(fallback.id)
+            }
+        };
         let taken: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM agents WHERE name = ?1 AND id != COALESCE(?2, ''))",
             params![name, except_id],
@@ -448,26 +475,27 @@ impl Store {
         if taken {
             return Err(StoreError::Conflict(format!("An agent called @{name} already exists.")));
         }
-        Ok((name, instructions, model))
+        Ok((name, instructions, model, fallback))
     }
 
     pub fn create_agent(&self, input: &AgentInput) -> Result<Agent> {
-        let (name, instructions, model) = self.check_agent_input(input, None)?;
+        let (name, instructions, model, fallback) = self.check_agent_input(input, None)?;
         let id = new_id();
         self.conn.execute(
-            "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, now_ms()],
+            "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, fallback_account_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, fallback, now_ms()],
         )?;
         self.get_agent(&id)
     }
 
     pub fn update_agent(&self, id: &str, input: &AgentInput) -> Result<Agent> {
-        let (name, instructions, model) = self.check_agent_input(input, Some(id))?;
+        let (name, instructions, model, fallback) = self.check_agent_input(input, Some(id))?;
         let changed = self.conn.execute(
-            "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6
+            "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6,
+                               fallback_account_id = ?7
              WHERE id = ?1",
-            params![id, name, input.account_id, instructions, input.working_dir.trim(), model],
+            params![id, name, input.account_id, instructions, input.working_dir.trim(), model, fallback],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound("Agent"));
@@ -513,21 +541,36 @@ impl Store {
 
     /// Full-text search over all message bodies, best matches first.
     /// Each word of `query` is matched as a prefix; FTS syntax in it is not interpreted.
-    pub fn search_messages(&self, query: &str, limit: u32) -> Result<Vec<Message>> {
+    /// Deletes one message (a failed reply I am trying again).
+    pub fn delete_message(&self, id: &str) -> Result<()> {
+        if self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::NotFound("Message"));
+        }
+        Ok(())
+    }
+
+    /// Messages in every room that contain all the words of `query` (each as a prefix), best
+    /// matches first, with a short excerpt around the match.
+    pub fn search_messages(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
         let fts_query = query
-            .split_whitespace()
-            .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .take(16)
+            .map(|word| format!("\"{}\"*", word.to_lowercase()))
             .collect::<Vec<_>>()
             .join(" ");
         if fts_query.is_empty() {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS}
+            "SELECT {MESSAGE_COLUMNS}, snippet(messages_fts, 0, ?3, ?4, '…', 16)
              FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
-             WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ?2"
+             WHERE messages_fts MATCH ?1 AND m.status != 'streaming' ORDER BY rank LIMIT ?2"
         ))?;
-        let rows = stmt.query_map(params![fts_query, limit.clamp(1, 200)], message_from_row)?;
+        let marks = (goni_core::SEARCH_MARK_START.to_string(), goni_core::SEARCH_MARK_END.to_string());
+        let rows = stmt.query_map(params![fts_query, limit.clamp(1, 200), marks.0, marks.1], |row| {
+            Ok(SearchHit { message: message_from_row(row)?, snippet: row.get(10)? })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -595,9 +638,44 @@ mod tests {
 
         let hits = store.search_messages("postg migr", 10).unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].author, Author::Me);
+        assert_eq!(hits[0].message.author, Author::Me);
+        assert_eq!(hits[0].snippet, "We should \u{E000}migrate\u{E001} to \u{E000}Postgres\u{E001}");
         assert!(store.search_messages("\" OR NEAR(", 10).unwrap().is_empty());
         assert!(store.search_messages("   ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_replies_carry_their_fix_and_do_not_hide_context() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        store.post_message(&room.id, &Author::Me, "@claude hi").unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        let failed = store
+            .finish_agent_message(&reply.id, MessageStatus::Failed, Some("Claude AI usage limit reached|1767225600"))
+            .unwrap();
+        assert_eq!(failed.error_action, Some(goni_core::ErrorAction::UsageLimit));
+        // Trying again sees my message, not an empty context.
+        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        assert_eq!(context.first().map(|m| m.body.as_str()), Some("@claude hi"));
+    }
+
+    #[test]
+    fn fallback_accounts_must_be_another_account_of_the_same_kind() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, agent) = account_and_agent(&store);
+        let spare = store.create_account(Provider::Claude, "Spare", "/tmp/spare", false).unwrap();
+        let gpt = store.create_account(Provider::Codex, "GPT", "/tmp/gpt", false).unwrap();
+        let mut input = AgentInput::new("claude", &account.id, "", "~/Goni");
+        input.fallback_account_id = spare.id.clone();
+        assert_eq!(store.update_agent(&agent.id, &input).unwrap().fallback_account_id, Some(spare.id.clone()));
+        input.fallback_account_id = gpt.id.clone();
+        assert!(store.update_agent(&agent.id, &input).is_err());
+        input.fallback_account_id = account.id.clone();
+        assert!(store.update_agent(&agent.id, &input).is_err());
+        // Deleting the fallback account clears it.
+        store.delete_account(&spare.id).unwrap();
+        assert_eq!(store.get_agent(&agent.id).unwrap().fallback_account_id, None);
     }
 
     #[test]

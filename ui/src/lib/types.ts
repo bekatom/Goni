@@ -3,11 +3,13 @@
 // plain name.
 export type {
   Account,
+  AccountState,
   AccountStatus_Serialize as AccountStatus,
   ActiveRun,
   AdapterStatus,
   Agent_Serialize as Agent,
   Author,
+  ErrorAction,
   ExportFormat,
   ImportItem,
   InstallProgress_Serialize as InstallProgress,
@@ -23,6 +25,7 @@ export type {
   Provider,
   Room,
   RuntimeStatus_Serialize as RuntimeStatus,
+  SearchHit_Serialize as SearchHit,
   Settings,
   StepStatus,
   ToolStep,

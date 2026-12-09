@@ -21,6 +21,7 @@ type Backend = {
   maxHandoffs: number;
   autoApprove: boolean;
   memories: Memory[];
+  limited: string[];
   calls: { cmd: string; args: Record<string, unknown> }[];
 };
 
@@ -35,6 +36,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     maxHandoffs: 6,
     autoApprove: false,
     memories: [],
+    limited: [],
     calls: [],
     ...seed,
   };
@@ -50,6 +52,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     steps: [],
     error: null,
     hops: 0,
+    errorAction: null,
   });
 
   mockIPC(
@@ -73,7 +76,11 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
           return room;
         }
         case "list_messages":
-          return structuredClone(db.messages.filter((m) => m.roomId === a.roomId).slice(-Number(a.limit)));
+          return structuredClone(
+            db.messages
+              .filter((m) => m.roomId === a.roomId && (!a.before || m.id < String(a.before)))
+              .slice(-Number(a.limit)),
+          );
         case "post_message": {
           const m = message(String(a.roomId), String(a.body));
           db.messages.push(m);
@@ -87,7 +94,51 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "list_agents":
           return structuredClone(db.agents);
         case "account_status":
-          return { accountId: a.id, state: "ready", email: null, plan: "max", method: null, detail: null };
+          return db.limited.includes(String(a.id))
+            ? {
+                accountId: a.id,
+                state: "limited",
+                email: null,
+                plan: "max",
+                method: null,
+                detail: null,
+                limitedUntil: null,
+              }
+            : {
+                accountId: a.id,
+                state: "ready",
+                email: null,
+                plan: "max",
+                method: null,
+                detail: null,
+                limitedUntil: null,
+              };
+        case "update_agent": {
+          const index = db.agents.findIndex((x) => x.id === a.id);
+          const current = db.agents[index] as Agent;
+          const updated: Agent = {
+            ...current,
+            name: String(a.name),
+            accountId: String(a.accountId),
+            instructions: String(a.instructions),
+            workingDir: String(a.workingDir),
+            model: a.model ? String(a.model) : null,
+            fallbackAccountId: a.fallbackAccountId ? String(a.fallbackAccountId) : null,
+          };
+          db.agents[index] = updated;
+          return updated;
+        }
+        case "search_messages": {
+          const words = String(a.query).toLowerCase().split(/\s+/);
+          return db.messages
+            .filter((m) => words.every((w) => m.body.toLowerCase().includes(w)))
+            .map((m) => ({
+              message: m,
+              snippet: m.body.replace(new RegExp(`(${words[0]})`, "i"), "\uE000$1\uE001"),
+            }));
+        }
+        case "retry_message":
+          return null;
         case "runtime_status":
           return {
             claudeCli: true,
@@ -117,6 +168,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             instructions: String(a.instructions),
             workingDir: String(a.workingDir),
             model: a.model ? String(a.model) : null,
+            fallbackAccountId: a.fallbackAccountId ? String(a.fallbackAccountId) : null,
             createdAt: Date.now(),
           };
           db.agents.push(created);
@@ -237,6 +289,7 @@ const agent = (id: string, name: string): Agent => ({
   instructions: "",
   workingDir: "~/Goni",
   model: null,
+  fallbackAccountId: null,
   createdAt: 1,
 });
 
@@ -250,6 +303,9 @@ beforeEach(() => {
     activeRuns: [],
     permissions: {},
     error: null,
+    paletteOpen: false,
+    focus: null,
+    agentsRequest: null,
   });
   useWorkspace.setState({
     accounts: [],
@@ -351,6 +407,7 @@ describe("agents in rooms", () => {
       steps: [],
       error: null,
       hops: 0,
+      errorAction: null,
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -419,9 +476,149 @@ describe("agents in rooms", () => {
         steps: [],
         error: "Authentication required. Open Accounts and sign in to this agent's account.",
         hops: 0,
+        errorAction: "signIn",
       } satisfies Message),
     );
-    expect(await screen.findByText(/Open Accounts and sign in/)).toBeTruthy();
+    const card = await screen.findByRole("region", { name: "Reply failed" });
+    expect(within(card).getByText("This agent's account is signed out")).toBeTruthy();
+    expect(within(card).getByText(/Open Accounts and sign in/)).toBeTruthy();
+    await user.click(within(card).getByRole("button", { name: "Open Accounts" }));
+    expect(useApp.getState().view).toBe("accounts");
+  });
+});
+
+describe("error cards and usage limits", () => {
+  const spare: Account = { ...account, id: "acc-2", label: "Claude Pro — spare" };
+  const failed = (roomId: string, extra: Partial<Message> = {}): Message => ({
+    id: "id-9001",
+    roomId,
+    author: { kind: "agent", id: "a1" },
+    body: "",
+    createdAt: Date.now(),
+    status: "failed",
+    steps: [],
+    error: "Claude AI usage limit reached. This account has hit its usage limit.",
+    hops: 0,
+    errorAction: "usageLimit",
+    ...extra,
+  });
+
+  it("tries a failed reply again", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "general");
+    const roomId = useApp.getState().selectedRoomId as string;
+    await act(() =>
+      emit("message-changed", failed(roomId, { error: "the agent process exited", errorAction: "retry" })),
+    );
+    const card = await screen.findByRole("region", { name: "Reply failed" });
+    expect(within(card).getByText("The reply failed")).toBeTruthy();
+    await user.click(within(card).getByRole("button", { name: "Try again" }));
+    expect(db.calls.find((c) => c.cmd === "retry_message")?.args).toEqual({ id: "id-9001" });
+    await act(() => emit("message-deleted", { id: "id-9001", roomId }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Reply failed" })).toBeNull());
+  });
+
+  it("offers a fallback account when an account hits its usage limit", async () => {
+    const db = mockBackend({
+      accounts: [account, spare],
+      agents: [agent("a1", "claude")],
+      limited: [account.id],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "general");
+    const roomId = useApp.getState().selectedRoomId as string;
+    await act(() => emit("message-changed", failed(roomId)));
+    const card = await screen.findByRole("region", { name: "Reply failed" });
+    expect(await within(card).findByText(/At its usage limit\./)).toBeTruthy();
+
+    await user.click(within(card).getByRole("button", { name: "Choose a fallback account" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit @claude" });
+    await user.selectOptions(
+      within(dialog).getByLabelText("When this account hits its usage limit"),
+      "Switch to Claude Pro — spare",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(db.agents[0]?.fallbackAccountId).toBe("acc-2"));
+  });
+
+  it("shows limited accounts on the Accounts page", async () => {
+    mockBackend({ accounts: [account], limited: [account.id] });
+    render(<App />);
+    useApp.setState({ view: "accounts" });
+    expect((await screen.findAllByText(/At its usage limit/)).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Sign out/ })).toBeTruthy();
+  });
+});
+
+describe("search and the command palette", () => {
+  const room = (id: string, name: string): Room => ({ id, name, topic: "", createdAt: 1, lastActivityAt: 1 });
+  const old = (n: number, roomId: string, body: string): Message => ({
+    id: `m-${String(n).padStart(4, "0")}`,
+    roomId,
+    author: { kind: "me" },
+    body,
+    createdAt: 1_700_000_000_000 + n,
+    status: "complete",
+    steps: [],
+    error: null,
+    hops: 0,
+    errorAction: null,
+  });
+
+  async function openPalette(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /Search/ }));
+    return screen.findByRole("combobox", { name: /Search messages/ });
+  }
+
+  it("finds an old message in another room and jumps to it", async () => {
+    const messages = [old(1, "r2", "We deploy on Fridays")];
+    for (let n = 2; n <= 130; n++) messages.push(old(n, "r2", `filler ${n}`));
+    const db = mockBackend({ rooms: [room("r1", "general"), room("r2", "ops")], messages });
+    const user = userEvent.setup();
+    render(<App />);
+    const input = await openPalette(user);
+    await user.type(input, "deploy");
+    const option = await screen.findByRole("option", { name: /deploy on Fridays/ });
+    expect(within(option).getByText("deploy").tagName).toBe("MARK");
+    expect(within(option).getByText(/#ops · You/)).toBeTruthy();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r2"));
+    // Older pages load until the message is there, then the list scrolls to it.
+    await waitFor(() => expect(useApp.getState().messages.r2?.some((m) => m.id === "m-0001")).toBe(true));
+    expect(db.calls.filter((c) => c.cmd === "list_messages" && c.args.before).length).toBeGreaterThan(0);
+    await waitFor(() => expect(useApp.getState().focus).toBeNull());
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  it("runs actions and jumps to rooms from the keyboard", async () => {
+    mockBackend({ rooms: [room("r1", "general"), room("r2", "design")], accounts: [account] });
+    const user = userEvent.setup();
+    render(<App />);
+    let input = await openPalette(user);
+    await user.type(input, "desi");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r2"));
+
+    input = await openPalette(user);
+    await user.type(input, "new agent");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "New agent" })).toBeTruthy();
+  });
+
+  it("opens with the keyboard shortcut and says when nothing matches", async () => {
+    mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: /Search/ });
+    await user.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "zzzz");
+    expect(await screen.findByText("Nothing matches “zzzz”.")).toBeTruthy();
   });
 });
 
@@ -536,6 +733,7 @@ describe("hand-offs", () => {
       steps: [],
       error,
       hops,
+      errorAction: null,
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
     await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));
