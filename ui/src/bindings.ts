@@ -26,6 +26,9 @@ export const commands = {
 	stopMessage: (messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_message", { messageId }, options),
 	/**  Asks every agent working in the room to stop. */
 	stopRoom: (roomId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_room", { roomId }, options),
+	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("get_settings", undefined, options),
+	/**  Saves my settings; the hand-off limit applies to the next post an agent makes. */
+	saveSettings: (settings: Settings, options?: InvokeOptions) => __TAURI_INVOKE<Settings>("save_settings", { settings }, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
 	/**
@@ -62,12 +65,30 @@ export const commands = {
 	updateAgent: (id: string, name: string, accountId: string, instructions: string, workingDir: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, name, accountId, instructions, workingDir, model }, options),
 	/**  Deletes an agent and stops it. Its messages stay in their rooms. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
+	/**  Memories and suggestions, best matches first when `query` is given. */
+	listMemories: (query: string | null, status: MemoryStatus | null, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize[]>("list_memories", { query, status }, options),
+	/**  A memory I write myself: approved at once. */
+	createMemory: (text: string, scope: MemoryScope, tags: string[], options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize>("create_memory", { text, scope, tags }, options),
+	updateMemory: (id: string, text: string, tags: string[], scope: MemoryScope, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize>("update_memory", { id, text, tags, scope }, options),
+	setMemoryPinned: (id: string, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize>("set_memory_pinned", { id, pinned }, options),
+	deleteMemory: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_memory", { id }, options),
+	/**  Accepts an agent's suggestion. Returns the memory that now holds it (none for a forget). */
+	approveMemory: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize | null>("approve_memory", { id }, options),
+	/**  Drops an agent's suggestion. */
+	rejectMemory: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reject_memory", { id }, options),
+	/**  Splits pasted or loaded text into items to review before importing. */
+	splitMemoryImport: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportItem[]>("split_memory_import", { text }, options),
+	/**  Saves the items I reviewed, approved, for every agent. Returns how many were saved. */
+	importMemories: (items: ImportItem[], options?: InvokeOptions) => __TAURI_INVOKE<number>("import_memories", { items }, options),
+	/**  Writes my approved memories to the Downloads folder. Returns the file's path. */
+	exportMemories: (format: ExportFormat, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_memories", { format }, options),
 };
 
 /** Events */
 export const events = {
 	installProgress: makeEvent<InstallProgress_Serialize, InstallProgress_Deserialize>("install-progress"),
 	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
+	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
 	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
 	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
@@ -179,6 +200,14 @@ export type CommandError = {
 
 export type ErrorKind = "invalid" | "notFound" | "internal";
 
+export type ExportFormat = "json" | "markdown";
+
+/**  One item to import, with tags from the heading it was under. */
+export type ImportItem = {
+	text: string,
+	tags: string[],
+};
+
 /**  Output of installing a provider's adapter, line by line, then `finished` with an error if it failed. */
 export type InstallProgress = InstallProgress_Serialize | InstallProgress_Deserialize;
 
@@ -215,6 +244,72 @@ export type LoginProgress_Serialize = {
 	finished: boolean,
 };
 
+export type Memory = Memory_Serialize | Memory_Deserialize;
+
+/**  What a suggestion does when I approve it. */
+export type MemoryAction = 
+/**  Becomes a new memory. */
+"add" | 
+/**  Replaces the text and tags of `target_id`. */
+"update" | 
+/**  Deletes `target_id`. */
+"forget";
+
+/**  Shared memory changed (an agent suggested or saved something, or I edited it). */
+export type MemoryChanged = {
+	/**  Suggestions waiting for me now. */
+	suggestions: number,
+};
+
+/**  Who a memory is for. */
+export type MemoryScope = 
+/**  Every agent, in every room. */
+{ kind: "global" } | 
+/**  Every agent, in one room. */
+{ kind: "room"; id: string } | 
+/**  One agent, in every room. */
+{ kind: "agent"; id: string };
+
+export type MemoryStatus = 
+/**  In use: agents see it. */
+"approved" | 
+/**  Written by an agent, waiting for me. */
+"suggested";
+
+export type Memory_Deserialize = {
+	id: string,
+	text: string,
+	scope: MemoryScope,
+	tags: string[],
+	/**  The agent that wrote it, and the message it was writing then; `None` when I wrote it. */
+	sourceAgentId?: string | null,
+	sourceMessageId?: string | null,
+	pinned: boolean,
+	status: MemoryStatus,
+	action: MemoryAction,
+	/**  For update and forget suggestions: the memory they change. */
+	targetId?: string | null,
+	createdAt: number,
+	updatedAt: number,
+};
+
+export type Memory_Serialize = {
+	id: string,
+	text: string,
+	scope: MemoryScope,
+	tags: string[],
+	/**  The agent that wrote it, and the message it was writing then; `None` when I wrote it. */
+	sourceAgentId: string | null,
+	sourceMessageId: string | null,
+	pinned: boolean,
+	status: MemoryStatus,
+	action: MemoryAction,
+	/**  For update and forget suggestions: the memory they change. */
+	targetId: string | null,
+	createdAt: number,
+	updatedAt: number,
+};
+
 export type Message = Message_Serialize | Message_Deserialize;
 
 /**  A message was created or changed (an agent streaming, finishing, failing). */
@@ -245,6 +340,11 @@ export type Message_Deserialize = {
 	status: MessageStatus,
 	steps: ToolStep[],
 	error?: string | null,
+	/**
+	 *  Hand-offs that led here: 0 for my messages and agents' replies; 1 or more for a message an
+	 *  agent posted with the `room` tool (see [`LoopGuard`]).
+	 */
+	hops: number,
 };
 
 export type Message_Serialize = {
@@ -256,6 +356,11 @@ export type Message_Serialize = {
 	status: MessageStatus,
 	steps: ToolStep[],
 	error: string | null,
+	/**
+	 *  Hand-offs that led here: 0 for my messages and agents' replies; 1 or more for a message an
+	 *  agent posted with the `room` tool (see [`LoopGuard`]).
+	 */
+	hops: number,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -342,6 +447,17 @@ export type RuntimeStatus_Serialize = {
 	/**  `None` when Node.js is fine, else what is wrong. */
 	nodeProblem: string | null,
 	adapters: AdapterStatus[],
+};
+
+/**  App-wide settings I can change. */
+export type Settings = {
+	/**
+	 *  How many times agents may hand work to each other after one of my messages; 0 turns
+	 *  hand-offs off.
+	 */
+	maxHandoffs: number,
+	/**  Save memories agents write without asking me first. */
+	autoApproveMemories: boolean,
 };
 
 export type StepStatus = "pending" | "inProgress" | "completed" | "failed";

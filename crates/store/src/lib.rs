@@ -4,11 +4,14 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goni_core::{
-    Account, Agent, Author, Message, MessageStatus, Provider, Room, TimestampMs, ToolStep, ValidationError,
+    Account, Agent, Author, Message, MessageStatus, Provider, Room, Settings, TimestampMs, ToolStep, ValidationError,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+mod memory;
 mod migrations;
+
+pub use memory::{MemoryFilter, MemoryInput};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -73,7 +76,7 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
 }
 
 const MESSAGE_COLUMNS: &str =
-    "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status, m.steps, m.error";
+    "m.id, m.room_id, m.author_kind, m.author_id, m.body, m.created_at, m.status, m.steps, m.error, m.hops";
 
 /// Longest text an agent may write into one message.
 const AGENT_BODY_MAX_BYTES: usize = 400_000;
@@ -97,6 +100,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         // A malformed column only loses the step list, never the message.
         steps: serde_json::from_str(&steps).unwrap_or_default(),
         error: row.get(8)?,
+        hops: row.get(9)?,
     })
 }
 
@@ -226,6 +230,26 @@ impl Store {
         self.get_message(&id)
     }
 
+    /// A message an agent posts with the `room` tool, `hops` hand-offs deep. `note` explains why
+    /// the agents it mentions were not started, if they were not.
+    pub fn post_handoff(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        body: &str,
+        hops: u32,
+        note: Option<&str>,
+    ) -> Result<Message> {
+        let body = goni_core::message_body(body)?;
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, hops, error)
+             SELECT ?1, id, 'agent', ?3, ?4, ?5, ?6, ?7 FROM rooms WHERE id = ?2",
+            params![id, room_id, agent_id, body, now_ms(), hops, note],
+        )?;
+        self.get_message(&id).map_err(|_| StoreError::NotFound("Room"))
+    }
+
     pub fn get_message(&self, id: &str) -> Result<Message> {
         self.conn
             .query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.id = ?1"), [id], message_from_row)
@@ -273,21 +297,74 @@ impl Store {
         )?)
     }
 
-    /// What an agent has not seen yet in a room: the messages after its own latest one there,
-    /// at most `limit` (the newest), oldest first. Streaming messages are left out.
+    /// What an agent has not seen yet in a room: the messages after its own latest reply there,
+    /// at most `limit` (the newest), oldest first. Streaming messages are left out. Its own
+    /// hand-off posts do not count as replies: they come mid-turn, so messages before them may
+    /// still be new to it.
     pub fn context_for_agent(&self, room_id: &str, agent_id: &str, limit: u32) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
              WHERE m.room_id = ?1 AND m.status != 'streaming'
                AND m.id > COALESCE((SELECT MAX(id) FROM messages
                                     WHERE room_id = ?1 AND author_kind = 'agent' AND author_id = ?2
-                                      AND status != 'streaming'), '')
+                                      AND status != 'streaming' AND hops = 0), '')
              ORDER BY m.id DESC LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![room_id, agent_id, limit.clamp(1, 200)], message_from_row)?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         messages.reverse();
         Ok(messages)
+    }
+
+    /// The most recent messages in a room, oldest first, finished ones only.
+    pub fn recent_messages(&self, room_id: &str, limit: u32) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             WHERE m.room_id = ?1 AND m.status != 'streaming'
+             ORDER BY m.id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![room_id, limit.clamp(1, 200)], message_from_row)?;
+        let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Settings
+
+    fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        let mut settings = Settings::default();
+        // A malformed value falls back to the default.
+        let max = self.setting("max_handoffs")?.and_then(|v| v.parse::<u32>().ok());
+        if let Some(n) = max.and_then(|n| goni_core::max_handoffs(n).ok()) {
+            settings.max_handoffs = n;
+        }
+        if let Some(value) = self.setting("auto_approve_memories")? {
+            settings.auto_approve_memories = value == "1";
+        }
+        Ok(settings)
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<Settings> {
+        let max = goni_core::max_handoffs(settings.max_handoffs)?;
+        let tx = self.conn.unchecked_transaction()?;
+        self.set_setting("max_handoffs", &max.to_string())?;
+        self.set_setting("auto_approve_memories", if settings.auto_approve_memories { "1" } else { "0" })?;
+        tx.commit()?;
+        self.settings()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -634,6 +711,37 @@ mod tests {
         assert_eq!(context.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["second", "third"]);
         let limited = store.context_for_agent(&room.id, &agent.id, 1).unwrap();
         assert_eq!(limited.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["third"]);
+    }
+
+    #[test]
+    fn hand_off_posts_keep_their_hops_and_are_not_replies() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, agent) = account_and_agent(&store);
+        let room = store.create_room("general", "").unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id).unwrap();
+        store.finish_agent_message(&reply.id, MessageStatus::Complete, None).unwrap();
+        store.post_message(&room.id, &Author::Me, "while you were busy").unwrap();
+        let post = store.post_handoff(&room.id, &agent.id, "@gpt over to you", 1, None).unwrap();
+        assert_eq!((post.hops, post.author.clone()), (1, Author::Agent { id: agent.id.clone() }));
+        let blocked = store.post_handoff(&room.id, &agent.id, "@gpt again", 7, Some("limit")).unwrap();
+        assert_eq!(blocked.error.as_deref(), Some("limit"));
+
+        // The posts are not its last reply, so my message before them is still new to it.
+        let context = store.context_for_agent(&room.id, &agent.id, 10).unwrap();
+        assert_eq!(context.first().map(|m| m.body.as_str()), Some("while you were busy"));
+        assert_eq!(store.recent_messages(&room.id, 2).unwrap().len(), 2);
+        assert!(matches!(store.post_handoff("nope", &agent.id, "hi", 1, None), Err(StoreError::NotFound("Room"))));
+    }
+
+    #[test]
+    fn settings_default_and_save() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.settings().unwrap().max_handoffs, goni_core::DEFAULT_MAX_HANDOFFS);
+        assert!(!store.settings().unwrap().auto_approve_memories);
+        let saved = store.save_settings(&Settings { max_handoffs: 3, auto_approve_memories: true }).unwrap();
+        assert_eq!((saved.max_handoffs, saved.auto_approve_memories), (3, true));
+        assert!(store.save_settings(&Settings { max_handoffs: 99, auto_approve_memories: false }).is_err());
+        assert_eq!(store.settings().unwrap(), saved);
     }
 
     #[test]

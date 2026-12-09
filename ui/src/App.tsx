@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { AccountsPage } from "@/components/AccountsPage";
 import { AgentsPage } from "@/components/AgentsPage";
-import { MemoryPage, NoRoomsPage, SettingsPage } from "@/components/Pages";
+import { MemoryPage } from "@/components/MemoryPage";
+import { NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
 import { RoomView } from "@/components/RoomView";
 import { Sidebar } from "@/components/Sidebar";
 import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
 import { subscribeToBackend, useApp } from "@/state/app";
+import { subscribeToMemory } from "@/state/memory";
 import { useTheme } from "@/state/theme";
 import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
 
@@ -24,7 +26,7 @@ export function App() {
       .getState()
       .load()
       .catch(() => useApp.getState().setError("Could not load accounts and agents."));
-    const subscriptions = [subscribeToBackend(), subscribeToWorkspace()];
+    const subscriptions = [subscribeToBackend(), subscribeToWorkspace(), subscribeToMemory()];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
     };

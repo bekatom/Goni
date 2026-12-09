@@ -2,7 +2,7 @@
 """A tiny ACP agent for tests. Prompt text picks the behaviour:
 hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
 slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr;
-model -> says the session's model. Sessions offer the models "default" and "fast"."""
+model -> says the session's model; mcp? -> names the session's MCP servers. Sessions offer the models "default" and "fast"."""
 import json, sys
 
 def send(msg):
@@ -20,6 +20,7 @@ cancellable = {}  # session -> prompt request id
 next_id = 1000
 MODELS = ["default", "fast"]
 models = {}  # session -> model
+servers = {}  # session -> names of its MCP servers
 
 def model_options(session):
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": models[session],
@@ -35,6 +36,7 @@ for line in sys.stdin:
         prompt = (params.get("_meta") or {}).get("systemPrompt", {}).get("append", "")
         session = f"s{sessions}:{prompt}"
         models[session] = "default"
+        servers[session] = ",".join(s["name"] for s in params.get("mcpServers") or [])
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
     elif method == "session/set_config_option":
         session, value = params["sessionId"], params["value"]
@@ -55,6 +57,9 @@ for line in sys.stdin:
                 "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`"},
                 "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        elif "mcp?" in text:
+            chunk(session, servers[session] or "none")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif "model" in text:
             chunk(session, models[session])
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})

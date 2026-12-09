@@ -4,6 +4,7 @@ import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Button } from "@/components/ui/button";
 import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
+import { useMemory } from "@/state/memory";
 import { useTheme } from "@/state/theme";
 import { useWorkspace } from "@/state/workspace";
 
@@ -17,6 +18,7 @@ export function Sidebar({ onNewRoom }: Props) {
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
   const agents = useWorkspace((s) => s.agents);
+  const suggestions = useMemory((s) => s.suggestions);
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
@@ -99,7 +101,17 @@ export function Sidebar({ onNewRoom }: Props) {
         <SectionHeader>Workspace</SectionHeader>
         <ul className="space-y-px">
           <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
-            Memory
+            <span className="flex items-center gap-2">
+              Memory
+              {suggestions > 0 && (
+                <span
+                  className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
+                  title={`${suggestions} suggestion(s) to review`}
+                >
+                  {suggestions}
+                </span>
+              )}
+            </span>
           </ViewItem>
         </ul>
       </nav>

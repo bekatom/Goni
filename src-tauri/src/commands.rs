@@ -1,7 +1,7 @@
 //! Typed commands for rooms, messages and runs. Each command is also listed in `build.rs` and
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
-use goni_core::{Author, Message, PermissionRequest, Room};
+use goni_core::{Author, Message, PermissionRequest, Room, Settings};
 use goni_store::Store;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -112,4 +112,17 @@ pub async fn stop_message(app: AppHandle, message_id: String) -> Result<(), Comm
 pub async fn stop_room(app: AppHandle, room_id: String) -> Result<(), CommandError> {
     runner::cancel_room(&app, &room_id).await;
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, CommandError> {
+    with_store(&state.store, |s| s.settings()).await
+}
+
+/// Saves my settings; the hand-off limit applies to the next post an agent makes.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, CommandError> {
+    with_store(&state.store, move |s| s.save_settings(&settings)).await
 }

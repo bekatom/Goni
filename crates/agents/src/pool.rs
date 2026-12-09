@@ -30,6 +30,26 @@ pub struct AgentSpec {
     pub model: Option<String>,
 }
 
+/// A stdio MCP server to start with a session (the agent's adapter runs it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpServer {
+    fn to_acp(&self) -> Value {
+        json!({
+            "name": self.name,
+            "command": self.command,
+            "args": self.args,
+            "env": self.env.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// The ACP session config option that picks the model (both adapters use this id).
 const MODEL_OPTION: &str = "model";
 
@@ -120,8 +140,21 @@ impl AgentPool {
         text: String,
         events: mpsc::UnboundedSender<RunEvent>,
     ) -> Result<Outcome, PoolError> {
+        self.prompt_with(spec, room_id, text, events, &[]).await
+    }
+
+    /// [`prompt`](Self::prompt), giving the room's session these MCP servers when it is created.
+    /// An existing session keeps the servers it started with.
+    pub async fn prompt_with(
+        &self,
+        spec: &AgentSpec,
+        room_id: &str,
+        text: String,
+        events: mpsc::UnboundedSender<RunEvent>,
+        mcp_servers: &[McpServer],
+    ) -> Result<Outcome, PoolError> {
         let conn = self.conn_for(spec).await?;
-        let session_id = conn.session_for(room_id).await?;
+        let session_id = conn.session_for(room_id, mcp_servers).await?;
         if let Ok(mut runs) = conn.runs.lock() {
             runs.insert(session_id.clone(), events);
         }
@@ -251,8 +284,14 @@ async fn initialize(process: &AcpProcess) -> Result<(), PoolError> {
 }
 
 /// `session/new` parameters, with the extra system prompt where each adapter reads it.
-fn new_session_params(provider: Provider, cwd: &std::path::Path, system_prompt: &str) -> Value {
-    let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+fn new_session_params(
+    provider: Provider,
+    cwd: &std::path::Path,
+    system_prompt: &str,
+    mcp_servers: &[McpServer],
+) -> Value {
+    let servers: Vec<Value> = mcp_servers.iter().map(McpServer::to_acp).collect();
+    let mut params = json!({ "cwd": cwd, "mcpServers": servers });
     if !system_prompt.trim().is_empty() {
         match provider {
             Provider::Claude => params["_meta"] = json!({ "systemPrompt": { "append": system_prompt } }),
@@ -319,10 +358,12 @@ pub async fn list_models(
     tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions));
     let result = async {
         initialize(&process).await?;
-        let response =
-            tokio::time::timeout(START_TIMEOUT, process.request("session/new", new_session_params(provider, cwd, "")))
-                .await
-                .map_err(|_| PoolError::StartTimeout)??;
+        let response = tokio::time::timeout(
+            START_TIMEOUT,
+            process.request("session/new", new_session_params(provider, cwd, "", &[])),
+        )
+        .await
+        .map_err(|_| PoolError::StartTimeout)??;
         Ok(model_option(&response).map(|(_, choices)| choices).unwrap_or_default())
     }
     .await;
@@ -331,12 +372,12 @@ pub async fn list_models(
 }
 
 impl Conn {
-    async fn session_for(&self, room_id: &str) -> Result<String, PoolError> {
+    async fn session_for(&self, room_id: &str, mcp_servers: &[McpServer]) -> Result<String, PoolError> {
         let mut sessions = self.sessions.lock().await;
         if let Some(id) = sessions.get(room_id) {
             return Ok(id.clone());
         }
-        let params = new_session_params(self.spec.provider, &self.spec.cwd, &self.spec.system_prompt);
+        let params = new_session_params(self.spec.provider, &self.spec.cwd, &self.spec.system_prompt, mcp_servers);
         let response = self.process.request("session/new", params).await?;
         let id = new_session_id(&response)?;
         if let Some(model) = &self.spec.model {
@@ -539,11 +580,27 @@ mod tests {
     #[test]
     fn puts_the_system_prompt_where_each_adapter_reads_it() {
         let cwd = std::path::Path::new("/tmp");
-        let claude = new_session_params(Provider::Claude, cwd, "Be brief.");
+        let claude = new_session_params(Provider::Claude, cwd, "Be brief.", &[]);
         assert_eq!(claude["_meta"]["systemPrompt"]["append"], "Be brief.");
-        let codex = new_session_params(Provider::Codex, cwd, "Be brief.");
+        let codex = new_session_params(Provider::Codex, cwd, "Be brief.", &[]);
         assert_eq!(codex["systemPrompt"]["content"][0]["text"], "Be brief.");
-        assert!(new_session_params(Provider::Codex, cwd, " ").get("systemPrompt").is_none());
+        assert!(new_session_params(Provider::Codex, cwd, " ", &[]).get("systemPrompt").is_none());
+    }
+
+    #[test]
+    fn mcp_servers_go_in_the_acp_shape() {
+        let server = McpServer {
+            name: "goni".into(),
+            command: "/app/goni".into(),
+            args: vec!["--mcp".into()],
+            env: vec![("GONI_ROOM_TOKEN".into(), "t".into())],
+        };
+        let params = new_session_params(Provider::Claude, std::path::Path::new("/w"), "", &[server]);
+        assert_eq!(
+            params["mcpServers"],
+            json!([{ "name": "goni", "command": "/app/goni", "args": ["--mcp"],
+                     "env": [{ "name": "GONI_ROOM_TOKEN", "value": "t" }] }])
+        );
     }
 
     #[test]

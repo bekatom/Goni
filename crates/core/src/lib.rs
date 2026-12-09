@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+mod memory;
+pub use memory::*;
+
 /// Longest room name, in characters.
 pub const ROOM_NAME_MAX: usize = 80;
 /// Longest room topic, in characters.
@@ -100,6 +103,9 @@ pub struct Message {
     pub status: MessageStatus,
     pub steps: Vec<ToolStep>,
     pub error: Option<String>,
+    /// Hand-offs that led here: 0 for my messages and agents' replies; 1 or more for a message an
+    /// agent posted with the `room` tool (see [`LoopGuard`]).
+    pub hops: u32,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
@@ -329,6 +335,71 @@ pub fn mentions(body: &str) -> Vec<String> {
     found
 }
 
+/// Most hand-offs in a chain when I have not chosen a limit.
+pub const DEFAULT_MAX_HANDOFFS: u32 = 6;
+/// Highest limit I can choose.
+pub const MAX_HANDOFFS_LIMIT: u32 = 50;
+
+/// App-wide settings I can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// How many times agents may hand work to each other after one of my messages; 0 turns
+    /// hand-offs off.
+    pub max_handoffs: u32,
+    /// Save memories agents write without asking me first.
+    pub auto_approve_memories: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { max_handoffs: DEFAULT_MAX_HANDOFFS, auto_approve_memories: false }
+    }
+}
+
+pub fn max_handoffs(value: u32) -> Result<u32, ValidationError> {
+    if value > MAX_HANDOFFS_LIMIT {
+        return Err(ValidationError::Format { field: "Hand-off limit", reason: "can be at most 50" });
+    }
+    Ok(value)
+}
+
+/// Stops agents from handing work back and forth forever.
+///
+/// Every message carries its `hops`: 0 when I wrote it, and one more than the run that posted it
+/// when an agent posts with the `room` tool. A run takes the hops of the message that started it.
+/// A post past the limit is kept, but the agents it mentions are not started; my next message
+/// starts a new chain at 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopGuard {
+    pub max_handoffs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandOff {
+    /// Start these agents (never the poster itself); the post has `hops`.
+    Start { hops: u32, agents: Vec<String> },
+    /// The post mentions agents but the chain is at its limit.
+    Blocked { hops: u32, agents: Vec<String> },
+    /// The post mentions no other agent.
+    None { hops: u32 },
+}
+
+impl LoopGuard {
+    /// What a post by `poster` (an agent name), from a run at `run_hops`, may start.
+    pub fn post(&self, poster: &str, run_hops: u32, body: &str) -> HandOff {
+        let hops = run_hops.saturating_add(1);
+        let agents: Vec<String> = mentions(body).into_iter().filter(|name| name != poster).collect();
+        if agents.is_empty() {
+            HandOff::None { hops }
+        } else if hops > self.max_handoffs {
+            HandOff::Blocked { hops, agents }
+        } else {
+            HandOff::Start { hops, agents }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +463,29 @@ mod tests {
         {
             assert_eq!(MessageStatus::parse(status.as_str()), status);
         }
+    }
+
+    #[test]
+    fn loop_guard_counts_hops_and_stops_at_the_limit() {
+        let guard = LoopGuard { max_handoffs: 2 };
+        assert_eq!(
+            guard.post("claude", 0, "@gpt please review, cc @claude"),
+            HandOff::Start { hops: 1, agents: vec!["gpt".into()] }
+        );
+        assert_eq!(
+            guard.post("gpt", 1, "back to you @claude"),
+            HandOff::Start { hops: 2, agents: vec!["claude".into()] }
+        );
+        assert_eq!(guard.post("claude", 2, "@gpt again"), HandOff::Blocked { hops: 3, agents: vec!["gpt".into()] });
+        assert_eq!(guard.post("claude", 0, "done, no mentions"), HandOff::None { hops: 1 });
+        assert_eq!(guard.post("claude", 0, "note to self @claude"), HandOff::None { hops: 1 });
+    }
+
+    #[test]
+    fn a_zero_limit_turns_hand_offs_off() {
+        let guard = LoopGuard { max_handoffs: 0 };
+        assert!(matches!(guard.post("claude", 0, "@gpt hi"), HandOff::Blocked { hops: 1, .. }));
+        assert_eq!(max_handoffs(50), Ok(50));
+        assert!(max_handoffs(51).is_err());
     }
 }

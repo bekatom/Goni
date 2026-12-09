@@ -57,5 +57,8 @@ pub async fn update_agent(
 #[specta::specta]
 pub async fn delete_agent(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
     state.pool.stop_agent(&id).await;
+    if let Some(bridge) = state.bridge.get() {
+        bridge.forget_agent(&id);
+    }
     with_store(&state.store, move |s| s.delete_agent(&id)).await
 }

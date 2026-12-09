@@ -1,0 +1,145 @@
+//! The room tools end to end: an MCP client, the server, the bridge, and a fake app.
+
+use std::sync::{Arc, Mutex};
+
+use goni_mcp::{Bridge, Call, RoomHost, RoomServer, Session};
+use rmcp::model::{CallToolRequestParams, ClientConfig};
+use rmcp::{ClientHandler, ServiceExt};
+use serde_json::json;
+
+#[derive(Default)]
+struct FakeApp {
+    calls: Mutex<Vec<(Session, Call)>>,
+}
+
+impl RoomHost for FakeApp {
+    async fn handle(&self, session: Session, call: Call) -> Result<String, String> {
+        let answer = match &call {
+            Call::Post { text } if text.contains("@nobody") => Err("No agent called @nobody.".to_owned()),
+            Call::Post { .. } => Ok("Posted. Started @gpt.".to_owned()),
+            Call::Read { limit } => Ok(format!("read {}", limit.unwrap_or(20))),
+            Call::Members => Ok("@gpt (ChatGPT)".to_owned()),
+            Call::MemorySearch { query, .. } => Ok(format!("found {query}")),
+            Call::MemoryAdd { .. } => Ok("Suggested.".to_owned()),
+            Call::MemoryUpdate { id, .. } | Call::MemoryForget { id } => Ok(format!("changed {id}")),
+        };
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push((session, call));
+        }
+        answer
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Client;
+
+impl ClientHandler for Client {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::default()
+    }
+}
+
+async fn tool(
+    client: &rmcp::service::RunningService<rmcp::RoleClient, Client>,
+    name: &'static str,
+    args: serde_json::Value,
+) -> (bool, String) {
+    let mut params = CallToolRequestParams::new(name);
+    if let Some(args) = args.as_object() {
+        params = params.with_arguments(args.clone());
+    }
+    let Ok(result) = client.call_tool(params).await else { panic!("{name} failed at the protocol level") };
+    let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+    (result.is_error != Some(true), text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_reach_the_app_as_their_own_session() {
+    let app = Arc::new(FakeApp::default());
+    let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
+    let token = bridge.token("a1", "r1");
+    assert_eq!(bridge.token("a1", "r1"), token, "one token per session");
+    assert_ne!(bridge.token("a1", "r2"), token);
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let server = RoomServer::new(bridge.addr().to_string(), token);
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let client = Client.serve(client_io).await.unwrap();
+
+    let mut names: Vec<String> = client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["memory_add", "memory_forget", "memory_search", "memory_update", "room_members", "room_post", "room_read"]
+    );
+
+    assert_eq!(
+        tool(&client, "room_post", json!({ "text": "@gpt review" })).await,
+        (true, "Posted. Started @gpt.".into())
+    );
+    assert_eq!(
+        tool(&client, "room_post", json!({ "text": "@nobody" })).await,
+        (false, "No agent called @nobody.".into())
+    );
+    assert_eq!(tool(&client, "room_read", json!({ "limit": 5 })).await, (true, "read 5".into()));
+    assert_eq!(tool(&client, "room_members", json!({})).await, (true, "@gpt (ChatGPT)".into()));
+
+    assert_eq!(tool(&client, "memory_search", json!({ "query": "deploy" })).await, (true, "found deploy".into()));
+    let add = json!({ "text": "Uses pnpm", "scope": "room", "tags": ["goni"] });
+    assert_eq!(tool(&client, "memory_add", add).await, (true, "Suggested.".into()));
+    assert_eq!(tool(&client, "memory_forget", json!({ "id": "m1" })).await, (true, "changed m1".into()));
+
+    let calls = app.calls.lock().unwrap().clone();
+    assert!(calls.contains(&(
+        Session { agent_id: "a1".into(), room_id: "r1".into() },
+        Call::MemoryAdd { text: "Uses pnpm".into(), scope: Some("room".into()), tags: Some(vec!["goni".into()]) }
+    )));
+    assert!(calls.iter().all(|(s, _)| s == &Session { agent_id: "a1".into(), room_id: "r1".into() }));
+    assert_eq!(calls[0].1, Call::Post { text: "@gpt review".into() });
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_and_forgotten_tokens_are_refused() {
+    let app = Arc::new(FakeApp::default());
+    let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
+    let token = bridge.token("a1", "r1");
+    bridge.forget_agent("a1");
+
+    for token in [token, "made-up".to_owned()] {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server = RoomServer::new(bridge.addr().to_string(), token);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let client = Client.serve(client_io).await.unwrap();
+        let (ok, text) = tool(&client, "room_post", json!({ "text": "hi" })).await;
+        assert!(!ok);
+        assert!(text.contains("no longer known"), "{text}");
+        client.cancel().await.unwrap();
+    }
+    assert!(app.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_explains_a_missing_app() {
+    // Nothing listens on this port once the listener is dropped.
+    let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        if let Ok(running) = RoomServer::new(addr.to_string(), "t").serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let client = Client.serve(client_io).await.unwrap();
+    let (ok, text) = tool(&client, "room_members", json!({})).await;
+    assert!(!ok);
+    assert!(text.contains("not reachable"), "{text}");
+    client.cancel().await.unwrap();
+}

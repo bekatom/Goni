@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentPool, AgentSpec, Outcome, PoolError, RunEvent, list_models};
+use goni_agents::pool::{AgentPool, AgentSpec, McpServer, Outcome, PoolError, RunEvent, list_models};
 use goni_core::{Provider, StepStatus};
 use tokio::sync::mpsc;
 
@@ -148,6 +148,25 @@ async fn agents_on_different_accounts_run_in_parallel() {
 
     pool.cancel("work", "r1").await;
     assert_eq!(slow.await.unwrap().unwrap(), Outcome::Cancelled);
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_sessions_get_the_mcp_servers() {
+    let pool = AgentPool::new();
+    let room = McpServer { name: "goni".into(), command: "/bin/true".into(), args: vec![], env: vec![] };
+    let ask = |room_id: &'static str, servers: Vec<McpServer>| {
+        let pool = &pool;
+        async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+            pool.prompt_with(&spec("a1", ""), room_id, "mcp?".into(), tx, &servers).await.unwrap();
+            text_of(&drain(rx).await)
+        }
+    };
+    assert_eq!(ask("r1", vec![room.clone()]).await, "goni");
+    // The session keeps the servers it was created with.
+    assert_eq!(ask("r1", vec![]).await, "goni");
+    assert_eq!(ask("r2", vec![]).await, "none");
     pool.shutdown().await;
 }
 

@@ -1,9 +1,12 @@
-import { Brain, Hash, Monitor, Moon, Sun } from "lucide-react";
-import type { ReactNode } from "react";
+import { Hash, Monitor, Moon, Sun } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { commands } from "@/bindings";
 import { EmptyState, Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { ThemePreference } from "@/lib/theme";
-import { cn } from "@/lib/utils";
+import type { Settings } from "@/lib/types";
+import { cn, errorMessage } from "@/lib/utils";
 import { useTheme } from "@/state/theme";
 
 export function NoRoomsPage({ onNewRoom }: { onNewRoom: () => void }) {
@@ -14,16 +17,6 @@ export function NoRoomsPage({ onNewRoom }: { onNewRoom: () => void }) {
         <Button className="mt-4" onClick={onNewRoom}>
           New room
         </Button>
-      </EmptyState>
-    </Page>
-  );
-}
-
-export function MemoryPage() {
-  return (
-    <Page title="Memory">
-      <EmptyState icon={<Brain />} title="Shared memory is empty">
-        What your agents learn about you and your work will collect here, for every agent to use.
       </EmptyState>
     </Page>
   );
@@ -63,7 +56,102 @@ export function SettingsPage() {
             </button>
           ))}
         </fieldset>
+        <HandoffSetting />
       </div>
     </Page>
+  );
+}
+
+const HANDOFF_MAX = 50;
+
+/** Hand-off limit and memory approval: settings that live in the Rust store. */
+function HandoffSetting() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [value, setValue] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    commands.getSettings().then(
+      (s) => {
+        setSettings(s);
+        setValue(String(s.maxHandoffs));
+      },
+      (e: unknown) => setError(errorMessage(e)),
+    );
+  }, []);
+
+  async function save(next: Settings) {
+    try {
+      const saved = await commands.saveSettings(next);
+      setSettings(saved);
+      setValue(String(saved.maxHandoffs));
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  function saveLimit(text: string) {
+    if (!settings) return;
+    const n = Number(text);
+    if (text.trim() === "" || !Number.isInteger(n) || n < 0 || n > HANDOFF_MAX) {
+      setError(`Enter a whole number from 0 to ${HANDOFF_MAX}.`);
+      return;
+    }
+    if (n !== settings.maxHandoffs) void save({ ...settings, maxHandoffs: n });
+  }
+
+  return (
+    <>
+      <section className="mt-8">
+        <h2 className="text-[13px] font-semibold">
+          <label htmlFor="max-handoffs">Hand-offs between agents</label>
+        </h2>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Agents can @mention each other to pass work along. After this many hand-offs in a row they stop and
+          wait for you, so they never loop forever. 0 turns hand-offs off.
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          <Input
+            id="max-handoffs"
+            type="number"
+            min={0}
+            max={HANDOFF_MAX}
+            className="w-20"
+            value={value}
+            disabled={settings === null}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={(e) => saveLimit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveLimit(e.currentTarget.value);
+            }}
+          />
+          <span className="text-[13px] text-muted-foreground">in a row</span>
+        </div>
+      </section>
+      <section className="mt-8">
+        <h2 className="text-[13px] font-semibold">Shared memory</h2>
+        <label className="mt-2 flex items-start gap-2 text-[13px]">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={settings?.autoApproveMemories ?? false}
+            disabled={settings === null}
+            onChange={(e) => settings && void save({ ...settings, autoApproveMemories: e.target.checked })}
+          />
+          <span>
+            Save what agents remember without asking me
+            <span className="block text-muted-foreground">
+              Off: new memories and changes wait in Memory → Suggestions for you to approve.
+            </span>
+          </span>
+        </label>
+      </section>
+      {error && (
+        <p role="alert" className="mt-2 text-[12px] text-destructive">
+          {error}
+        </p>
+      )}
+    </>
   );
 }

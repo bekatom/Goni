@@ -37,6 +37,14 @@ pub struct InstallProgress {
     pub error: Option<String>,
 }
 
+/// Shared memory changed (an agent suggested or saved something, or I edited it).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryChanged {
+    /// Suggestions waiting for me now.
+    pub suggestions: u32,
+}
+
 /// Which agents are working right now changed.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]

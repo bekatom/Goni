@@ -59,6 +59,51 @@ const STEPS: &[&str] = &[
     ) STRICT;",
     // 3: the model each agent asks for (NULL: the account's default).
     "ALTER TABLE agents ADD COLUMN model TEXT;",
+    // 4: hand-off depth of messages agents post with the room tool, and app settings.
+    "ALTER TABLE messages ADD COLUMN hops INTEGER NOT NULL DEFAULT 0;
+
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;",
+    // 5: shared memory, with FTS5 over text and tags. Scoped memories go with their room or agent.
+    "CREATE TABLE memories (
+        id                TEXT PRIMARY KEY,           -- UUIDv7
+        text              TEXT NOT NULL,
+        scope_kind        TEXT NOT NULL CHECK (scope_kind IN ('global', 'room', 'agent')),
+        scope_id          TEXT,
+        tags              TEXT NOT NULL DEFAULT '[]', -- JSON array
+        source_agent_id   TEXT,
+        source_message_id TEXT,
+        pinned            INTEGER NOT NULL DEFAULT 0,
+        status            TEXT NOT NULL CHECK (status IN ('approved', 'suggested')),
+        action            TEXT NOT NULL DEFAULT 'add' CHECK (action IN ('add', 'update', 'forget')),
+        target_id         TEXT,
+        created_at        INTEGER NOT NULL,
+        updated_at        INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX memories_status ON memories (status, updated_at);
+
+    CREATE VIRTUAL TABLE memories_fts USING fts5 (
+        text, tags, content = 'memories', content_rowid = 'rowid', tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+        INSERT INTO memories_fts (rowid, text, tags) VALUES (new.rowid, new.text, new.tags);
+    END;
+    CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+        INSERT INTO memories_fts (memories_fts, rowid, text, tags) VALUES ('delete', old.rowid, old.text, old.tags);
+    END;
+    CREATE TRIGGER memories_au AFTER UPDATE OF text, tags ON memories BEGIN
+        INSERT INTO memories_fts (memories_fts, rowid, text, tags) VALUES ('delete', old.rowid, old.text, old.tags);
+        INSERT INTO memories_fts (rowid, text, tags) VALUES (new.rowid, new.text, new.tags);
+    END;
+
+    CREATE TRIGGER rooms_ad_memories AFTER DELETE ON rooms BEGIN
+        DELETE FROM memories WHERE scope_kind = 'room' AND scope_id = old.id;
+    END;
+    CREATE TRIGGER agents_ad_memories AFTER DELETE ON agents BEGIN
+        DELETE FROM memories WHERE scope_kind = 'agent' AND scope_id = old.id;
+    END;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

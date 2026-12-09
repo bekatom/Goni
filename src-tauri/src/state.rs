@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use goni_agents::account::{AccountConfig, ConfigDir, LoginSession};
 use goni_agents::pool::AgentPool;
@@ -22,6 +22,8 @@ pub struct AppState {
     pub installing: Mutex<HashSet<Provider>>,
     /// account id → the models its adapter offered, cached until I ask again.
     pub models: Mutex<HashMap<String, Vec<ModelChoice>>>,
+    /// Where agents' `room` tool calls come in; set once the app has started.
+    pub bridge: OnceLock<goni_mcp::Bridge>,
 }
 
 impl AppState {
@@ -34,6 +36,7 @@ impl AppState {
             logins: Mutex::default(),
             installing: Mutex::default(),
             models: Mutex::default(),
+            bridge: OnceLock::new(),
         }
     }
 

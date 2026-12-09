@@ -5,12 +5,23 @@ mod agents;
 mod commands;
 mod error;
 mod events;
+mod memory;
+mod room_tools;
 mod runner;
 mod state;
 
 use goni_store::Store;
 use tauri::Manager;
 use tauri_specta::{Builder, collect_commands, collect_events};
+
+/// The argument that runs this executable as the agents' `room` MCP server instead of the app.
+pub const MCP_FLAG: &str = "--mcp-room";
+
+/// MCP mode: serves the room tools on stdin/stdout for one agent session. Logs nothing to
+/// stdout, which belongs to the protocol.
+pub fn run_mcp_server() -> Result<(), goni_mcp::McpError> {
+    tauri::async_runtime::block_on(goni_mcp::serve_stdio_from_env())
+}
 
 /// Where the TypeScript bindings for the UI are written.
 pub const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/bindings.ts");
@@ -30,6 +41,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::respond_permission,
             commands::stop_message,
             commands::stop_room,
+            commands::get_settings,
+            commands::save_settings,
             accounts::list_accounts,
             accounts::account_status,
             accounts::create_account,
@@ -48,6 +61,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             agents::create_agent,
             agents::update_agent,
             agents::delete_agent,
+            memory::list_memories,
+            memory::create_memory,
+            memory::update_memory,
+            memory::set_memory_pinned,
+            memory::delete_memory,
+            memory::approve_memory,
+            memory::reject_memory,
+            memory::split_memory_import,
+            memory::import_memories,
+            memory::export_memories,
         ])
         .events(collect_events![
             events::MessageChanged,
@@ -56,6 +79,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::LoginProgress,
             events::InstallProgress,
             events::RunsChanged,
+            events::MemoryChanged,
         ])
 }
 
@@ -91,6 +115,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             app.manage(state::AppState::new(store, data_dir));
             tracing::info!("store opened");
+            let tools = std::sync::Arc::new(room_tools::RoomTools { app: app.handle().clone() });
+            match tauri::async_runtime::block_on(goni_mcp::Bridge::start(tools)) {
+                Ok(bridge) => {
+                    let _ = app.state::<state::AppState>().bridge.set(bridge);
+                }
+                // Agents still work, only without room tools.
+                Err(error) => tracing::warn!("room tools unavailable: {error}"),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())?

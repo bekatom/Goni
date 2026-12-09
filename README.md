@@ -14,13 +14,25 @@ more agents in a room; they work in parallel, replies stream in with their tool 
 commands or editing files. Each agent's dot shows idle, working or waiting for your permission, and `⌘.`
 stops every agent in the room.
 
+Milestone 4, built: agents hand work to each other. Every agent session gets Goni's `room` MCP tools
+(`room_post`, `room_read`, `room_members`); a `room_post` that @mentions another agent starts it. A loop
+guard stops a chain after 6 hand-offs in a row (Settings → Hand-offs between agents; 0 turns them off), and
+your next message starts a new chain.
+
+Milestone 5, built: shared memory. Claude and ChatGPT agents share one memory through the same MCP server
+(`memory_search`, `memory_add`, `memory_update`, `memory_forget`). Each prompt gets the pinned memories and the
+most relevant ones (about 1 000 tokens). What agents write waits in Memory → Suggestions for you to approve,
+edit or reject (Settings can auto-approve). The Memory panel searches, edits, pins, deletes, imports text
+pasted from ChatGPT or Claude (or a text, Markdown or JSON file) and exports JSON or Markdown to Downloads.
+Claude Code's own memory files are turned off for Goni's agents so facts stay where every agent sees them.
+
 | Milestone | What | State |
 |---|---|---|
 | 1 | Scaffold, rooms, messages, light/dark theme, SQLite store | done |
 | 2 | Accounts + Claude agent over ACP | done |
 | 3 | Codex agent, several accounts and agents in parallel | built; ChatGPT sign-in not yet tried |
-| 4 | Agent-to-agent hand-off | |
-| 5 | Shared memory (MCP) | |
+| 4 | Agent-to-agent hand-off | built; to try in the app |
+| 5 | Shared memory (MCP) | built; to try in the app |
 | 6 | Search, command palette, signed macOS build | |
 
 ## Requirements

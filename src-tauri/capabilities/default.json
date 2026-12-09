@@ -18,6 +18,8 @@
     "allow-respond-permission",
     "allow-stop-message",
     "allow-stop-room",
+    "allow-get-settings",
+    "allow-save-settings",
     "allow-list-accounts",
     "allow-account-status",
     "allow-create-account",
@@ -35,6 +37,16 @@
     "allow-default-working-dir",
     "allow-create-agent",
     "allow-update-agent",
-    "allow-delete-agent"
+    "allow-delete-agent",
+    "allow-list-memories",
+    "allow-create-memory",
+    "allow-update-memory",
+    "allow-set-memory-pinned",
+    "allow-delete-memory",
+    "allow-approve-memory",
+    "allow-reject-memory",
+    "allow-split-memory-import",
+    "allow-import-memories",
+    "allow-export-memories"
   ]
 }

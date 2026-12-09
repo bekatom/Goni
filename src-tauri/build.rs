@@ -13,6 +13,8 @@ const COMMANDS: &[&str] = &[
     "respond_permission",
     "stop_message",
     "stop_room",
+    "get_settings",
+    "save_settings",
     "list_accounts",
     "account_status",
     "create_account",
@@ -31,6 +33,16 @@ const COMMANDS: &[&str] = &[
     "create_agent",
     "update_agent",
     "delete_agent",
+    "list_memories",
+    "create_memory",
+    "update_memory",
+    "set_memory_pinned",
+    "delete_memory",
+    "approve_memory",
+    "reject_memory",
+    "split_memory_import",
+    "import_memories",
+    "export_memories",
 ];
 
 fn main() {

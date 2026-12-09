@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentSpec, Outcome, RunEvent};
+use goni_agents::pool::{AgentSpec, McpServer, Outcome, RunEvent};
 use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -17,6 +17,12 @@ use crate::state::{AppState, account_config, expand_home, with_store};
 
 /// How many unseen room messages an agent gets with each prompt.
 const CONTEXT_LIMIT: u32 = 30;
+/// Turns off Claude Code's built-in memory files for Goni's Claude agents.
+const DISABLE_CLAUDE_MEMORY: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+/// How many of the newest context messages pick the relevant memories.
+const MEMORY_ABOUT_MESSAGES: usize = 4;
+/// Most relevant memories considered for one prompt (before the size budget).
+const MEMORY_RELEVANT: u32 = 12;
 /// How often a streaming message is pushed to the UI, and saved.
 const EMIT_EVERY: Duration = Duration::from_millis(50);
 const SAVE_EVERY: Duration = Duration::from_millis(750);
@@ -36,8 +42,11 @@ struct RunsInner {
 
 struct ActiveRunState {
     message_id: Option<String>,
-    /// Mentioned again while running: run once more with the new messages when this one ends.
-    again: bool,
+    /// Hand-offs that led to this run (0 when I started it).
+    hops: u32,
+    /// Mentioned again while running: run once more with the new messages when this one ends,
+    /// at these hops (the lowest of the mentions, so my own mention resets the chain).
+    again: Option<u32>,
 }
 
 impl Runs {
@@ -67,17 +76,23 @@ impl Runs {
         self.inner.lock().map(|r| r.permissions.values().cloned().collect()).unwrap_or_default()
     }
 
-    /// Claims the (agent, room) slot. False when a run is already going there (it is then
-    /// asked to run again when it ends).
-    fn claim(&self, agent_id: &str, room_id: &str) -> bool {
+    /// Claims the (agent, room) slot for a run `hops` hand-offs deep. False when a run is already
+    /// going there (it is then asked to run again when it ends).
+    fn claim(&self, agent_id: &str, room_id: &str, hops: u32) -> bool {
         let Ok(mut inner) = self.inner.lock() else { return false };
         let key = (agent_id.to_owned(), room_id.to_owned());
         if let Some(run) = inner.active.get_mut(&key) {
-            run.again = true;
+            run.again = Some(run.again.map_or(hops, |again| again.min(hops)));
             return false;
         }
-        inner.active.insert(key, ActiveRunState { message_id: None, again: false });
+        inner.active.insert(key, ActiveRunState { message_id: None, hops, again: None });
         true
+    }
+
+    /// The hops of the run going in (agent, room), if one is.
+    pub fn hops(&self, agent_id: &str, room_id: &str) -> Option<u32> {
+        let inner = self.inner.lock().ok()?;
+        inner.active.get(&(agent_id.to_owned(), room_id.to_owned())).map(|run| run.hops)
     }
 
     fn set_message(&self, agent_id: &str, room_id: &str, message_id: &str) {
@@ -88,13 +103,13 @@ impl Runs {
         }
     }
 
-    /// Releases the slot; true if the run should go again.
-    fn release(&self, agent_id: &str, room_id: &str) -> bool {
+    /// Releases the slot; the hops to run again at, if it should.
+    fn release(&self, agent_id: &str, room_id: &str) -> Option<u32> {
         self.inner
             .lock()
             .ok()
             .and_then(|mut inner| inner.active.remove(&(agent_id.to_owned(), room_id.to_owned())))
-            .is_some_and(|run| run.again)
+            .and_then(|run| run.again)
     }
 
     /// Stops a queued re-run, so stopping really stops.
@@ -102,8 +117,14 @@ impl Runs {
         if let Ok(mut inner) = self.inner.lock()
             && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), room_id.to_owned()))
         {
-            run.again = false;
+            run.again = None;
         }
+    }
+
+    /// The reply message of the run going in (agent, room), if one is.
+    pub fn message_id(&self, agent_id: &str, room_id: &str) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        inner.active.get(&(agent_id.to_owned(), room_id.to_owned())).and_then(|run| run.message_id.clone())
     }
 
     pub fn find_by_message(&self, message_id: &str) -> Option<(String, String)> {
@@ -123,7 +144,7 @@ fn emit_runs(app: &AppHandle, runs: &Runs) {
     let _ = RunsChanged { active: runs.active() }.emit(app);
 }
 
-/// Starts a run for every agent @mentioned in a message I wrote.
+/// Starts a run for every agent @mentioned in a message I wrote: a new chain, 0 hand-offs deep.
 pub async fn on_my_message(app: &AppHandle, message: &Message) {
     let names = goni_core::mentions(&message.body);
     if names.is_empty() {
@@ -132,14 +153,15 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
     let state = app.state::<AppState>();
     let Ok(agents) = with_store(&state.store, |s| s.list_agents()).await else { return };
     for agent in agents.into_iter().filter(|a| names.contains(&a.name)) {
-        start(app.clone(), agent.id, message.room_id.clone());
+        start(app.clone(), agent.id, message.room_id.clone(), 0);
     }
 }
 
-/// Starts a run of `agent_id` in `room_id` unless one is going (then it runs again after).
-pub fn start(app: AppHandle, agent_id: String, room_id: String) {
+/// Starts a run of `agent_id` in `room_id`, `hops` hand-offs deep, unless one is going (then it
+/// runs again after).
+pub fn start(app: AppHandle, agent_id: String, room_id: String, hops: u32) {
     let state = app.state::<AppState>();
-    if !state.runs.claim(&agent_id, &room_id) {
+    if !state.runs.claim(&agent_id, &room_id, hops) {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -148,8 +170,9 @@ pub fn start(app: AppHandle, agent_id: String, room_id: String) {
             let state = app.state::<AppState>();
             let again = state.runs.release(&agent_id, &room_id);
             emit_runs(&app, &state.runs);
-            if !again || !state.runs.claim(&agent_id, &room_id) {
-                break;
+            match again {
+                Some(hops) if state.runs.claim(&agent_id, &room_id, hops) => {}
+                _ => break,
             }
         }
     });
@@ -187,11 +210,15 @@ async fn run_once(app: &AppHandle, agent_id: &str, room_id: &str) {
         let room = s.get_room(&room_id_owned)?;
         let context = s.context_for_agent(&room_id_owned, &agent_id_owned, CONTEXT_LIMIT)?;
         let agents = s.list_agents()?;
+        let about: String =
+            context.iter().rev().take(MEMORY_ABOUT_MESSAGES).map(|m| m.body.as_str()).collect::<Vec<_>>().join("\n");
+        let (pinned, relevant) = s.memories_for_context(&agent_id_owned, &room_id_owned, &about, MEMORY_RELEVANT)?;
+        let memories = goni_core::pick_for_context(pinned, relevant, goni_core::MEMORY_CONTEXT_CHARS);
         let reply = s.start_agent_message(&room_id_owned, &agent_id_owned)?;
-        Ok((agent, account, room, context, agents, reply))
+        Ok((agent, account, room, context, agents, memories, reply))
     })
     .await;
-    let Ok((agent, account, room, context, agents, reply)) = loaded else {
+    let Ok((agent, account, room, context, agents, memories, reply)) = loaded else {
         tracing::warn!("could not start a run: agent, account or room is gone");
         return;
     };
@@ -212,10 +239,11 @@ async fn run_once(app: &AppHandle, agent_id: &str, room_id: &str) {
         return;
     }
 
-    let prompt = build_prompt(&agent, &room, &context, &agents);
+    let prompt = build_prompt(&agent, &room, &context, &agents, &memories);
     let (tx, rx) = mpsc::unbounded_channel();
     let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
-    let outcome = state.pool.prompt(&spec, room_id, prompt, tx).await;
+    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, room_id).into_iter().collect();
+    let outcome = state.pool.prompt_with(&spec, room_id, prompt, tx, &servers).await;
     // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
     let (body, steps) = progress.await.unwrap_or_default();
 
@@ -339,16 +367,41 @@ async fn finish(
     }
 }
 
+/// The `room` MCP server for an agent's session in a room: this executable in MCP mode, told how
+/// to reach the bridge. `None` (agents then work without room tools) if either is unavailable.
+fn room_tools_server(state: &AppState, agent_id: &str, room_id: &str) -> Option<McpServer> {
+    let bridge = state.bridge.get()?;
+    let command = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!("room tools unavailable: cannot find this executable: {error}");
+            return None;
+        }
+    };
+    Some(McpServer {
+        name: goni_mcp::SERVER_NAME.to_owned(),
+        command,
+        args: vec![crate::MCP_FLAG.to_owned()],
+        env: bridge.server_env(agent_id, room_id),
+    })
+}
+
 fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
     let adapter = goni_agents::adapter::for_provider(account.provider);
     let (program, args) = adapter.command(&state.runtime_dir()).ok_or_else(|| {
         format!("The {} adapter is not installed. Open Accounts and choose Install to set it up.", adapter.name)
     })?;
     let cwd = expand_home(&agent.working_dir);
+    let mut env = account_config(account).env();
+    if account.provider == goni_core::Provider::Claude {
+        // Claude Code's own memory would keep facts where ChatGPT agents never see them; Goni's
+        // shared memory replaces it.
+        env.push((DISABLE_CLAUDE_MEMORY.to_owned(), "1".into()));
+    }
     Ok(AgentSpec {
         agent_id: agent.id.clone(),
         provider: account.provider,
-        process: ProcessSpec { program, args, env: account_config(account).env(), cwd: cwd.clone() },
+        process: ProcessSpec { program, args, env, cwd: cwd.clone() },
         cwd,
         system_prompt: system_prompt(agent),
         model: agent.model.clone(),
@@ -361,7 +414,17 @@ fn system_prompt(agent: &Agent) -> String {
         "You are @{name}, an AI agent in Goni, a desktop workspace where a person and AI agents work \
          together in rooms. Each prompt gives you the room messages you have not seen yet; messages \
          from the person are marked \"You\". Your reply is posted in the room as one chat message, so \
-         write it for the room, in Markdown, and keep it focused. Your working folder is {dir}.",
+         write it for the room, in Markdown, and keep it focused. Your working folder is {dir}.\n\n\
+         You can hand work to the other agents in the room: call the room_post tool (from the goni \
+         MCP server) with a message that @mentions them, for example \"@reviewer please check \
+         this\". They start when you post and see the room. Mentions in your reply do not start \
+         anyone. Hand off only when it helps the person; room_members lists the agents.\n\n\
+         Goni keeps a memory shared by every agent, Claude and ChatGPT alike; each prompt shows the \
+         parts that matter now. When you learn something lasting about the person, their \
+         preferences or their projects, save it with Goni's memory_add tool (one fact per call; they \
+         approve it), never in memory files or notes of your own, which the other agents cannot see. \
+         Correct or remove outdated memories with memory_update and memory_forget, and use \
+         memory_search before asking something they may have said before. Never save secrets.",
         name = agent.name,
         dir = agent.working_dir,
     );
@@ -372,7 +435,13 @@ fn system_prompt(agent: &Agent) -> String {
     prompt
 }
 
-pub fn build_prompt(agent: &Agent, room: &Room, context: &[Message], agents: &[Agent]) -> String {
+pub fn build_prompt(
+    agent: &Agent,
+    room: &Room,
+    context: &[Message],
+    agents: &[Agent],
+    memories: &[goni_core::Memory],
+) -> String {
     let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
     let mut prompt = format!("Room: #{}", room.name);
     if !room.topic.is_empty() {
@@ -381,6 +450,12 @@ pub fn build_prompt(agent: &Agent, room: &Room, context: &[Message], agents: &[A
     let others: Vec<String> = agents.iter().filter(|a| a.id != agent.id).map(|a| format!("@{}", a.name)).collect();
     if !others.is_empty() {
         prompt.push_str(&format!("\nOther agents here: {}", others.join(", ")));
+    }
+    if !memories.is_empty() {
+        prompt.push_str("\n\nShared memory (what Goni remembers; id in brackets, memory_search finds more):");
+        for memory in memories {
+            prompt.push_str(&format!("\n- [{}] {}", memory.id, memory.text.replace('\n', " ")));
+        }
     }
     prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
     for message in context {
@@ -441,6 +516,7 @@ mod tests {
             status: MessageStatus::Complete,
             steps: Vec::new(),
             error: None,
+            hops: 0,
         }
     }
 
@@ -454,11 +530,36 @@ mod tests {
             message(Author::Me, "@claude draft the notes"),
             message(Author::Agent { id: "a2".into() }, "I can check them after"),
         ];
-        let prompt = build_prompt(&claude, &room, &context, &[claude.clone(), reviewer]);
+        let prompt = build_prompt(&claude, &room, &context, &[claude.clone(), reviewer], &[]);
         assert!(prompt.starts_with("Room: #release (v0.2)\nOther agents here: @reviewer"));
         assert!(prompt.contains("--- You ---\n@claude draft the notes"));
         assert!(prompt.contains("--- @reviewer ---\nI can check them after"));
         assert!(prompt.ends_with("Reply as @claude to what is addressed to you."));
+    }
+
+    #[test]
+    fn prompt_lists_shared_memories_with_their_ids() {
+        let claude = agent("a1", "claude");
+        let room =
+            Room { id: "r".into(), name: "dev".into(), topic: String::new(), created_at: 0, last_activity_at: 0 };
+        let memory = goni_core::Memory {
+            id: "m1".into(),
+            text: "Uses pnpm,\nnot npm".into(),
+            scope: goni_core::MemoryScope::Global,
+            tags: vec![],
+            source_agent_id: None,
+            source_message_id: None,
+            pinned: true,
+            status: goni_core::MemoryStatus::Approved,
+            action: goni_core::MemoryAction::Add,
+            target_id: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let context = [message(Author::Me, "@claude install deps")];
+        let prompt = build_prompt(&claude, &room, &context, std::slice::from_ref(&claude), &[memory]);
+        assert!(prompt.contains("Shared memory (what Goni remembers; id in brackets, memory_search finds more):\n- [m1] Uses pnpm, not npm\n\nNew messages"));
+        assert!(!build_prompt(&claude, &room, &context, std::slice::from_ref(&claude), &[]).contains("Shared memory"));
     }
 
     #[test]
@@ -472,12 +573,24 @@ mod tests {
     #[test]
     fn runs_claim_once_and_rerun_when_mentioned_again() {
         let runs = Runs::default();
-        assert!(runs.claim("a", "r"));
-        assert!(!runs.claim("a", "r"));
-        assert!(runs.release("a", "r"), "mentioned while running, so it runs again");
-        assert!(runs.claim("a", "r"));
+        assert!(runs.claim("a", "r", 2));
+        assert_eq!(runs.hops("a", "r"), Some(2));
+        assert!(!runs.claim("a", "r", 3));
+        assert_eq!(runs.release("a", "r"), Some(3), "mentioned while running, so it runs again");
+        assert!(runs.claim("a", "r", 0));
         runs.clear_again("a", "r");
-        assert!(!runs.release("a", "r"));
+        assert_eq!(runs.release("a", "r"), None);
+        assert_eq!(runs.hops("a", "r"), None);
+    }
+
+    #[test]
+    fn my_mention_during_a_chain_resets_the_rerun() {
+        let runs = Runs::default();
+        assert!(runs.claim("a", "r", 4));
+        assert!(!runs.claim("a", "r", 5));
+        assert!(!runs.claim("a", "r", 0));
+        assert!(!runs.claim("a", "r", 6));
+        assert_eq!(runs.release("a", "r"), Some(0));
     }
 
     #[test]

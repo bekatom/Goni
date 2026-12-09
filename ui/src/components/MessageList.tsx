@@ -22,7 +22,9 @@ function toRows(messages: Message[]): Row[] {
       prev.author.kind === message.author.kind &&
       (prev.author.kind === "me" ||
         (message.author.kind === "agent" && prev.author.id === message.author.id));
-    const showHeader = showDay || !sameAuthor || message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
+    // A hand-off always gets its own header, so it reads as a separate post.
+    const showHeader =
+      showDay || !sameAuthor || message.hops > 0 || message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
     return { message, showHeader, showDay };
   });
 }
@@ -163,6 +165,14 @@ function MessageRow({ row }: { row: Row }) {
           {showHeader && (
             <div className="flex items-baseline gap-2">
               <span className="text-[13px] font-semibold">{name}</span>
+              {message.hops > 0 && (
+                <span
+                  className="rounded-full bg-primary-soft px-1.5 py-px text-[11px] font-medium text-primary"
+                  title={`Posted with the room tool: hand-off ${message.hops} in this chain`}
+                >
+                  Hand-off {message.hops}
+                </span>
+              )}
               <time className="text-[11px] text-muted-foreground">{formatTime(message.createdAt)}</time>
             </div>
           )}

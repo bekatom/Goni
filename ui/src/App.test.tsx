@@ -6,8 +6,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "@/App";
 import { copyName } from "@/components/AgentsPage";
 import { mentionAt } from "@/components/Composer";
-import type { Account, Agent, Message, PermissionRequest, Room } from "@/lib/types";
+import type { Account, Agent, Memory, Message, PermissionRequest, Room } from "@/lib/types";
 import { agentStatus, useApp } from "@/state/app";
+import { useMemory } from "@/state/memory";
 import { useWorkspace } from "@/state/workspace";
 
 type Backend = {
@@ -17,6 +18,9 @@ type Backend = {
   agents: Agent[];
   /** Whether the ChatGPT adapter is installed. */
   codexAdapter: boolean;
+  maxHandoffs: number;
+  autoApprove: boolean;
+  memories: Memory[];
   calls: { cmd: string; args: Record<string, unknown> }[];
 };
 
@@ -28,6 +32,9 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     accounts: [],
     agents: [],
     codexAdapter: true,
+    maxHandoffs: 6,
+    autoApprove: false,
+    memories: [],
     calls: [],
     ...seed,
   };
@@ -42,6 +49,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     status: "complete",
     steps: [],
     error: null,
+    hops: 0,
   });
 
   mockIPC(
@@ -135,6 +143,58 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "start_login":
           return null;
+        case "get_settings":
+          return { maxHandoffs: db.maxHandoffs, autoApproveMemories: db.autoApprove };
+        case "save_settings": {
+          const next = a.settings as { maxHandoffs: number; autoApproveMemories: boolean };
+          db.maxHandoffs = next.maxHandoffs;
+          db.autoApprove = next.autoApproveMemories;
+          return next;
+        }
+        case "list_memories": {
+          const q = a.query ? String(a.query).toLowerCase() : null;
+          return structuredClone(
+            db.memories.filter(
+              (m) => (!a.status || m.status === a.status) && (!q || m.text.toLowerCase().includes(q)),
+            ),
+          );
+        }
+        case "create_memory": {
+          const m: Memory = {
+            ...memory(id(), String(a.text)),
+            scope: a.scope as Memory["scope"],
+            tags: a.tags as string[],
+          };
+          db.memories.unshift(m);
+          return m;
+        }
+        case "set_memory_pinned": {
+          const m = db.memories.find((x) => x.id === a.id);
+          if (m) m.pinned = Boolean(a.pinned);
+          return m;
+        }
+        case "approve_memory": {
+          const m = db.memories.find((x) => x.id === a.id);
+          if (m) m.status = "approved";
+          return m ?? null;
+        }
+        case "reject_memory":
+        case "delete_memory":
+          db.memories = db.memories.filter((x) => x.id !== a.id);
+          return null;
+        case "split_memory_import":
+          return String(a.text)
+            .split("\n")
+            .map((line) => line.replace(/^- /, "").trim())
+            .filter(Boolean)
+            .map((text) => ({ text, tags: [] }));
+        case "import_memories": {
+          const items = a.items as { text: string; tags: string[] }[];
+          for (const item of items) db.memories.push({ ...memory(id(), item.text), tags: item.tags });
+          return items.length;
+        }
+        case "export_memories":
+          return `/Users/me/Downloads/goni-memory-2026-12-09.${a.format === "json" ? "json" : "md"}`;
         default:
           throw new Error(`unexpected command ${cmd}`);
       }
@@ -142,6 +202,24 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     { shouldMockEvents: true },
   );
   return db;
+}
+
+function memory(id: string, text: string, extra: Partial<Memory> = {}): Memory {
+  return {
+    id,
+    text,
+    scope: { kind: "global" },
+    tags: [],
+    sourceAgentId: null,
+    sourceMessageId: null,
+    pinned: false,
+    status: "approved",
+    action: "add",
+    targetId: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...extra,
+  };
 }
 
 const account: Account = {
@@ -182,6 +260,7 @@ beforeEach(() => {
     models: {},
     loaded: false,
   });
+  useMemory.setState({ items: [], loaded: false, suggestions: 0, error: null });
 });
 
 async function createRoom(user: ReturnType<typeof userEvent.setup>, name: string) {
@@ -271,6 +350,7 @@ describe("agents in rooms", () => {
       status: "streaming",
       steps: [],
       error: null,
+      hops: 0,
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -338,6 +418,7 @@ describe("agents in rooms", () => {
         status: "failed",
         steps: [],
         error: "Authentication required. Open Accounts and sign in to this agent's account.",
+        hops: 0,
       } satisfies Message),
     );
     expect(await screen.findByText(/Open Accounts and sign in/)).toBeTruthy();
@@ -435,6 +516,182 @@ describe("agents", () => {
       model: "gpt-5.5",
     });
     expect(await screen.findByText(/ChatGPT Pro \(ChatGPT\) · gpt-5.5/)).toBeTruthy();
+  });
+});
+
+describe("hand-offs", () => {
+  it("labels an agent's hand-off post and shows when the limit stopped it", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "gpt")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "general");
+    const roomId = useApp.getState().selectedRoomId as string;
+    const post = (id: string, body: string, hops: number, error: string | null): Message => ({
+      id,
+      roomId,
+      author: { kind: "agent", id: "a1" },
+      body,
+      createdAt: Date.now(),
+      status: "complete",
+      steps: [],
+      error,
+      hops,
+    });
+    await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
+    await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));
+    await act(() =>
+      emit(
+        "message-changed",
+        post(
+          "id-9102",
+          "@gpt once more",
+          7,
+          "Stopped after 6 hand-offs in a row. Mention an agent yourself to continue.",
+        ),
+      ),
+    );
+
+    expect(await screen.findByText("Hand-off 1")).toBeTruthy();
+    expect(screen.getByText("Hand-off 7")).toBeTruthy();
+    expect(screen.getByText(/Stopped after 6 hand-offs/)).toBeTruthy();
+    // Each post gets its own header even right after the same agent's reply.
+    expect(screen.getAllByText("@claude", { selector: "span" })).toHaveLength(3);
+  });
+
+  it("changes the hand-off limit in Settings", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    useApp.setState({ view: "settings" });
+    const input = (await screen.findByLabelText("Hand-offs between agents")) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe("6"));
+
+    await user.clear(input);
+    await user.type(input, "99{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toContain("0 to 50");
+    expect(db.calls.some((c) => c.cmd === "save_settings")).toBe(false);
+
+    await user.clear(input);
+    await user.type(input, "3{Enter}");
+    await waitFor(() => expect(db.maxHandoffs).toBe(3));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("shared memory", () => {
+  async function openMemory() {
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await userEvent.setup().click(within(nav).getByRole("button", { name: /Memory/ }));
+  }
+
+  it("adds a memory and pins it", async () => {
+    const db = mockBackend({ agents: [], accounts: [] });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMemory();
+    await user.click((await screen.findAllByRole("button", { name: "Add memory" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog", { name: "Add memory" });
+    await user.type(within(dialog).getByLabelText("Memory"), "I prefer TypeScript strict mode.");
+    await user.type(within(dialog).getByLabelText("Tags (optional)"), "coding, #TS");
+    await user.click(within(dialog).getByRole("button", { name: "Add memory" }));
+
+    expect(await screen.findByText("I prefer TypeScript strict mode.")).toBeTruthy();
+    expect(db.calls.find((c) => c.cmd === "create_memory")?.args).toEqual({
+      text: "I prefer TypeScript strict mode.",
+      scope: { kind: "global" },
+      tags: ["coding", "TS"],
+    });
+    await user.click(screen.getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(db.memories[0]?.pinned).toBe(true));
+  });
+
+  it("shows agents' suggestions with a badge, and approves or rejects them", async () => {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude")],
+      memories: [
+        memory("m1", "Uses VS Code"),
+        memory("s1", "Lives in Tbilisi", { status: "suggested", sourceAgentId: "a1" }),
+        memory("s2", "Uses Zed", {
+          status: "suggested",
+          action: "update",
+          targetId: "m1",
+          sourceAgentId: "a1",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    expect(await within(nav).findByTitle("2 suggestion(s) to review")).toBeTruthy();
+
+    await openMemory();
+    await user.click(await screen.findByRole("tab", { name: /Suggestions/ }));
+    expect(await screen.findByText("Lives in Tbilisi")).toBeTruthy();
+    expect(screen.getAllByText("from @claude")).toHaveLength(2);
+    // An update shows what it replaces.
+    expect(screen.getByText("Change")).toBeTruthy();
+    expect(screen.getByText("Uses VS Code").className).toContain("line-through");
+
+    const row = screen.getByText("Lives in Tbilisi").closest("li") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: /Approve/ }));
+    await waitFor(() => expect(db.memories.find((m) => m.id === "s1")?.status).toBe("approved"));
+    await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
+    await waitFor(() => expect(db.memories.some((m) => m.id === "s2")).toBe(false));
+    await waitFor(() => expect(within(nav).queryByTitle(/suggestion/)).toBeNull());
+  });
+
+  it("imports pasted memories after review", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await openMemory();
+    await user.click(await screen.findByRole("button", { name: "Import from ChatGPT or Claude" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import memories" });
+    await user.type(
+      within(dialog).getByLabelText("Memories to import"),
+      "- Likes tea{Enter}- Secret plan{Enter}- Uses a Mac",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Next" }));
+    await user.click(await within(dialog).findByRole("checkbox", { name: "Secret plan" }));
+    await user.click(within(dialog).getByRole("button", { name: "Import 2 memories" }));
+
+    expect(await screen.findByText("Imported 2 memories.")).toBeTruthy();
+    expect(db.calls.find((c) => c.cmd === "import_memories")?.args).toEqual({
+      items: [
+        { text: "Likes tea", tags: [] },
+        { text: "Uses a Mac", tags: [] },
+      ],
+    });
+    expect(screen.getByText("Likes tea")).toBeTruthy();
+  });
+
+  it("exports to Downloads and searches", async () => {
+    mockBackend({ memories: [memory("m1", "Uses pnpm"), memory("m2", "Drinks tea")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMemory();
+    await user.click(await screen.findByRole("button", { name: /Export/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "As Markdown" }));
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Saved to /Users/me/Downloads/goni-memory-2026-12-09.md",
+    );
+
+    await user.type(screen.getByLabelText("Search memory"), "pnpm");
+    await waitFor(() => expect(screen.queryByText("Drinks tea")).toBeNull());
+    expect(screen.getByText("Uses pnpm")).toBeTruthy();
+  });
+
+  it("turns on auto-approve in Settings", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    useApp.setState({ view: "settings" });
+    const box = (await screen.findByRole("checkbox", { name: /without asking me/ })) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await user.click(box);
+    await waitFor(() => expect(db.autoApprove).toBe(true));
+    expect(db.maxHandoffs).toBe(6);
   });
 });
 
