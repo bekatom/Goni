@@ -635,10 +635,16 @@ beforeEach(() => {
   useSchedules.setState({ items: [], loaded: false, error: null });
 });
 
+/** Invites an agent in the room dialog: search, then pick it. */
+async function inviteAgent(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, agentName: string) {
+  await user.type(within(dialog).getByRole("combobox", { name: "Invite an agent" }), agentName);
+  await user.click(await within(dialog).findByRole("option", { name: new RegExp(`^@${agentName}(,|$)`) }));
+}
+
 async function createRoom(user: ReturnType<typeof userEvent.setup>, name: string, invite: string[] = []) {
   await user.click((await screen.findAllByRole("button", { name: "New room" }))[0] as HTMLElement);
   const dialog = await screen.findByRole("dialog");
-  for (const agentName of invite) await user.click(await within(dialog).findByText(`@${agentName}`));
+  for (const agentName of invite) await inviteAgent(user, dialog, agentName);
   await user.type(within(dialog).getByLabelText("Name"), `${name}{Enter}`);
   return (await screen.findByLabelText(`Message #${name}`)) as HTMLTextAreaElement;
 }
@@ -1776,7 +1782,7 @@ describe("room members", () => {
     const header = screen.getByRole("button", { name: "Agents in this room: @claude" });
     await user.click(header);
     const dialog = await screen.findByRole("dialog", { name: "Edit room" });
-    await user.click(within(dialog).getByText("@reviewer"));
+    await inviteAgent(user, dialog, "reviewer");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(db.calls.find((c) => c.cmd === "set_room_agents")?.args.agentIds).toEqual(["a1", "a2"]),
@@ -1792,6 +1798,48 @@ describe("room members", () => {
     expect(await screen.findByRole("button", { name: "Agents in this room: @reviewer" })).toBeTruthy();
   });
 
+  it("searches agents to invite and lists only the room's own", async () => {
+    mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer"), agent("a3", "vault-keeper")],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(useWorkspace.getState().agents).toHaveLength(3));
+    await user.click((await screen.findAllByRole("button", { name: "New room" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    // Nobody is listed until invited.
+    expect(within(dialog).queryByRole("list", { name: "Agents in this room" })).toBeNull();
+
+    const search = within(dialog).getByRole("combobox", { name: "Invite an agent" });
+    await user.type(search, "@va");
+    const offered = () =>
+      within(within(dialog).getByRole("listbox", { name: "Agents to invite" }))
+        .getAllByRole("option")
+        .map((o) => o.getAttribute("aria-label"));
+    expect(offered()).toEqual(["@vault-keeper, Claude Max — work (Claude)"]);
+    // Enter invites the highlighted one without submitting the dialog.
+    await user.keyboard("{Enter}");
+    const members = within(dialog).getByRole("list", { name: "Agents in this room" });
+    expect(within(members).getByText("@vault-keeper")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Invited agents leave the search; Escape closes the list, not the dialog.
+    await user.click(search);
+    expect(offered()).toEqual([
+      "@claude, Claude Max — work (Claude)",
+      "@reviewer, Claude Max — work (Claude)",
+    ]);
+    await user.keyboard("{Escape}");
+    expect(within(dialog).queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await user.type(search, "zzz");
+    expect(within(dialog).getByText("No agent outside this room matches “zzz”.")).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove @vault-keeper" }));
+    expect(within(dialog).queryByRole("list", { name: "Agents in this room" })).toBeNull();
+  });
+
   it("sets a default agent from the room's members, shown where I type", async () => {
     const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "reviewer")] });
     const user = userEvent.setup();
@@ -1802,7 +1850,7 @@ describe("room members", () => {
     const pick = within(dialog).getByLabelText("Default agent") as HTMLSelectElement;
     // Only members can be the default.
     expect(pick.disabled).toBe(true);
-    await user.click(within(dialog).getByText("@reviewer"));
+    await inviteAgent(user, dialog, "reviewer");
     expect([...pick.options].map((o) => o.textContent)).toEqual([
       "None: only the agents I mention answer",
       "@reviewer",
@@ -1824,7 +1872,7 @@ describe("room members", () => {
     // Unpicking the member clears the default too.
     await user.click(screen.getByRole("button", { name: /Agents in this room/ }));
     const edit = await screen.findByRole("dialog", { name: "Edit room" });
-    await user.click(within(edit).getByText("@reviewer", { selector: "span" }));
+    await user.click(within(edit).getByRole("button", { name: "Remove @reviewer" }));
     await user.click(within(edit).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(db.calls.find((c) => c.cmd === "update_room")?.args.room).toMatchObject({ defaultAgentId: "" }),

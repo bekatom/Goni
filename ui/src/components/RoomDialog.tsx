@@ -107,12 +107,13 @@ export function RoomDialog({ open, onOpenChange, room }: Props) {
           />
         </div>
         <AgentPicker
-          label={room ? "Agents in this room" : "Invite agents"}
+          label="Agents in this room"
           agents={agents}
           selected={agentIds}
           onChange={setAgentIds}
+          defaultAgentId={members.includes(defaultAgentId) ? defaultAgentId : null}
         />
-        <p className="-mt-2 text-[12px] text-muted-foreground">
+        <p className="-mt-1.5 text-[12px] text-muted-foreground">
           Only agents in the room answer here. Mentioning another agent with @ invites it.
         </p>
         <div>

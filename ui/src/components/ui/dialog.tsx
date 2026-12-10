@@ -17,6 +17,13 @@ export function Dialog({ open, onOpenChange, title, description, children, class
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-40 bg-overlay data-[state=open]:animate-[fade-in_150ms_ease-out]" />
         <RadixDialog.Content
+          // Escape in a search with its list open closes the list, not the dialog.
+          onEscapeKeyDown={(event) => {
+            const target = event.target;
+            if (target instanceof HTMLElement && target.closest('[role="combobox"][aria-expanded="true"]')) {
+              event.preventDefault();
+            }
+          }}
           className={cn(
             "fixed left-1/2 top-[12vh] z-50 flex max-h-[76vh] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 flex-col rounded-xl border border-border bg-background p-5 shadow-panel outline-none data-[state=open]:animate-[pop-in_150ms_ease-out]",
             className,
