@@ -196,7 +196,8 @@ fn emit_runs(app: &AppHandle, runs: &Runs) {
 }
 
 /// Starts runs for a message I wrote, a new chain 0 hand-offs deep: in a DM, the DM's agent; in
-/// a room, every agent it @mentions. Mentioning an agent that is not in the room invites it.
+/// a room, every agent it @mentions, or every agent in the room for `@all`. Mentioning an agent
+/// that is not in the room invites it.
 /// They answer where I wrote it (the timeline or the thread).
 pub async fn on_my_message(app: &AppHandle, message: &Message) {
     let state = app.state::<AppState>();
@@ -209,7 +210,16 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
         Some(agent_id) => vec![agent_id.clone()],
         None => {
             let names = goni_core::mentions(&message.body);
-            let mentioned: Vec<String> = agents.into_iter().filter(|a| names.contains(&a.name)).map(|a| a.id).collect();
+            let mut mentioned: Vec<String> =
+                agents.into_iter().filter(|a| names.contains(&a.name)).map(|a| a.id).collect();
+            // @all: every agent in the room as well (it invites no one new).
+            if goni_core::mentions_all(&message.body) {
+                for id in &room.agent_ids {
+                    if !mentioned.contains(id) {
+                        mentioned.push(id.clone());
+                    }
+                }
+            }
             let invited: Vec<String> = mentioned.iter().filter(|id| !room.has_agent(id)).cloned().collect();
             if !invited.is_empty() {
                 let room_id = room.id.clone();
@@ -771,6 +781,7 @@ mod tests {
             attachments: vec![],
             schedule_id: None,
             schedule_title: None,
+            pinned_at: None,
         }
     }
 
@@ -785,6 +796,7 @@ mod tests {
             last_activity_at: 0,
             dm_agent_id: None,
             agent_ids: vec!["a1".into()],
+            archived_at: None,
         };
         let job = JobTask { schedule_id: "s1".into(), title: "PR review".into(), task: "Review open PRs.".into() };
         let prompt = build_prompt(&claude, &room, false, &[], std::slice::from_ref(&claude), &[], Some(&job));
@@ -820,6 +832,7 @@ mod tests {
             last_activity_at: 0,
             dm_agent_id: None,
             agent_ids: vec!["a1".into(), "a2".into()],
+            archived_at: None,
         };
         let context = [
             message(Author::Me, "@claude draft the notes"),
@@ -845,6 +858,7 @@ mod tests {
             last_activity_at: 0,
             dm_agent_id: None,
             agent_ids: vec![],
+            archived_at: None,
         };
         let memory = goni_core::Memory {
             id: "m1".into(),
@@ -960,6 +974,7 @@ mod tests {
             last_activity_at: 0,
             dm_agent_id: Some("a1".into()),
             agent_ids: vec![],
+            archived_at: None,
         };
         let context = [message(Author::Me, "hi")];
         let prompt = build_prompt(&claude, &dm, false, &context, &[claude.clone(), agent("a2", "gpt")], &[], None);
@@ -991,6 +1006,7 @@ mod tests {
             last_activity_at: 0,
             dm_agent_id: None,
             agent_ids: vec![],
+            archived_at: None,
         };
         let mut m = message(Author::Me, "see this");
         m.attachments = vec![goni_core::Attachment {

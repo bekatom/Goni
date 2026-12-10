@@ -1,4 +1,4 @@
-import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square, Users } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -21,6 +21,12 @@ import { useWorkspace } from "@/state/workspace";
 
 const MAX_HEIGHT = 240;
 const MAX_SUGGESTIONS = 6;
+
+/** Mentions every agent in the room; Rust keeps the same word. */
+export const MENTION_ALL = "all";
+
+/** A line in the @ list: an agent, or `@all` (no agent). */
+type Suggestion = { name: string; agent: Agent | null };
 /** Match the limits in Rust (`goni_core::attach`). */
 export const MAX_FILES = 10;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -46,6 +52,16 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
  * Enter sends, Shift+Enter adds a line, @ suggests agents. Files can be attached with the
  * paperclip, pasted or dropped. Drafts are kept per room while the app runs.
  */
+/** Text as a Markdown quote, followed by a blank line to write under it. */
+export function quoteMarkdown(text: string): string {
+  const lines = text
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">"));
+  return `${lines.join("\n")}\n\n`;
+}
+
 export function Composer({ roomId, roomName, threadId = null, dmAgentName = null }: Props) {
   const sendMessage = useApp((s) => s.sendMessage);
   const stopRoom = useApp((s) => s.stopRoom);
@@ -80,11 +96,18 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
   // Agents in the room come first; mentioning one that is not invites it.
   const members = useApp((s) => s.rooms.find((r) => r.id === roomId)?.agentIds);
   const isMember = (agent: Agent) => members?.includes(agent.id) ?? true;
-  const suggestions: Agent[] = mention
-    ? agents
-        .filter((a) => a.name.startsWith(mention.query))
-        .sort((a, b) => Number(isMember(b)) - Number(isMember(a)))
-        .slice(0, MAX_SUGGESTIONS)
+  // @all first, when the room has agents: it mentions every one of them.
+  const memberCount = members?.length ?? 0;
+  const offerAll = mention !== null && memberCount > 0 && MENTION_ALL.startsWith(mention.query);
+  const suggestions: Suggestion[] = mention
+    ? [
+        ...(offerAll ? [{ name: MENTION_ALL, agent: null }] : []),
+        ...agents
+          .filter((a) => a.name.startsWith(mention.query))
+          .sort((a, b) => Number(isMember(b)) - Number(isMember(a)))
+          .slice(0, MAX_SUGGESTIONS)
+          .map((agent) => ({ name: agent.name, agent })),
+      ]
     : [];
   const showSuggestions = mention !== null && (suggestions.length > 0 || agents.length === 0);
 
@@ -92,6 +115,22 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
   useEffect(() => {
     ref.current?.focus();
   }, [draftKey]);
+
+  // A quote from a selection: added to this thread's draft, with the caret after it.
+  const pendingQuote = useApp((s) =>
+    threadId && s.pendingQuote?.threadId === threadId ? s.pendingQuote : null,
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when a quote for this thread arrives.
+  useEffect(() => {
+    if (!threadId || !pendingQuote) return;
+    const text = useApp.getState().takeQuote(threadId);
+    if (text === null) return;
+    const quote = quoteMarkdown(text);
+    const before = value.trimEnd();
+    const next = before ? `${before}\n\n${quote}` : quote;
+    setValue(next, next.length);
+    ref.current?.focus();
+  }, [pendingQuote, threadId]);
 
   // Grow with the text up to MAX_HEIGHT, then scroll.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure whenever the text changes.
@@ -110,11 +149,11 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
     }
   }
 
-  function insertMention(agent: Agent) {
+  function insertMention(name: string) {
     if (!mention) return;
     const before = value.slice(0, mention.start);
     const after = value.slice(caret).replace(/^[a-z0-9_-]*/i, "");
-    const inserted = `@${agent.name} `;
+    const inserted = `@${name} `;
     setValue(before + inserted + after.replace(/^ /, ""), before.length + inserted.length);
     setHighlight(0);
   }
@@ -198,8 +237,8 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const agent = suggestions[Math.min(highlight, suggestions.length - 1)];
-        if (agent) insertMention(agent);
+        const pick = suggestions[Math.min(highlight, suggestions.length - 1)];
+        if (pick) insertMention(pick.name);
         return;
       }
     }
@@ -227,15 +266,15 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
               No agents yet. Create one in Agents.
             </p>
           ) : (
-            suggestions.map((agent, i) => (
+            suggestions.map(({ name, agent }, i) => (
               <div
-                key={agent.id}
+                key={agent?.id ?? name}
                 role="option"
                 tabIndex={-1}
                 aria-selected={i === highlight}
                 onMouseDown={(e) => {
                   e.preventDefault();
-                  insertMention(agent);
+                  insertMention(name);
                 }}
                 onMouseEnter={() => setHighlight(i)}
                 className={cn(
@@ -243,13 +282,31 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
                   i === highlight && "bg-hover",
                 )}
               >
-                <AgentAvatar agent={agent} size="sm" />
-                <span className="font-medium">@{agent.name}</span>
-                <AgentStatusDot agentId={agent.id} />
-                {isMember(agent) ? (
-                  <AgentDetails agent={agent} />
+                {agent ? (
+                  <>
+                    <AgentAvatar agent={agent} size="sm" />
+                    <span className="font-medium">@{agent.name}</span>
+                    <AgentStatusDot agentId={agent.id} />
+                    {isMember(agent) ? (
+                      <AgentDetails agent={agent} />
+                    ) : (
+                      <span className="ml-auto truncate text-[12px] text-muted-foreground">
+                        Invites to room
+                      </span>
+                    )}
+                  </>
                 ) : (
-                  <span className="ml-auto truncate text-[12px] text-muted-foreground">Invites to room</span>
+                  <>
+                    <span className="flex size-5 items-center justify-center rounded-md bg-primary-soft text-primary [&_svg]:size-3.5">
+                      <Users />
+                    </span>
+                    <span className="font-medium">@{MENTION_ALL}</span>
+                    <span className="ml-auto truncate text-[12px] text-muted-foreground">
+                      {memberCount === 1
+                        ? "The agent in this room"
+                        : `All ${memberCount} agents in this room`}
+                    </span>
+                  </>
                 )}
               </div>
             ))

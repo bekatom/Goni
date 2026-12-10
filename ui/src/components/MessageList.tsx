@@ -1,8 +1,20 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { CalendarClock, Hash, MessageSquareReply, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  Copy,
+  CornerUpRight,
+  Download,
+  Hash,
+  MessageSquareReply,
+  Pin,
+  PinOff,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { commands } from "@/bindings";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { MessageAttachments } from "@/components/Attachments";
+import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -10,6 +22,7 @@ import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
 import type { Message, Room } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { usePins } from "@/state/pins";
 import { useWorkspace } from "@/state/workspace";
 
 /** Within this many pixels of the bottom we follow new messages. */
@@ -34,6 +47,7 @@ export function toRows(messages: Message[]): Row[] {
       !sameAuthor ||
       message.hops > 0 ||
       message.scheduleTitle !== null ||
+      message.pinnedAt !== null ||
       message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
     return { message, showHeader, showDay };
   });
@@ -209,7 +223,7 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
   const author = agentId ? agents.find((a) => a.id === agentId) : undefined;
   const agentName = author?.name;
   const name = isMe ? "You" : agentName ? `@${agentName}` : "Deleted agent";
-  const agentNames = new Set(agents.map((a) => a.name));
+  const agentNames = new Set([...agents.map((a) => a.name), MENTION_ALL]);
   const isAgent = !isMe;
 
   return (
@@ -224,6 +238,8 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
         </div>
       )}
       <article
+        data-message-id={message.id}
+        data-thread-id={message.threadId ?? undefined}
         className={cn(
           "group relative flex gap-3 px-5 hover:bg-hover/60",
           showHeader ? "pt-2.5 pb-0.5" : "py-0.5",
@@ -259,6 +275,15 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
                   title={`Posted with the room tool: hand-off ${message.hops} in this chain`}
                 >
                   Hand-off {message.hops}
+                </span>
+              )}
+              {message.pinnedAt !== null && (
+                <span
+                  className="inline-flex items-center gap-1 self-center rounded-full bg-amber-500/10 px-1.5 py-px text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                  title="Pinned to this room"
+                >
+                  <Pin className="size-3" aria-hidden />
+                  Pinned
                 </span>
               )}
               {message.scheduleTitle !== null && (
@@ -297,26 +322,38 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
         {(canThread || canDelete) && (
           <div className="absolute top-1 right-4 hidden items-center gap-px rounded-md border border-border bg-background p-px shadow-sm focus-within:flex group-hover:flex">
             {canThread && (
-              <button
-                type="button"
-                onClick={() => void openThread(message.id)}
-                title="Reply in thread"
-                className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground"
-              >
-                <MessageSquareReply className="size-3.5" />
-                <span className="sr-only">Reply in thread</span>
-              </button>
+              <ToolbarButton label="Reply in thread" onClick={() => void openThread(message.id)}>
+                <MessageSquareReply />
+              </ToolbarButton>
             )}
             {canDelete && (
-              <button
-                type="button"
-                onClick={() => setDeleting(true)}
-                title="Delete message"
-                className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-destructive"
+              <ToolbarButton
+                label={message.pinnedAt === null ? "Pin to room" : "Unpin"}
+                onClick={() => void usePins.getState().setPinned(message, message.pinnedAt === null)}
               >
-                <Trash2 className="size-3.5" />
-                <span className="sr-only">Delete message</span>
-              </button>
+                {message.pinnedAt === null ? <Pin /> : <PinOff />}
+              </ToolbarButton>
+            )}
+            {canDelete && message.body.trim() && (
+              <>
+                <ToolbarButton
+                  label="Forward"
+                  onClick={() => useApp.getState().setForwarding({ message, text: message.body })}
+                >
+                  <CornerUpRight />
+                </ToolbarButton>
+                <ToolbarButton label="Copy as Markdown" onClick={() => void copyMarkdown(message.body)}>
+                  <Copy />
+                </ToolbarButton>
+                <ToolbarButton label="Export to a file" onClick={() => void exportMessage(message.id)}>
+                  <Download />
+                </ToolbarButton>
+              </>
+            )}
+            {canDelete && (
+              <ToolbarButton label="Delete message" onClick={() => setDeleting(true)} destructive>
+                <Trash2 />
+              </ToolbarButton>
             )}
           </div>
         )}
@@ -367,4 +404,52 @@ function DeleteMessageDialog({ message, onClose }: { message: Message; onClose: 
       </div>
     </Dialog>
   );
+}
+
+function ToolbarButton({
+  label,
+  onClick,
+  destructive,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  destructive?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      className={cn(
+        "rounded p-1 text-muted-foreground hover:bg-hover [&_svg]:size-3.5",
+        destructive ? "hover:text-destructive" : "hover:text-foreground",
+      )}
+    >
+      {children}
+      <span className="sr-only">{label}</span>
+    </button>
+  );
+}
+
+/** Puts a message's text, Markdown and all, on the clipboard. */
+export async function copyMarkdown(body: string) {
+  const { setNotice, setError } = useApp.getState();
+  try {
+    await navigator.clipboard.writeText(body);
+    setNotice("Copied as Markdown");
+  } catch {
+    setError("Could not copy to the clipboard.");
+  }
+}
+
+async function exportMessage(id: string) {
+  const { setNotice, setError } = useApp.getState();
+  try {
+    const path = await commands.exportMessage(id);
+    setNotice(`Saved to Downloads: ${path.split("/").pop() ?? path}`);
+  } catch (error) {
+    setError(errorMessage(error));
+  }
 }

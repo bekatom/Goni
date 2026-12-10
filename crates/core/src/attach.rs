@@ -27,6 +27,21 @@ pub struct Attachment {
     pub size: u64,
 }
 
+/// A file I sent in a room or a direct message, for the Files page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SentFile {
+    pub attachment: Attachment,
+    pub message_id: String,
+    pub room_id: String,
+    /// The thread it was sent in, if not the room's timeline.
+    pub thread_id: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub sent_at: crate::TimestampMs,
+    /// False when the file was removed from Goni's data folder.
+    pub on_disk: bool,
+}
+
 impl Attachment {
     pub fn is_image(&self) -> bool {
         is_agent_image(&self.mime)

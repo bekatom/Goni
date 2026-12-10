@@ -123,6 +123,12 @@ async fn run_job(app: &AppHandle, job: Schedule) -> Schedule {
             let (room, opened) = match &job.room_id {
                 Some(room_id) => {
                     let room = s.get_room(room_id)?;
+                    if room.archived_at.is_some() {
+                        return Err(goni_store::StoreError::Conflict(format!(
+                            "#{} is archived. Unarchive it to run this job.",
+                            room.name
+                        )));
+                    }
                     let invited = !room.has_agent(&job.agent_id);
                     let room =
                         if invited { s.add_room_agents(room_id, std::slice::from_ref(&job.agent_id))? } else { room };

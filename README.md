@@ -43,12 +43,34 @@ Rooms have members: choose which agents to invite when you create a room, and ch
 the room's header (or Edit room). Only members answer in a room, and only members can be handed work by other
 agents; @mentioning an agent that is not in the room invites it. Rooms from before this change start with every
 agent.
+Write `@all` (first in the `@` list) to start every agent in the room at once; it invites no one new, only
+works in your own messages (an agent writing `@all` starts nobody), and no agent can be named `all`.
+
+Archive a room from its ⋯ menu (Archive room). It leaves the sidebar for **Archived** under Rooms, its
+agents stop, and it is read-only: nothing can be posted there and its scheduled jobs don't run (they report that
+the room is archived). Open it from Archived or the palette to read it, and Unarchive it to bring it back.
+Direct messages can't be archived.
 
 Schedule (sidebar → Schedule) gives an agent a task at a set time: once on a date, every day, on weekdays, or
 weekly on one day, in your local time. Each job has a title. At that time Goni gives the task to the agent (in a room,
 inviting it if needed, or in its direct messages) without posting it; only the agent's reply appears, labelled
 with the job's title, and Retry on a failed reply does the job again. Jobs missed while Goni was closed run once when it
 next opens. Run now, pause, edit and delete are on each job.
+
+Star a room or an agent to keep it in Favorites at the top of the sidebar: hover it in the sidebar and click ☆,
+use the star by a room's name, or the star on the Agents page. Starred rooms and agents move out of Rooms and
+Direct messages into Favorites (a starred agent with no conversation yet opens one when clicked); unstar to put
+them back. Favorites are kept on this Mac.
+
+Click Favorites, Rooms, Direct messages or Workspace in the sidebar to fold or unfold that section; a folded section still
+shows the room or page you have open, and Goni remembers which are folded.
+
+Pin important messages to their room: the 📌 count in the room header lists them and jumps to each one.
+Select text in a message to copy just that part, quote it in the message's thread, or forward it.
+Forward a message (or the selected part) to agents, into their direct messages, or to rooms, with an optional
+note; it is posted as your message with a quote saying where it came from.
+Copy a message as Markdown, or export it to a Markdown file in Downloads (shown in Finder).
+Duplicate a scheduled job to run the same task with another agent, room or time.
 
 Delete any finished message (yours or an agent's) from its hover menu in a room, a thread or a DM; a message
 that started a thread takes its replies with it. A reply still being written is stopped first, then deleted.
@@ -57,7 +79,10 @@ Also built: attachments, avatars and tools. Attach files with the paperclip, by 
 the composer (up to 10 per message, 20 MB each; a message can be files alone). Agents get images as images,
 text files up to 256 KB with their text, and anything else as a path to open with their own tools. Files are
 kept in Goni's data folder (`attachments/`); files you remove before sending are deleted, and so are those of
-deleted messages when Goni next starts. Each agent can have an emoji and a colour, shown in messages, direct
+deleted messages when Goni next starts. The Files page (sidebar → Files, or "Open files" in the palette)
+lists every file you sent in rooms, threads and DMs, newest first, as rows or cards with image thumbnails;
+search by name or room, filter by type or where it was sent, and open a file, show it in Finder or jump to its
+message. Each agent can have an emoji and a colour, shown in messages, direct
 messages, the `@` list and the palette. The Agents page (sidebar → Agents) lists them as rows or cards, with a
 search over name, account, model, folder and instructions; one dot on Agents in the sidebar shows when any is
 working or waiting for you. Its Tools switches turn off editing files, running commands, the web,

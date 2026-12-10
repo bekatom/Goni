@@ -1,16 +1,20 @@
-import { Hash, MoreHorizontal, Pencil, Trash2, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Hash, MoreHorizontal, Pencil, Star, Trash2, UserPlus } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
-import type { Room } from "@/bindings";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { Composer } from "@/components/Composer";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { MessageList } from "@/components/MessageList";
+import { PinnedMessages } from "@/components/PinnedMessages";
 import { RoomDialog } from "@/components/RoomDialog";
+import { SelectionToolbar } from "@/components/SelectionToolbar";
 import { ThreadPanel } from "@/components/ThreadPanel";
 import { Button } from "@/components/ui/button";
+import type { Room } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useFavorites } from "@/state/favorites";
 import { useWorkspace } from "@/state/workspace";
 
 export function RoomView({ room }: { room: Room }) {
@@ -20,6 +24,7 @@ export function RoomView({ room }: { room: Room }) {
     room.dmAgentId ? s.agents.find((a) => a.id === room.dmAgentId) : undefined,
   );
   const dmAgentName = room.dmAgentId ? (dmAgent?.name ?? room.name) : null;
+  const archived = room.archivedAt !== null;
   const threadOpen = useApp((s) => s.openThreadId !== null);
   const title = dmAgentName ? `@${dmAgentName}` : `#${room.name}`;
 
@@ -37,6 +42,7 @@ export function RoomView({ room }: { room: Room }) {
           )}
           <h1 className="truncate text-[14px] font-semibold">{dmAgentName ?? room.name}</h1>
           {room.dmAgentId && <AgentStatusDot agentId={room.dmAgentId} />}
+          <FavoriteButton room={room} name={dmAgentName ? `@${dmAgentName}` : `#${room.name}`} />
           {dmAgentName && (
             <p className="truncate border-l border-border pl-2 text-[13px] text-muted-foreground">
               Direct messages
@@ -48,6 +54,7 @@ export function RoomView({ room }: { room: Room }) {
             </p>
           )}
           <div className="ml-auto flex items-center gap-1">
+            <PinnedMessages roomId={room.id} />
             {!dmAgentName && <RoomMembers room={room} onManage={() => setEditing(true)} />}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
@@ -71,6 +78,12 @@ export function RoomView({ room }: { room: Room }) {
                       <Pencil /> Edit room
                     </MenuItem>
                   )}
+                  {!dmAgentName && (
+                    <MenuItem onSelect={() => void useApp.getState().archiveRoom(room.id, !archived)}>
+                      {archived ? <ArchiveRestore /> : <Archive />}
+                      {archived ? "Unarchive room" : "Archive room"}
+                    </MenuItem>
+                  )}
                   <MenuItem onSelect={() => setDeleting(true)} destructive>
                     <Trash2 /> {dmAgentName ? "Delete conversation" : "Delete room"}
                   </MenuItem>
@@ -81,12 +94,17 @@ export function RoomView({ room }: { room: Room }) {
         </header>
 
         <MessageList room={room} />
-        <Composer roomId={room.id} roomName={room.name} dmAgentName={dmAgentName} />
+        {archived ? (
+          <ArchivedNotice room={room} />
+        ) : (
+          <Composer roomId={room.id} roomName={room.name} dmAgentName={dmAgentName} />
+        )}
 
         <RoomDialog open={editing} onOpenChange={setEditing} room={room} />
         <ConfirmDeleteDialog open={deleting} onOpenChange={setDeleting} room={room} />
       </section>
       {threadOpen && <ThreadPanel room={room} dmAgentName={dmAgentName} />}
+      <SelectionToolbar />
     </div>
   );
 }
@@ -138,5 +156,53 @@ function RoomMembers({ room, onManage }: { room: Room; onManage: () => void }) {
       {members.length > shown.length && <span>+{members.length - shown.length}</span>}
       <span className="sr-only">Agents in this room: {names}</span>
     </button>
+  );
+}
+
+/** Stars the room, or for a direct message the agent, so it shows in the sidebar's Favorites. */
+function FavoriteButton({ room, name }: { room: Room; name: string }) {
+  const agentId = room.dmAgentId;
+  const starred = useFavorites((s) => (agentId ? s.agents.includes(agentId) : s.rooms.includes(room.id)));
+  const toggle = () => {
+    const favorites = useFavorites.getState();
+    if (agentId) favorites.toggleAgent(agentId);
+    else favorites.toggleRoom(room.id);
+  };
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="size-6 shrink-0"
+      onClick={toggle}
+      aria-pressed={starred}
+      title={starred ? "Remove from favorites" : "Add to favorites"}
+    >
+      <Star className={cn(starred && "fill-current text-amber-500")} />
+      <span className="sr-only">
+        {starred ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
+      </span>
+    </Button>
+  );
+}
+
+/** In place of the composer in an archived room: it can be read, not written to. */
+export function ArchivedNotice({ room }: { room: Room }) {
+  return (
+    <div className="shrink-0 px-5 pb-5">
+      <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3 text-[13px]">
+        <Archive className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <p className="flex-1 text-muted-foreground">
+          <span className="font-medium text-foreground">#{room.name} is archived.</span> You can read it, but
+          no one can post here and its scheduled jobs don't run.
+        </p>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void useApp.getState().archiveRoom(room.id, false)}
+        >
+          <ArchiveRestore /> Unarchive
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -3,7 +3,7 @@ import { commands, events } from "@/bindings";
 import type { ActiveRun, Message, PermissionRequest, Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
-export type View = "room" | "agents" | "schedule" | "memory" | "accounts" | "settings";
+export type View = "room" | "archived" | "agents" | "schedule" | "files" | "memory" | "accounts" | "settings";
 
 /** Something another screen asked the Agents page to open. */
 export type AgentsRequest = { kind: "new" } | { kind: "edit"; agentId: string };
@@ -28,6 +28,19 @@ type AppState = {
   activeRuns: ActiveRun[];
   /** Permission cards waiting for an answer, by id. */
   permissions: Record<string, PermissionRequest>;
+  /** Text quoted into a thread, waiting for that thread's composer to pick it up. */
+  pendingQuote: { threadId: string; text: string } | null;
+  /** Opens the thread of a message and puts `text` in its composer as a quote. */
+  quoteInThread: (threadId: string, text: string) => Promise<void>;
+  takeQuote: (threadId: string) => string | null;
+  /** What the Forward dialog is forwarding; null while it is closed. */
+  forwarding: { message: Message; text: string } | null;
+  setForwarding: (source: { message: Message; text: string } | null) => void;
+  /** A loaded message by id: in a room, an open thread, or the thread's first message. */
+  findMessage: (id: string) => Message | undefined;
+  /** A short confirmation to show in the toast ("Copied"). */
+  notice: string | null;
+  setNotice: (notice: string | null) => void;
   /** Last error to show in the toast; cleared by the user or the next success. */
   error: string | null;
   paletteOpen: boolean;
@@ -50,6 +63,8 @@ type AppState = {
   /** Puts a room changed elsewhere (an agent invited, a DM opened) in place, or adds it. */
   replaceRoom: (room: Room) => void;
   deleteRoom: (id: string) => Promise<void>;
+  /** Archives a room (or brings it back) and says so. */
+  archiveRoom: (id: string, archived: boolean) => Promise<void>;
   loadLatest: (roomId: string) => Promise<void>;
   loadOlder: (roomId: string) => Promise<number>;
   sendMessage: (
@@ -114,6 +129,9 @@ export const useApp = create<AppState>()((set, get) => ({
   threads: {},
   threadRoot: null,
   focus: null,
+  notice: null,
+  pendingQuote: null,
+  forwarding: null,
   agentsRequest: null,
 
   async loadRooms() {
@@ -181,6 +199,16 @@ export const useApp = create<AppState>()((set, get) => ({
         : // A room opened elsewhere (a scheduled job's DM) joins the list.
           { rooms: [room, ...s.rooms].sort(byActivity) },
     );
+  },
+
+  async archiveRoom(id, archived) {
+    try {
+      const room = await commands.archiveRoom(id, archived);
+      get().replaceRoom(room);
+      set({ notice: archived ? `Archived #${room.name}` : `#${room.name} is back in Rooms` });
+    } catch (e) {
+      set({ error: errorMessage(e) });
+    }
   },
 
   async deleteRoom(id) {
@@ -318,6 +346,36 @@ export const useApp = create<AppState>()((set, get) => ({
 
   setError(error) {
     set({ error });
+  },
+
+  async quoteInThread(threadId, text) {
+    set({ pendingQuote: { threadId, text } });
+    if (get().openThreadId !== threadId) await get().openThread(threadId);
+  },
+
+  takeQuote(threadId) {
+    const quote = get().pendingQuote;
+    if (quote?.threadId !== threadId) return null;
+    set({ pendingQuote: null });
+    return quote.text;
+  },
+
+  setForwarding(forwarding) {
+    set({ forwarding });
+  },
+
+  findMessage(id) {
+    const s = get();
+    if (s.threadRoot?.id === id) return s.threadRoot;
+    for (const list of [...Object.values(s.messages), ...Object.values(s.threads)]) {
+      const found = list.find((m) => m.id === id);
+      if (found) return found;
+    }
+    return undefined;
+  },
+
+  setNotice(notice) {
+    set({ notice });
   },
 
   setPaletteOpen(open) {

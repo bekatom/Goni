@@ -38,6 +38,9 @@ pub struct Room {
     pub dm_agent_id: Option<String>,
     /// The agents invited to the room, who can be started there. Empty for a DM.
     pub agent_ids: Vec<String>,
+    /// When I archived the room: hidden from the sidebar and closed to new messages.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at: Option<TimestampMs>,
 }
 
 impl Room {
@@ -136,6 +139,9 @@ pub struct Message {
     /// For an agent's reply to a scheduled job: the job, and its title when it ran.
     pub schedule_id: Option<String>,
     pub schedule_title: Option<String>,
+    /// When I pinned it to its room; `None` if it isn't pinned.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub pinned_at: Option<TimestampMs>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
@@ -341,13 +347,38 @@ pub fn agent_name(value: &str) -> Result<String, ValidationError> {
             reason: "must start with a letter and use only a-z, 0-9, - and _",
         });
     }
+    if name == MENTION_ALL {
+        return Err(ValidationError::Format {
+            field: "Name",
+            reason: "@all is kept for mentioning every agent in a room",
+        });
+    }
     Ok(name)
+}
+
+/// `@all` mentions every agent in the room, so no agent can be called that.
+pub const MENTION_ALL: &str = "all";
+
+/// True when I wrote `@all` in `body`: every agent in the room should answer.
+pub fn mentions_all(body: &str) -> bool {
+    handles(body).iter().any(|h| h == MENTION_ALL)
 }
 
 /// The agent handles @mentioned in `body`, in order of first mention, without duplicates.
 /// A mention starts at the beginning or after a character that cannot be part of a word or
 /// email address, so `me@claude.ai` does not mention `@claude`.
 pub fn mentions(body: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for handle in handles(body) {
+        if agent_name(&handle).is_ok() && !found.contains(&handle) {
+            found.push(handle);
+        }
+    }
+    found
+}
+
+/// Every @handle in `body`, lower case, in order (see [`mentions`] for where one may start).
+fn handles(body: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let chars: Vec<char> = body.chars().collect();
     let mut i = 0;
@@ -361,7 +392,7 @@ pub fn mentions(body: &str) -> Vec<String> {
             }
             let handle: String = chars[start..end].iter().collect::<String>().to_ascii_lowercase();
             let handle = handle.trim_end_matches(['-', '_']).to_owned();
-            if agent_name(&handle).is_ok() && !found.contains(&handle) {
+            if !handle.is_empty() {
                 found.push(handle);
             }
             i = end.max(i + 1);
@@ -503,6 +534,11 @@ mod tests {
         assert_eq!(mentions("ping @reviewer, then (@writer)."), ["reviewer", "writer"]);
         assert!(mentions("mail me@claude.ai or @x or @ alone").is_empty());
         assert_eq!(mentions("@claude-"), ["claude"]);
+        // @all is not an agent: it means everyone in the room, and no agent may take the name.
+        assert_eq!(mentions("@all and @claude"), ["claude"]);
+        assert!(mentions_all("Morning @ALL, any news?"));
+        assert!(!mentions_all("me@all.com, @alleyway, all of you"));
+        assert!(agent_name("all").is_err());
     }
 
     #[test]

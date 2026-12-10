@@ -1,12 +1,14 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, shortcutKey } from "@/App";
 import type { AgentForm_Deserialize, ScheduleForm_Deserialize } from "@/bindings";
 import { copyName } from "@/components/AgentsPage";
-import { mentionAt } from "@/components/Composer";
+import { mentionAt, quoteMarkdown } from "@/components/Composer";
+import { fileKind, filterFiles } from "@/components/FilesPage";
+import { forwardBody } from "@/components/ForwardDialog";
 import { CharacterCount, charCount } from "@/components/MarkdownEditor";
 import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
@@ -20,6 +22,7 @@ import type {
   Schedule,
 } from "@/lib/types";
 import { agentStatus, useApp } from "@/state/app";
+import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useSchedules } from "@/state/schedules";
 import { useWorkspace } from "@/state/workspace";
@@ -39,6 +42,8 @@ type Backend = {
   /** Files attached in the composer (sent or not). */
   staged: Attachment[];
   schedules: Schedule[];
+  /** Ids of sent files no longer on disk. */
+  missing: string[];
 };
 
 /** The agent the mock saves from the dialog's form. */
@@ -69,6 +74,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     calls: [],
     staged: [],
     schedules: [],
+    missing: [],
     ...seed,
   };
   let seq = 0;
@@ -90,6 +96,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     attachments: [],
     scheduleId: null,
     scheduleTitle: null,
+    pinnedAt: null,
   });
 
   mockIPC(
@@ -110,6 +117,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             lastActivityAt: Date.now(),
             dmAgentId: null,
             agentIds: (a.agentIds as string[] | undefined) ?? [],
+            archivedAt: null,
           };
           db.rooms.push(room);
           return room;
@@ -127,6 +135,33 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
           db.messages = db.messages.filter((x) => x.id !== a.id && x.threadId !== a.id);
           return null;
         }
+        case "pin_message": {
+          const m = db.messages.find((x) => x.id === a.id) as Message;
+          m.pinnedAt = a.pinned ? (m.pinnedAt ?? Date.now()) : null;
+          return structuredClone(m);
+        }
+        case "list_files":
+          return db.messages
+            .slice()
+            .reverse()
+            .flatMap((m) =>
+              m.attachments.map((file) => ({
+                attachment: file,
+                messageId: m.id,
+                roomId: m.roomId,
+                threadId: m.threadId,
+                sentAt: m.createdAt,
+                onDisk: !db.missing.includes(file.id),
+              })),
+            );
+        case "reveal_attachment":
+          return null;
+        case "list_pinned":
+          return db.messages
+            .filter((m) => m.roomId === a.roomId && m.pinnedAt !== null)
+            .sort((x, y) => (y.pinnedAt ?? 0) - (x.pinnedAt ?? 0));
+        case "export_message":
+          return "/Users/me/Downloads/a typo here.md";
         case "set_room_agents": {
           const room = db.rooms.find((r) => r.id === a.id) as Room;
           room.agentIds = a.agentIds as string[];
@@ -206,9 +241,15 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             lastActivityAt: Date.now(),
             dmAgentId: agent.id,
             agentIds: [],
+            archivedAt: null,
           };
           db.rooms.push(dm);
           return dm;
+        }
+        case "archive_room": {
+          const room = db.rooms.find((r) => r.id === a.id) as Room;
+          room.archivedAt = a.archived ? Date.now() : null;
+          return structuredClone(room);
         }
         case "delete_room":
           db.rooms = db.rooms.filter((r) => r.id !== a.id);
@@ -425,6 +466,7 @@ const agent = (id: string, name: string): Agent => ({
 });
 
 beforeEach(() => {
+  useFavorites.getState().reload();
   useApp.setState({
     rooms: [],
     roomsLoaded: false,
@@ -518,6 +560,7 @@ describe("agents in rooms", () => {
     await user.type(composer, "hey @");
     const all = within(await screen.findByRole("listbox", { name: "Agents" })).getAllByRole("option");
     expect(all.map((o) => o.textContent)).toEqual([
+      "@allThe agent in this room",
       "@reviewerClaudeClaude Max — work",
       "@claudeInvites to room",
     ]);
@@ -558,6 +601,7 @@ describe("agents in rooms", () => {
       attachments: [],
       scheduleId: null,
       scheduleTitle: null,
+      pinnedAt: null,
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -633,6 +677,7 @@ describe("agents in rooms", () => {
         attachments: [],
         scheduleId: null,
         scheduleTitle: null,
+        pinnedAt: null,
       } satisfies Message),
     );
     const card = await screen.findByRole("region", { name: "Reply failed" });
@@ -662,6 +707,7 @@ describe("error cards and usage limits", () => {
     attachments: [],
     scheduleId: null,
     scheduleTitle: null,
+    pinnedAt: null,
     ...extra,
   });
 
@@ -759,6 +805,7 @@ describe("threads", () => {
         attachments: [],
         scheduleId: null,
         scheduleTitle: null,
+        pinnedAt: null,
       } satisfies Message),
     );
     expect(await within(panel).findByText("Here is a draft.")).toBeTruthy();
@@ -780,7 +827,7 @@ describe("direct messages", () => {
 
     const composer = (await screen.findByLabelText("Message @claude")) as HTMLTextAreaElement;
     expect(screen.getByText(/Your private conversation with @claude/)).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: /@claude/ })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: /^@claude/ })).toBeTruthy();
     // A DM is not listed with the rooms.
     expect(within(nav).queryByText("No rooms yet")).toBeTruthy();
 
@@ -813,6 +860,7 @@ describe("search and the command palette", () => {
     lastActivityAt: 1,
     dmAgentId: null,
     agentIds: [],
+    archivedAt: null,
   });
   const old = (n: number, roomId: string, body: string): Message => ({
     id: `m-${String(n).padStart(4, "0")}`,
@@ -831,6 +879,7 @@ describe("search and the command palette", () => {
     attachments: [],
     scheduleId: null,
     scheduleTitle: null,
+    pinnedAt: null,
   });
 
   async function openPalette(user: ReturnType<typeof userEvent.setup>) {
@@ -1006,6 +1055,7 @@ describe("hand-offs", () => {
       attachments: [],
       scheduleId: null,
       scheduleTitle: null,
+      pinnedAt: null,
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
     await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));
@@ -1443,6 +1493,7 @@ describe("schedule", () => {
       lastActivityAt: 1,
       dmAgentId: null,
       agentIds: [],
+      archivedAt: null,
     };
     const db = mockBackend({
       accounts: [account],
@@ -1498,6 +1549,21 @@ describe("schedule", () => {
     );
     await waitFor(() => expect(db.calls.some((c) => c.cmd === "run_schedule_now")).toBe(true));
     expect(await screen.findByText(/Last run Today/)).toBeTruthy();
+    // Duplicate: a new job with the same task, titled as a copy.
+    await user.click(screen.getByRole("button", { name: "Duplicate Morning PR review" }));
+    const copy = await screen.findByRole("dialog", { name: "Duplicate job" });
+    expect((within(copy).getByLabelText("Title") as HTMLInputElement).value).toBe("Morning PR review (copy)");
+    expect((within(copy).getByLabelText("Task") as HTMLTextAreaElement).value).toBe(
+      "Review the open pull requests.",
+    );
+    await user.click(within(copy).getByRole("button", { name: "Schedule" }));
+    expect(await screen.findByRole("heading", { name: "Morning PR review (copy)" })).toBeTruthy();
+    expect(db.calls.filter((c) => c.cmd === "create_schedule")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Delete Morning PR review (copy)" }));
+    await user.click(await screen.findByRole("button", { name: "Delete job" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "Morning PR review (copy)" })).toBeNull(),
+    );
 
     await user.click(
       within(screen.getByRole("list", { name: "Scheduled jobs" })).getByRole("button", {
@@ -1585,6 +1651,7 @@ describe("scheduled replies", () => {
       lastActivityAt: 1,
       dmAgentId: null,
       agentIds: ["a1"],
+      archivedAt: null,
     };
     const reply: Message = {
       id: "m-0001",
@@ -1603,6 +1670,7 @@ describe("scheduled replies", () => {
       attachments: [],
       scheduleId: "s1",
       scheduleTitle: "Morning PR review",
+      pinnedAt: null,
     };
     mockBackend({
       accounts: [account],
@@ -1628,9 +1696,10 @@ describe("scheduled replies", () => {
       lastActivityAt: 2,
       dmAgentId: "a1",
       agentIds: [],
+      archivedAt: null,
     };
     await act(() => emit("room-changed", dm));
-    expect(await within(nav).findByRole("button", { name: /@claude/ })).toBeTruthy();
+    expect(await within(nav).findByRole("button", { name: /^@claude/ })).toBeTruthy();
   });
 });
 
@@ -1661,6 +1730,7 @@ describe("deleting messages", () => {
       attachments: [],
       scheduleId: null,
       scheduleTitle: null,
+      pinnedAt: null,
     };
     await act(() => emit("message-changed", writing));
     await screen.findByText("Working on it");
@@ -1674,6 +1744,170 @@ describe("deleting messages", () => {
     await waitFor(() => expect(screen.queryByText("a typo here")).toBeNull());
     expect(db.calls.some((c) => c.cmd === "delete_message")).toBe(true);
     expect(screen.getByText("Working on it")).toBeTruthy();
+  });
+});
+
+describe("pinning, copying and exporting", () => {
+  it("pins a message, lists it in the header, jumps to it and unpins it", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const composer = await createRoom(user, "general");
+    await user.type(composer, "Deploy on Friday{Enter}");
+    await screen.findByText("Deploy on Friday");
+    expect(screen.queryByRole("button", { name: /pinned message/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Pin to room" }));
+    expect(await screen.findByTitle("Pinned to this room")).toBeTruthy();
+    const pins = await screen.findByRole("button", { name: "1 pinned message" });
+    await user.click(pins);
+    const list = await screen.findByRole("dialog", { name: "Pinned messages" });
+    expect(within(list).getByText("Deploy on Friday")).toBeTruthy();
+    const openMessage = vi.spyOn(useApp.getState(), "openMessage");
+    await user.click(within(list).getByText("Deploy on Friday"));
+    expect(openMessage).toHaveBeenCalledWith(expect.any(String), expect.any(String), null);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Pinned messages" })).toBeNull());
+    openMessage.mockRestore();
+
+    await user.click(screen.getByRole("button", { name: "Unpin" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /pinned message/ })).toBeNull());
+    expect(screen.queryByTitle("Pinned to this room")).toBeNull();
+  });
+
+  it("copies a message as Markdown and exports it to Downloads", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<App />);
+    const composer = await createRoom(user, "general");
+    await user.type(composer, "**bold** plan{Enter}");
+    await screen.findByText("bold");
+
+    await user.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+    expect(writeText).toHaveBeenCalledWith("**bold** plan");
+    expect(await screen.findByText("Copied as Markdown")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Export to a file" }));
+    expect(await screen.findByText("Saved to Downloads: a typo here.md")).toBeTruthy();
+    expect(db.calls.some((c) => c.cmd === "export_message")).toBe(true);
+  });
+});
+
+describe("selected text", () => {
+  it("turns text into a Markdown quote", () => {
+    expect(quoteMarkdown("  Only 2.9% paid.\r\n\nRetention is 20–45%.  ")).toBe(
+      "> Only 2.9% paid.\n>\n> Retention is 20–45%.\n\n",
+    );
+  });
+
+  async function selectIn(text: string) {
+    const node = (await screen.findByText(text)).firstChild as Text;
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, node.length);
+    const selection = window.getSelection() as Selection;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(document);
+  }
+
+  it("copies a selection, or quotes it in the message's thread", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<App />);
+    const composer = await createRoom(user, "general");
+    await user.type(composer, "Annual retention is 20–45%{Enter}");
+
+    await selectIn("Annual retention is 20–45%");
+    const bar = await screen.findByRole("toolbar", { name: "Selected text" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("Annual retention is 20–45%");
+    expect(screen.queryByRole("toolbar", { name: "Selected text" })).toBeNull();
+
+    await selectIn("Annual retention is 20–45%");
+    fireEvent.click(
+      within(await screen.findByRole("toolbar")).getByRole("button", { name: "Quote in thread" }),
+    );
+    const thread = await screen.findByRole("complementary", { name: /Thread/ });
+    const reply = (await within(thread).findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(reply.value).toBe("> Annual retention is 20–45%\n\n"));
+  });
+
+  it("shows nothing for a selection outside messages", async () => {
+    mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    render(<App />);
+    await selectIn("Rooms");
+    expect(screen.queryByRole("toolbar", { name: "Selected text" })).toBeNull();
+  });
+});
+
+describe("forwarding", () => {
+  it("writes the forward as my note over a quote saying where it came from", () => {
+    expect(forwardBody("  Look at this  ", "Line one\n\nLine two", "@news in #tech · Today 9:27 PM")).toBe(
+      "Look at this\n\n> ↪ **Forwarded** from @news in #tech · Today 9:27 PM\n>\n> Line one\n>\n> Line two",
+    );
+    expect(forwardBody("", "Hi", "You in #a · Today 1:00 PM")).toBe(
+      "> ↪ **Forwarded** from You in #a · Today 1:00 PM\n>\n> Hi",
+    );
+  });
+
+  it("forwards a message to an agent's DM and a room, with a note", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "vault")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "social");
+    const composer = await createRoom(user, "general");
+    await user.type(composer, "Post something on LinkedIn{Enter}");
+    await screen.findByText("Post something on LinkedIn");
+
+    await user.click(screen.getByRole("button", { name: "Forward" }));
+    const dialog = await screen.findByRole("dialog", { name: "Forward message" });
+    expect(within(dialog).getByRole("button", { name: "Forward" })).toHaveProperty("disabled", true);
+    const to = within(dialog).getByRole("combobox", { name: "Forward to" });
+    await user.type(to, "vau{Enter}");
+    await user.type(to, "#soc");
+    await user.click(within(dialog).getByRole("option", { name: /social/ }));
+    await user.type(within(dialog).getByLabelText("Note (optional)"), "Can you draft this?");
+    expect(within(dialog).getByText(/@vault, #social will be able to read this/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Forward to 2 places" }));
+
+    expect(await screen.findByText("Forwarded to @vault, #social")).toBeTruthy();
+    const posts = db.calls.filter((c) => c.cmd === "post_message").slice(1);
+    expect(posts).toHaveLength(2);
+    const dm = db.rooms.find((r) => r.dmAgentId === "a2") as Room;
+    const social = db.rooms.find((r) => r.name === "social") as Room;
+    expect(posts.map((c) => c.args.roomId)).toEqual([dm.id, social.id]);
+    expect(String(posts[0]?.args.body)).toMatch(
+      /^Can you draft this\?\n\n> ↪ \*\*Forwarded\*\* from You in #general · Today .+\n>\n> Post something on LinkedIn$/,
+    );
+    expect(screen.queryByRole("dialog", { name: "Forward message" })).toBeNull();
+  });
+
+  it("forwards only the selected text", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const composer = await createRoom(user, "general");
+    await user.type(composer, "Only 2.9% paid{Enter}");
+    const node = (await screen.findByText("Only 2.9% paid")).firstChild as Text;
+    const range = document.createRange();
+    range.setStart(node, 5);
+    range.setEnd(node, 9);
+    const selection = window.getSelection() as Selection;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(document);
+    fireEvent.click(within(await screen.findByRole("toolbar")).getByRole("button", { name: "Forward" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Forward message" });
+    expect(within(dialog).getByText("· selected text")).toBeTruthy();
+    await user.type(within(dialog).getByRole("combobox", { name: "Forward to" }), "claude{Enter}");
+    await user.click(within(dialog).getByRole("button", { name: "Forward to @claude" }));
+    await screen.findByText("Forwarded to @claude");
+    expect(String(db.calls.filter((c) => c.cmd === "post_message").at(-1)?.args.body)).toMatch(/\n> 2\.9%$/);
   });
 });
 
@@ -1691,5 +1925,277 @@ describe("describeWhen", () => {
     expect(describeWhen({ repeat: "once", time: "07:00", date: "2026-12-24", weekday: null })).toMatch(
       /^Once on .*2026 at 07:00$/,
     );
+  });
+});
+
+describe("files", () => {
+  const room = (id: string, name: string, dmAgentId: string | null = null): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId,
+    agentIds: [],
+    archivedAt: null,
+  });
+  const sent = (id: string, roomId: string, names: string[], threadId: string | null = null): Message => ({
+    id,
+    roomId,
+    author: { kind: "me" },
+    body: "",
+    createdAt: Number(id.slice(1)) * 1000,
+    status: "complete",
+    steps: [],
+    error: null,
+    hops: 0,
+    errorAction: null,
+    threadId,
+    replyCount: 0,
+    lastReplyAt: null,
+    attachments: names.map((name, i) => ({
+      id: `${id}-f${i}`,
+      name,
+      mime: name.endsWith(".png") ? "image/png" : name.endsWith(".pdf") ? "application/pdf" : "",
+      size: 2048,
+    })),
+    scheduleId: null,
+    scheduleTitle: null,
+    pinnedAt: null,
+  });
+
+  it("sorts files by type", () => {
+    expect(fileKind({ name: "shot.PNG", mime: "image/png" })).toBe("image");
+    expect(fileKind({ name: "report.pdf", mime: "application/pdf" })).toBe("document");
+    expect(fileKind({ name: "notes.md", mime: "text/markdown" })).toBe("document");
+    expect(fileKind({ name: "data.csv", mime: "text/csv" })).toBe("code");
+    expect(fileKind({ name: "archive.zip", mime: "application/zip" })).toBe("other");
+    const files = [
+      { attachment: { id: "1", name: "Q4 report.pdf", mime: "application/pdf", size: 1 }, roomId: "r1" },
+      { attachment: { id: "2", name: "shot.png", mime: "image/png", size: 1 }, roomId: "r2" },
+    ].map((f) => ({ ...f, messageId: "m", threadId: null, sentAt: 1, onDisk: true }));
+    const place = (id: string) => (id === "r1" ? "#finance" : "@vault");
+    const names = (q: Parameters<typeof filterFiles>[1]) =>
+      filterFiles(files, q, place).map((f) => f.attachment.name);
+    expect(names({ query: "q4 finance", kind: "all", roomId: "all" })).toEqual(["Q4 report.pdf"]);
+    expect(names({ query: "", kind: "image", roomId: "all" })).toEqual(["shot.png"]);
+    expect(names({ query: "", kind: "all", roomId: "r1" })).toEqual(["Q4 report.pdf"]);
+    expect(names({ query: "vault", kind: "document", roomId: "all" })).toEqual([]);
+  });
+
+  it("lists every sent file, filters them, and opens where each was sent", async () => {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "vault")],
+      rooms: [room("r1", "general"), room("r2", "vault", "a1")],
+      messages: [
+        sent("m1", "r1", ["shot.png", "old.csv"]),
+        sent("m2", "r2", ["report.pdf"]),
+        sent("m3", "r2", ["reply.pdf"], "m2"),
+      ],
+      missing: ["m1-f1"],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Files" }));
+    const list = await screen.findByRole("list", { name: "Files" });
+    const items = () => within(list).queryAllByRole("listitem");
+    await waitFor(() => expect(items()).toHaveLength(4));
+    expect(screen.getByText(/^4 files · 8 KB$/)).toBeTruthy();
+    // Newest first, with where each was sent.
+    expect(items()[0]?.textContent).toMatch(/reply\.pdf.*@vault · in a thread/);
+    expect(items()[3]?.textContent).toMatch(/old\.csv.*#general.*No longer on this Mac/);
+    expect(
+      within(items()[3] as HTMLElement).getByRole("button", { name: "Show old.csv in Finder" }),
+    ).toHaveProperty("disabled", true);
+
+    await user.type(screen.getByLabelText("Search files"), "report");
+    await waitFor(() => expect(items()).toHaveLength(1));
+    await user.clear(screen.getByLabelText("Search files"));
+    await user.selectOptions(screen.getByLabelText("Type"), "image");
+    await waitFor(() =>
+      expect(items().map((li) => li.textContent)).toEqual([expect.stringMatching(/shot\.png/)]),
+    );
+    await user.selectOptions(screen.getByLabelText("Type"), "all");
+    await user.selectOptions(screen.getByLabelText("Sent in"), "r2");
+    await waitFor(() => expect(items()).toHaveLength(2));
+
+    await user.click(screen.getByRole("button", { name: "Show report.pdf in Finder" }));
+    expect(db.calls.find((c) => c.cmd === "reveal_attachment")?.args).toEqual({ id: "m2-f0" });
+    await user.click(screen.getByRole("button", { name: /^report\.pdf/ }));
+    expect(db.calls.find((c) => c.cmd === "open_attachment")?.args).toEqual({ id: "m2-f0" });
+    const openMessage = vi.spyOn(useApp.getState(), "openMessage");
+    await user.click(screen.getByRole("button", { name: "Go to the message with reply.pdf" }));
+    expect(openMessage).toHaveBeenCalledWith("r2", "m3", "m2");
+    openMessage.mockRestore();
+  });
+
+  it("explains the page when nothing was sent", async () => {
+    mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Files" }));
+    expect(await screen.findByRole("heading", { name: "No files yet" })).toBeTruthy();
+  });
+});
+
+describe("sidebar sections", () => {
+  it("folds a section, keeps what is open in it, and remembers it", async () => {
+    const room = (id: string, name: string, dmAgentId: string | null = null): Room => ({
+      id,
+      name,
+      topic: "",
+      createdAt: 1,
+      lastActivityAt: 1,
+      dmAgentId,
+      agentIds: [],
+      archivedAt: null,
+    });
+    mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "vault")],
+      rooms: [room("r1", "general"), room("r2", "design"), room("r3", "vault", "a1")],
+    });
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await within(nav).findByRole("button", { name: "design" });
+    await user.click(within(nav).getByRole("button", { name: "general" }));
+
+    const rooms = within(nav).getByRole("button", { name: "Rooms" });
+    expect(rooms.getAttribute("aria-expanded")).toBe("true");
+    await user.click(rooms);
+    expect(rooms.getAttribute("aria-expanded")).toBe("false");
+    // The open room stays visible; the others are hidden.
+    expect(within(nav).getByRole("button", { name: "general" })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: "design" })).toBeNull();
+
+    await user.click(within(nav).getByRole("button", { name: "Direct messages" }));
+    expect(within(nav).queryByRole("button", { name: /@vault/ })).toBeNull();
+    await user.click(within(nav).getByRole("button", { name: "Workspace" }));
+    expect(within(nav).queryByRole("button", { name: "Schedule" })).toBeNull();
+    expect(localStorage.getItem("goni.sidebarCollapsed")).toBe('["rooms","dms","workspace"]');
+
+    // Folded sections stay folded after a restart, and unfold again.
+    unmount();
+    render(<App />);
+    const again = await screen.findByRole("navigation", { name: "Workspace" });
+    expect(within(again).getByRole("button", { name: "Rooms" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(again).getByRole("button", { name: "Workspace" }));
+    expect(within(again).getByRole("button", { name: "Schedule" })).toBeTruthy();
+  });
+});
+
+describe("favorites", () => {
+  const room = (id: string, name: string, dmAgentId: string | null = null): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId,
+    agentIds: [],
+    archivedAt: null,
+  });
+  const names = (listId: string) =>
+    Array.from(document.getElementById(listId)?.querySelectorAll("li") ?? []).map((li) =>
+      li.querySelector("button")?.textContent?.trim(),
+    );
+
+  it("stars rooms and agents into their own section, and unstars them", async () => {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "vault"), agent("a2", "scout")],
+      rooms: [room("r1", "general"), room("r2", "design"), room("r3", "vault", "a1")],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await within(nav).findByRole("button", { name: "design" });
+    expect(within(nav).queryByRole("button", { name: "Favorites" })).toBeNull();
+
+    // From the sidebar: a room, and an agent's direct messages.
+    await user.click(within(nav).getByRole("button", { name: "Add #design to favorites" }));
+    await user.click(within(nav).getByRole("button", { name: "Add @vault to favorites" }));
+    expect(within(nav).getByRole("button", { name: "Favorites" })).toBeTruthy();
+    expect(names("sidebar-favorites")).toEqual(["design", "@vault"]);
+    expect(names("sidebar-rooms")).toEqual(["general"]);
+    expect(names("sidebar-dms")).toEqual([]);
+
+    // From the room header.
+    await user.click(within(nav).getByRole("button", { name: "general" }));
+    const title = await screen.findByRole("heading", { level: 1, name: "general" });
+    const header = title.closest("header") as HTMLElement;
+    await user.click(within(header).getByRole("button", { name: "Add #general to favorites" }));
+    expect(within(header).getByRole("button", { name: "Remove #general from favorites" })).toHaveProperty(
+      "ariaPressed",
+      "true",
+    );
+    expect(names("sidebar-favorites")).toEqual(["design", "general", "@vault"]);
+
+    // From the Agents page: an agent with no conversation yet opens one when clicked.
+    await user.click(within(nav).getByRole("button", { name: "Agents" }));
+    await user.click(await screen.findByRole("button", { name: "Add @scout to favorites" }));
+    expect(names("sidebar-favorites")).toEqual(["design", "general", "@vault", "@scout"]);
+    await user.click(within(nav).getByRole("button", { name: /^@scout/ }));
+    await waitFor(() =>
+      expect(db.calls.some((c) => c.cmd === "open_dm" && c.args.agentId === "a2")).toBe(true),
+    );
+    expect(JSON.parse(localStorage.getItem("goni.favorites") ?? "{}")).toEqual({
+      rooms: ["r2", "r1"],
+      agents: ["a1", "a2"],
+    });
+
+    // Unstarring puts it back where it was.
+    await user.click(within(nav).getByRole("button", { name: "Remove #design from favorites" }));
+    expect(names("sidebar-rooms")).toEqual(["design"]);
+  });
+});
+
+describe("@all", () => {
+  it("offers @all first, for every agent in the room", async () => {
+    mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer"), agent("a3", "writer")],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(useWorkspace.getState().agents).toHaveLength(3));
+    const composer = await createRoom(user, "general", ["claude", "reviewer"]);
+    await user.type(composer, "morning @a");
+    const options = within(await screen.findByRole("listbox", { name: "Agents" })).getAllByRole("option");
+    expect(options[0]?.textContent).toBe("@allAll 2 agents in this room");
+    await user.keyboard("{Enter}");
+    expect(composer.value).toBe("morning @all ");
+  });
+});
+
+describe("archived rooms", () => {
+  it("archives a room out of the sidebar, keeps it readable, and brings it back", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "launch");
+    const nav = screen.getByRole("navigation", { name: "Workspace" });
+    expect(within(nav).queryByRole("button", { name: /^Archived/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Room options" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Archive room/ }));
+    await waitFor(() => expect(db.rooms[0]?.archivedAt).not.toBeNull());
+    expect(within(nav).queryByRole("button", { name: "launch" })).toBeNull();
+    // Still open, but read-only.
+    expect(await screen.findByText("#launch is archived.")).toBeTruthy();
+    expect(screen.queryByLabelText("Message #launch")).toBeNull();
+    expect(useApp.getState().notice).toBe("Archived #launch");
+
+    await user.click(within(nav).getByRole("button", { name: "Archived (1)" }));
+    const list = await screen.findByRole("list", { name: "Archived rooms" });
+    expect(within(list).getByText("launch")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Unarchive #launch" }));
+    await waitFor(() => expect(within(nav).getByRole("button", { name: "launch" })).toBeTruthy());
+    expect(db.rooms[0]?.archivedAt).toBeNull();
+    expect(await screen.findByRole("heading", { name: "No archived rooms" })).toBeTruthy();
   });
 });

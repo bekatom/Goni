@@ -70,7 +70,11 @@ export function ThreadPanel({ room, dmAgentName }: { room: Room; dmAgentName: st
           </div>
         ))}
       </div>
-      <Composer roomId={room.id} roomName={room.name} threadId={threadId} dmAgentName={dmAgentName} />
+      {room.archivedAt === null ? (
+        <Composer roomId={room.id} roomName={room.name} threadId={threadId} dmAgentName={dmAgentName} />
+      ) : (
+        <p className="shrink-0 px-5 pb-5 text-[12px] text-muted-foreground">This room is archived.</p>
+      )}
     </aside>
   );
 }

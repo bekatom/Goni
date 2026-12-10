@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
 use crate::error::CommandError;
-use crate::events::{ActiveRun, MessageChanged, MessageDeleted};
+use crate::events::{ActiveRun, MessageChanged, MessageDeleted, RoomChanged};
 use crate::runner;
 use crate::state::{AppState, with_store};
 
@@ -48,6 +48,23 @@ pub async fn update_room(
     topic: String,
 ) -> Result<Room, CommandError> {
     with_store(&state.store, move |s| s.update_room(&id, &name, &topic)).await
+}
+
+/// Archives a room (stopping its agents) or brings it back.
+#[tauri::command]
+#[specta::specta]
+pub async fn archive_room(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    archived: bool,
+) -> Result<Room, CommandError> {
+    if archived {
+        runner::cancel_room(&app, &id).await;
+    }
+    let room = with_store(&state.store, move |s| s.set_archived(&id, archived)).await?;
+    let _ = RoomChanged(room.clone()).emit(&app);
+    Ok(room)
 }
 
 #[tauri::command]
@@ -173,6 +190,86 @@ pub async fn delete_message(app: AppHandle, state: State<'_, AppState>, id: Stri
     Ok(())
 }
 
+/// Pins a message to its room, or unpins it.
+#[tauri::command]
+#[specta::specta]
+pub async fn pin_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> Result<Message, CommandError> {
+    let message = with_store(&state.store, move |s| s.set_pinned(&id, pinned)).await?;
+    let _ = MessageChanged(message.clone()).emit(&app);
+    Ok(message)
+}
+
+/// A room's pinned messages, latest pinned first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_pinned(state: State<'_, AppState>, room_id: String) -> Result<Vec<Message>, CommandError> {
+    with_store(&state.store, move |s| s.list_pinned(&room_id)).await
+}
+
+/// Saves a message's text as a Markdown file in Downloads, shows it in Finder, and returns its path.
+#[tauri::command]
+#[specta::specta]
+pub async fn export_message(state: State<'_, AppState>, id: String) -> Result<String, CommandError> {
+    let message = with_store(&state.store, move |s| s.get_message(&id)).await?;
+    if message.body.trim().is_empty() {
+        return Err(CommandError::invalid("This message has no text to export."));
+    }
+    let home = std::env::var_os("HOME").ok_or_else(|| CommandError::invalid("Could not find your home folder."))?;
+    let dir = std::path::PathBuf::from(home).join("Downloads");
+    let stem = export_name(message.schedule_title.as_deref().unwrap_or(&message.body));
+    let path = tokio::task::spawn_blocking(move || -> std::io::Result<std::path::PathBuf> {
+        std::fs::create_dir_all(&dir)?;
+        let mut body = message.body;
+        if !body.ends_with('\n') {
+            body.push('\n');
+        }
+        for n in 1..1000 {
+            let name = if n == 1 { format!("{stem}.md") } else { format!("{stem} {n}.md") };
+            let path = dir.join(name);
+            // create_new never overwrites a file that is already there.
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    std::io::Write::write_all(&mut file, body.as_bytes())?;
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("too many files with this name"))
+    })
+    .await
+    .map_err(|_| CommandError::invalid("Could not save the file."))?
+    .map_err(|e| {
+        tracing::warn!(error = %e, "export failed");
+        CommandError::invalid("Could not save the file in Downloads.")
+    })?;
+    // Showing it in Finder is a convenience; the file is saved either way.
+    let _ = std::process::Command::new("open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// A file name from a title or the text's first line: Markdown marks and characters Finder
+/// dislikes removed, at most 60 characters, "Goni message" if nothing is left.
+fn export_name(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let cleaned: String = line
+        .trim_start_matches(|c: char| c == '#' || c == '>' || c == '-' || c == '*' || c.is_whitespace())
+        .chars()
+        .filter(|c| {
+            !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '`' | '_' | '~') && !c.is_control()
+        })
+        .take(60)
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    if cleaned.is_empty() { "Goni message".to_string() } else { cleaned }
+}
+
 /// Agents working right now.
 #[tauri::command]
 #[specta::specta]
@@ -225,4 +322,17 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, Comman
 #[specta::specta]
 pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, CommandError> {
     with_store(&state.store, move |s| s.save_settings(&settings)).await
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::export_name;
+
+    #[test]
+    fn export_names_are_safe_file_names() {
+        assert_eq!(export_name("# Daily **AI** Brief: 9/12\n\nbody"), "Daily AI Brief 912");
+        assert_eq!(export_name("\n\n  ../../etc"), "etc");
+        assert_eq!(export_name("###"), "Goni message");
+        assert_eq!(export_name(&"x".repeat(100)).len(), 60);
+    }
 }

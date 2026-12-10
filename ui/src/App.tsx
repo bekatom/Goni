@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { AccountsPage } from "@/components/AccountsPage";
 import { AgentsPage } from "@/components/AgentsPage";
+import { ArchivedRoomsPage } from "@/components/ArchivedRoomsPage";
 import { CommandPalette } from "@/components/CommandPalette";
+import { FilesPage } from "@/components/FilesPage";
+import { ForwardDialog } from "@/components/ForwardDialog";
 import { MemoryPage } from "@/components/MemoryPage";
 import { NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
@@ -12,6 +15,7 @@ import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
 import { subscribeToBackend, useApp } from "@/state/app";
 import { subscribeToMemory } from "@/state/memory";
+import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
 import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
@@ -46,6 +50,7 @@ export function App() {
       subscribeToWorkspace(),
       subscribeToMemory(),
       subscribeToSchedules(),
+      subscribeToPins(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
@@ -85,6 +90,8 @@ export function App() {
   let main: React.ReactNode = null;
   if (view === "agents") main = <AgentsPage />;
   else if (view === "schedule") main = <SchedulePage />;
+  else if (view === "files") main = <FilesPage />;
+  else if (view === "archived") main = <ArchivedRoomsPage />;
   else if (view === "memory") main = <MemoryPage />;
   else if (view === "accounts") main = <AccountsPage />;
   else if (view === "settings") main = <SettingsPage />;
@@ -97,6 +104,7 @@ export function App() {
       <main className="flex min-w-0 flex-1 flex-col">{main}</main>
       <RoomDialog open={creating} onOpenChange={setCreating} />
       <CommandPalette onNewRoom={() => setCreating(true)} />
+      <ForwardDialog />
       <Toast />
     </div>
   );

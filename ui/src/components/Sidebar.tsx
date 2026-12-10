@@ -1,6 +1,21 @@
-import { Bot, Brain, CalendarClock, Hash, Moon, Plus, Search, Settings, Sun, UserRound } from "lucide-react";
+import {
+  Archive,
+  Bot,
+  Brain,
+  CalendarClock,
+  ChevronRight,
+  Files,
+  Hash,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  Star,
+  Sun,
+  UserRound,
+} from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { StatusDot } from "@/components/StatusDot";
@@ -8,19 +23,54 @@ import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
+import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useTheme } from "@/state/theme";
 import { useWorkspace } from "@/state/workspace";
 
 type Props = { onNewRoom: () => void };
 
+export type SectionKey = "favorites" | "rooms" | "dms" | "workspace";
+const COLLAPSED_KEY = "goni.sidebarCollapsed";
+
+/** Which sidebar sections are folded, remembered between launches. */
+function useCollapsed(): [Set<SectionKey>, (key: SectionKey) => void] {
+  const [collapsed, setCollapsed] = useState<Set<SectionKey>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? (saved as SectionKey[]) : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (key: SectionKey) => {
+    const next = new Set(collapsed);
+    if (!next.delete(key)) next.add(key);
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+    } catch {
+      // Not remembered; it still folds now.
+    }
+  };
+  return [collapsed, toggle];
+}
+
 export function Sidebar({ onNewRoom }: Props) {
   const allRooms = useApp((s) => s.rooms);
-  const rooms = allRooms.filter((r) => r.dmAgentId === null);
-  const dms = allRooms.filter((r) => r.dmAgentId !== null);
+  const favoriteRooms = useFavorites((s) => s.rooms);
+  const favoriteAgents = useFavorites((s) => s.agents);
+  // Starred rooms and agents move up into Favorites.
+  const rooms = allRooms.filter(
+    (r) => r.dmAgentId === null && r.archivedAt === null && !favoriteRooms.includes(r.id),
+  );
+  const dms = allRooms.filter((r) => r.dmAgentId != null && !favoriteAgents.includes(r.dmAgentId));
   const roomsLoaded = useApp((s) => s.roomsLoaded);
   const view = useApp((s) => s.view);
   const selectedRoomId = useApp((s) => s.selectedRoomId);
+  const archivedCount = allRooms.filter((r) => r.archivedAt !== null).length;
+  const inArchivedRoom =
+    view === "room" && allRooms.some((r) => r.id === selectedRoomId && r.archivedAt !== null);
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
   const suggestions = useMemory((s) => s.suggestions);
@@ -28,6 +78,13 @@ export function Sidebar({ onNewRoom }: Props) {
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
   const openPalette = () => useApp.getState().setPaletteOpen(true);
+  const [collapsed, toggle] = useCollapsed();
+  const toggleRoom = useFavorites((s) => s.toggleRoom);
+  const roomsFolded = collapsed.has("rooms");
+  const workspaceFolded = collapsed.has("workspace");
+  // A folded section still shows what is open in it.
+  const shownRooms = roomsFolded ? rooms.filter((r) => view === "room" && r.id === selectedRoomId) : rooms;
+  const workspaceShows = (v: View) => !workspaceFolded || view === v;
 
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar">
@@ -47,7 +104,16 @@ export function Sidebar({ onNewRoom }: Props) {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 pb-2" aria-label="Workspace">
+        <Favorites
+          activeRoomId={view === "room" ? selectedRoomId : null}
+          collapsed={collapsed.has("favorites")}
+          onToggle={() => toggle("favorites")}
+        />
+
         <SectionHeader
+          id="rooms"
+          collapsed={roomsFolded}
+          onToggle={() => toggle("rooms")}
           action={
             <Button
               variant="ghost"
@@ -63,49 +129,98 @@ export function Sidebar({ onNewRoom }: Props) {
         >
           Rooms
         </SectionHeader>
-        <ul className="space-y-px">
-          {rooms.map((room) => (
+        <ul id="sidebar-rooms" className="space-y-px">
+          {shownRooms.map((room) => (
             <li key={room.id}>
               <NavItem
                 active={view === "room" && room.id === selectedRoomId}
                 onClick={() => selectRoom(room.id)}
                 icon={<Hash />}
+                star={{ starred: false, name: `#${room.name}`, toggle: () => toggleRoom(room.id) }}
               >
                 {room.name}
               </NavItem>
             </li>
           ))}
-          {roomsLoaded && rooms.length === 0 && (
+          {roomsLoaded && !allRooms.some((r) => r.dmAgentId === null) && !roomsFolded && (
             <li className="px-2 py-1 text-[13px] text-muted-foreground">No rooms yet</li>
+          )}
+          {archivedCount > 0 && (!roomsFolded || view === "archived" || inArchivedRoom) && (
+            <li>
+              <NavItem
+                active={view === "archived" || inArchivedRoom}
+                onClick={() => setView("archived")}
+                icon={<Archive />}
+              >
+                <span className="text-muted-foreground">Archived ({archivedCount})</span>
+              </NavItem>
+            </li>
           )}
         </ul>
 
-        <DirectMessages dms={dms} activeRoomId={view === "room" ? selectedRoomId : null} />
+        <DirectMessages
+          dms={dms}
+          activeRoomId={view === "room" ? selectedRoomId : null}
+          collapsed={collapsed.has("dms")}
+          onToggle={() => toggle("dms")}
+        />
 
-        <SectionHeader>Workspace</SectionHeader>
-        <ul className="space-y-px">
-          <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
-            <span className="flex items-center gap-2">
-              Agents
-              <AgentsActivity />
-            </span>
-          </ViewItem>
-          <ViewItem view="schedule" current={view} setView={setView} icon={<CalendarClock />}>
-            Schedule
-          </ViewItem>
-          <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
-            <span className="flex items-center gap-2">
-              Memory
-              {suggestions > 0 && (
-                <span
-                  className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
-                  title={`${suggestions} suggestion(s) to review`}
-                >
-                  {suggestions}
-                </span>
-              )}
-            </span>
-          </ViewItem>
+        <SectionHeader
+          id="workspace"
+          collapsed={workspaceFolded}
+          onToggle={() => toggle("workspace")}
+          badge={
+            workspaceFolded && (
+              <>
+                <AgentsActivity />
+                {suggestions > 0 && (
+                  <span
+                    className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
+                    title={`${suggestions} memory suggestion(s) to review`}
+                  >
+                    {suggestions}
+                  </span>
+                )}
+              </>
+            )
+          }
+        >
+          Workspace
+        </SectionHeader>
+        <ul id="sidebar-workspace" className="space-y-px">
+          {workspaceShows("agents") && (
+            <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
+              <span className="flex items-center gap-2">
+                Agents
+                <AgentsActivity />
+              </span>
+            </ViewItem>
+          )}
+          {workspaceShows("schedule") && (
+            <ViewItem view="schedule" current={view} setView={setView} icon={<CalendarClock />}>
+              Schedule
+            </ViewItem>
+          )}
+          {workspaceShows("files") && (
+            <ViewItem view="files" current={view} setView={setView} icon={<Files />}>
+              Files
+            </ViewItem>
+          )}
+          {workspaceShows("memory") && (
+            <ViewItem view="memory" current={view} setView={setView} icon={<Brain />}>
+              <span className="flex items-center gap-2">
+                Memory
+                {suggestions > 0 && (
+                  <span
+                    className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
+                    title={`${suggestions} suggestion(s) to review`}
+                  >
+                    {suggestions}
+                  </span>
+                )}
+              </span>
+            </ViewItem>
+          )}
         </ul>
       </nav>
 
@@ -139,12 +254,68 @@ export function Sidebar({ onNewRoom }: Props) {
   );
 }
 
-function SectionHeader({ children, action }: { children: ReactNode; action?: ReactNode }) {
+/** A section title that folds and unfolds its list; `action` stays to the right. */
+function SectionHeader({
+  id,
+  collapsed,
+  onToggle,
+  children,
+  action,
+  badge,
+}: {
+  id: SectionKey;
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+  action?: ReactNode;
+  /** Shown beside the title while folded, for what the hidden items would say. */
+  badge?: ReactNode;
+}) {
   return (
-    <div className="mt-4 mb-1 flex h-6 items-center justify-between pl-2 first:mt-0">
-      <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{children}</h2>
+    <div className="group/section mt-4 mb-1 flex h-6 items-center justify-between first:mt-0">
+      <h2 className="min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          aria-controls={`sidebar-${id}`}
+          title={collapsed ? "Show" : "Hide"}
+          className="flex h-6 max-w-full items-center gap-1 rounded-md pr-1.5 pl-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase transition-colors duration-150 hover:text-foreground"
+        >
+          <span className="truncate">{children}</span>
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 transition-transform duration-150",
+              !collapsed &&
+                "rotate-90 opacity-0 group-focus-within/section:opacity-100 group-hover/section:opacity-100",
+            )}
+          />
+          {badge && (
+            <span className="ml-1 flex items-center gap-1.5 normal-case tracking-normal">{badge}</span>
+          )}
+        </button>
+      </h2>
       {action}
     </div>
+  );
+}
+
+type StarProps = { starred: boolean; name: string; toggle: () => void };
+
+/** The star on a room or agent in the sidebar, shown on hover or keyboard focus. */
+function StarButton({ starred, name, toggle }: StarProps) {
+  const label = starred ? `Remove ${name} from favorites` : `Add ${name} to favorites`;
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      title={starred ? "Remove from favorites" : "Add to favorites"}
+      className="absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity duration-150 hover:bg-hover hover:text-foreground focus-visible:opacity-100 group-hover/item:opacity-100"
+    >
+      <Star className={cn("size-3", starred && "fill-current text-amber-500")} aria-hidden />
+      <span className="sr-only">{label}</span>
+    </button>
   );
 }
 
@@ -152,13 +323,25 @@ function NavItem({
   active,
   onClick,
   icon,
+  star,
   children,
 }: {
   active: boolean;
   onClick: () => void;
   icon: ReactNode;
+  star?: StarProps;
   children: ReactNode;
 }) {
+  if (star) {
+    return (
+      <div className="group/item relative [&>button:first-child]:pr-7">
+        <NavItem active={active} onClick={onClick} icon={icon}>
+          {children}
+        </NavItem>
+        <StarButton {...star} />
+      </div>
+    );
+  }
   return (
     <button
       type="button"
@@ -200,13 +383,29 @@ function ViewItem({
 }
 
 /** Private conversations with one agent each, and a menu to start one. */
-function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: string | null }) {
+function DirectMessages({
+  dms,
+  activeRoomId,
+  collapsed,
+  onToggle,
+}: {
+  dms: Room[];
+  activeRoomId: string | null;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
   const agents = useWorkspace((s) => s.agents);
   const { selectRoom, openDm } = useApp.getState();
+  const toggleAgent = useFavorites((s) => s.toggleAgent);
+  // Starred conversations are in Favorites, so this is empty without being "no conversations".
+  const hasDms = useApp((s) => s.rooms.some((r) => r.dmAgentId != null));
   const withoutDm = agents.filter((a) => !dms.some((r) => r.dmAgentId === a.id));
   return (
     <>
       <SectionHeader
+        id="dms"
+        collapsed={collapsed}
+        onToggle={onToggle}
         action={
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
@@ -243,8 +442,8 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
       >
         Direct messages
       </SectionHeader>
-      <ul className="space-y-px">
-        {dms.map((room) => {
+      <ul id="sidebar-dms" className="space-y-px">
+        {(collapsed ? dms.filter((r) => r.id === activeRoomId) : dms).map((room) => {
           const agent = agents.find((a) => a.id === room.dmAgentId);
           return (
             <li key={room.id}>
@@ -252,6 +451,15 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
                 active={room.id === activeRoomId}
                 onClick={() => selectRoom(room.id)}
                 icon={<AgentAvatar agent={agent} size="xs" />}
+                star={
+                  room.dmAgentId
+                    ? {
+                        starred: false,
+                        name: `@${agent?.name ?? room.name}`,
+                        toggle: () => toggleAgent(room.dmAgentId as string),
+                      }
+                    : undefined
+                }
               >
                 <span className="flex items-center gap-2">
                   @{agent?.name ?? room.name}
@@ -261,11 +469,80 @@ function DirectMessages({ dms, activeRoomId }: { dms: Room[]; activeRoomId: stri
             </li>
           );
         })}
-        {dms.length === 0 && (
+        {!hasDms && !collapsed && (
           <li className="px-2 py-1 text-[13px] text-muted-foreground">
             {agents.length ? "Message an agent privately with +" : "No conversations yet"}
           </li>
         )}
+      </ul>
+    </>
+  );
+}
+
+/** Starred rooms, then starred agents (opening their direct messages). Hidden until something is starred. */
+function Favorites({
+  activeRoomId,
+  collapsed,
+  onToggle,
+}: {
+  activeRoomId: string | null;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const allRooms = useApp((s) => s.rooms);
+  const agents = useWorkspace((s) => s.agents);
+  const roomIds = useFavorites((s) => s.rooms);
+  const agentIds = useFavorites((s) => s.agents);
+  const { toggleRoom, toggleAgent } = useFavorites.getState();
+  const { selectRoom, openDm } = useApp.getState();
+  const rooms = roomIds.flatMap((id) =>
+    allRooms.filter((r) => r.id === id && r.dmAgentId === null && r.archivedAt === null),
+  );
+  const starredAgents = agentIds.flatMap((id) => agents.filter((a) => a.id === id));
+  if (rooms.length === 0 && starredAgents.length === 0) return null;
+  const dmOf = (agentId: string) => allRooms.find((r) => r.dmAgentId === agentId);
+  const show = (roomId: string | undefined) =>
+    !collapsed || (roomId !== undefined && roomId === activeRoomId);
+  return (
+    <>
+      <SectionHeader id="favorites" collapsed={collapsed} onToggle={onToggle}>
+        Favorites
+      </SectionHeader>
+      <ul id="sidebar-favorites" className="space-y-px">
+        {rooms
+          .filter((room) => show(room.id))
+          .map((room) => (
+            <li key={room.id}>
+              <NavItem
+                active={room.id === activeRoomId}
+                onClick={() => selectRoom(room.id)}
+                icon={<Hash />}
+                star={{ starred: true, name: `#${room.name}`, toggle: () => toggleRoom(room.id) }}
+              >
+                {room.name}
+              </NavItem>
+            </li>
+          ))}
+        {starredAgents
+          .filter((agent) => show(dmOf(agent.id)?.id))
+          .map((agent) => {
+            const dm = dmOf(agent.id);
+            return (
+              <li key={agent.id}>
+                <NavItem
+                  active={dm !== undefined && dm.id === activeRoomId}
+                  onClick={() => (dm ? selectRoom(dm.id) : void openDm(agent.id))}
+                  icon={<AgentAvatar agent={agent} size="xs" />}
+                  star={{ starred: true, name: `@${agent.name}`, toggle: () => toggleAgent(agent.id) }}
+                >
+                  <span className="flex items-center gap-2">
+                    @{agent.name}
+                    <AgentStatusDot agentId={agent.id} hideIdle />
+                  </span>
+                </NavItem>
+              </li>
+            );
+          })}
       </ul>
     </>
   );

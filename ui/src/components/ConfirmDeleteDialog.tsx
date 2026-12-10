@@ -1,7 +1,7 @@
 import { useState } from "react";
-import type { Room } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import type { Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 

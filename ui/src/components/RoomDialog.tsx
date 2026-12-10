@@ -1,9 +1,9 @@
 import { type FormEvent, useEffect, useState } from "react";
-import type { Room } from "@/bindings";
 import { AgentPicker } from "@/components/AgentPicker";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
+import type { Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";

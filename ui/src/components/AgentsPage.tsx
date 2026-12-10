@@ -1,4 +1,4 @@
-import { Bot, Copy, MessageCircle, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Copy, MessageCircle, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { commands } from "@/bindings";
 import { AgentAvatar, AVATAR_COLORS, AVATAR_EMOJI, AVATAR_EMOJI_GROUPS } from "@/components/AgentAvatar";
@@ -11,6 +11,7 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import type { Account, Agent, AgentTools } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useFavorites } from "@/state/favorites";
 import { providerName, useWorkspace } from "@/state/workspace";
 
 /** What the agent dialog is doing: a blank agent, an edit, or a copy on another account. */
@@ -148,8 +149,21 @@ function accountText(account: Account | undefined): string {
 
 function AgentActions({ agent, onEdit, onDuplicate, onDelete }: AgentItemProps) {
   const otherAccounts = useWorkspace((s) => s.accounts.length > 1);
+  const starred = useFavorites((s) => s.agents.includes(agent.id));
   return (
     <>
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => useFavorites.getState().toggleAgent(agent.id)}
+        aria-pressed={starred}
+        title={starred ? "Remove from favorites" : "Add to favorites"}
+      >
+        <Star className={cn(starred && "fill-current text-amber-500")} />
+        <span className="sr-only">
+          {starred ? `Remove @${agent.name} from favorites` : `Add @${agent.name} to favorites`}
+        </span>
+      </Button>
       <Button
         variant="ghost"
         size="icon"

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use goni_core::{
     Account, Agent, AgentTools, Attachment, Author, Message, MessageStatus, Provider, Repeat, Room, Schedule,
-    SearchHit, Settings, TimestampMs, ToolStep, ValidationError, When,
+    SearchHit, SentFile, Settings, TimestampMs, ToolStep, ValidationError, When,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -77,7 +77,8 @@ fn new_id() -> String {
 const ROOM_COLUMNS: &str = "r.id, r.name, r.topic, r.created_at,
     COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at), r.dm_agent_id,
     (SELECT json_group_array(agent_id) FROM
-        (SELECT rm.agent_id FROM room_members rm WHERE rm.room_id = r.id ORDER BY rm.added_at, rm.agent_id))";
+        (SELECT rm.agent_id FROM room_members rm WHERE rm.room_id = r.id ORDER BY rm.added_at, rm.agent_id)),
+    r.archived_at";
 
 fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
     let members: String = row.get(6)?;
@@ -89,6 +90,7 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
         last_activity_at: row.get(4)?,
         dm_agent_id: row.get(5)?,
         agent_ids: serde_json::from_str(&members).unwrap_or_default(),
+        archived_at: row.get(7)?,
     })
 }
 
@@ -136,9 +138,9 @@ const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.bo
     (SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id),
     (SELECT json_group_array(json_object('id', a.id, 'name', a.name, 'mime', a.mime, 'size', a.size))
      FROM (SELECT * FROM attachments WHERE message_id = m.id ORDER BY created_at, id) a),
-    m.schedule_id, m.schedule_title";
+    m.schedule_id, m.schedule_title, m.pinned_at";
 /// Index of the first column after [`MESSAGE_COLUMNS`].
-const AFTER_MESSAGE_COLUMNS: usize = 16;
+const AFTER_MESSAGE_COLUMNS: usize = 17;
 
 /// An agent's fields, checked and ready to save.
 struct CheckedAgent {
@@ -208,6 +210,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
             .unwrap_or_default(),
         schedule_id: row.get(14)?,
         schedule_title: row.get(15)?,
+        pinned_at: row.get(16)?,
     })
 }
 
@@ -398,6 +401,30 @@ impl Store {
 
     /// Checks that `thread_id` names a message in the room that can start a thread (a message
     /// in the room's timeline, not a reply itself).
+    /// Archives a room (or brings it back). Direct messages cannot be archived.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<Room> {
+        let room = self.get_room(id)?;
+        if room.dm_agent_id.is_some() {
+            return Err(StoreError::Conflict("Direct messages can't be archived.".into()));
+        }
+        // Archiving again keeps the first time.
+        self.conn.execute(
+            "UPDATE rooms SET archived_at = CASE WHEN ?2 THEN COALESCE(archived_at, ?3) END WHERE id = ?1",
+            params![id, archived, now_ms()],
+        )?;
+        self.get_room(id)
+    }
+
+    /// Refuses new messages in an archived room.
+    fn check_open(&self, room_id: &str) -> Result<()> {
+        let archived: Option<Option<TimestampMs>> =
+            self.conn.query_row("SELECT archived_at FROM rooms WHERE id = ?1", [room_id], |r| r.get(0)).optional()?;
+        match archived {
+            Some(Some(_)) => Err(StoreError::Conflict("This room is archived. Unarchive it to post here.".into())),
+            _ => Ok(()),
+        }
+    }
+
     fn check_thread(&self, room_id: &str, thread_id: Option<&str>) -> Result<()> {
         let Some(thread_id) = thread_id else { return Ok(()) };
         let ok: bool = self.conn.query_row(
@@ -439,6 +466,7 @@ impl Store {
         if !exists {
             return Err(StoreError::NotFound("Room"));
         }
+        self.check_open(room_id)?;
         self.check_thread(room_id, thread_id)?;
         let (kind, author_id) = match author {
             Author::Me => ("me", None),
@@ -477,6 +505,7 @@ impl Store {
         thread_id: Option<&str>,
     ) -> Result<Message> {
         let body = goni_core::message_body(body)?;
+        self.check_open(room_id)?;
         self.check_thread(room_id, thread_id)?;
         let id = new_id();
         self.conn.execute(
@@ -507,6 +536,7 @@ impl Store {
         thread_id: Option<&str>,
         schedule: Option<(&str, &str)>,
     ) -> Result<Message> {
+        self.check_open(room_id)?;
         self.check_thread(room_id, thread_id)?;
         let id = new_id();
         let now = now_ms();
@@ -878,6 +908,29 @@ impl Store {
         Ok(files)
     }
 
+    /// Every file sent with a message, newest first (at most `limit`), with where it is on disk.
+    /// `on_disk` is left false for the caller to check.
+    pub fn list_sent_files(&self, limit: u32) -> Result<Vec<(SentFile, PathBuf)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.name, a.mime, a.size, a.message_id, a.path, m.room_id, m.thread_id, m.created_at
+             FROM attachments a JOIN messages m ON m.id = a.message_id
+             ORDER BY m.created_at DESC, m.id DESC, a.created_at, a.id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit.clamp(1, 10_000)], |row| {
+            let file = attachment_from_row(row)?;
+            let sent = SentFile {
+                attachment: file.attachment,
+                message_id: file.message_id.unwrap_or_default(),
+                room_id: row.get(6)?,
+                thread_id: row.get(7)?,
+                sent_at: row.get(8)?,
+                on_disk: false,
+            };
+            Ok((sent, file.path))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Forgets staged files older than `before` that were never sent, and returns the ids of
     /// every attachment still kept (their folders stay; any other folder can go).
     pub fn prune_attachments(&self, before: TimestampMs) -> Result<Vec<String>> {
@@ -903,6 +956,32 @@ impl Store {
     }
 
     /// Deletes one message (a failed reply I am trying again).
+    /// Pins a message to its room, or unpins it. Returns it as it is now.
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<Message> {
+        let changed = if pinned {
+            self.conn.execute(
+                "UPDATE messages SET pinned_at = COALESCE(pinned_at, ?2) WHERE id = ?1",
+                params![id, now_ms()],
+            )?
+        } else {
+            self.conn.execute("UPDATE messages SET pinned_at = NULL WHERE id = ?1", [id])?
+        };
+        if changed == 0 {
+            return Err(StoreError::NotFound("Message"));
+        }
+        self.get_message(id)
+    }
+
+    /// A room's pinned messages, threads included, latest pinned first.
+    pub fn list_pinned(&self, room_id: &str) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             WHERE m.room_id = ?1 AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.id DESC"
+        ))?;
+        let rows = stmt.query_map([room_id], message_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn delete_message(&self, id: &str) -> Result<()> {
         if self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])? == 0 {
             return Err(StoreError::NotFound("Message"));
@@ -1122,6 +1201,30 @@ mod tests {
     }
 
     #[test]
+    fn pinned_messages_are_listed_latest_first_and_unpin() {
+        let store = Store::open_in_memory().unwrap();
+        let room = store.create_room("general", "").unwrap();
+        let first = store.post_message(&room.id, &Author::Me, "first", None).unwrap();
+        let second = store.post_message(&room.id, &Author::Me, "second", None).unwrap();
+        let reply = store.post_message(&room.id, &Author::Me, "in a thread", Some(&first.id)).unwrap();
+        assert_eq!(first.pinned_at, None);
+
+        let pinned = store.set_pinned(&first.id, true).unwrap();
+        let at = pinned.pinned_at.unwrap();
+        // Pinning again keeps the first time.
+        assert_eq!(store.set_pinned(&first.id, true).unwrap().pinned_at, Some(at));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        store.set_pinned(&reply.id, true).unwrap();
+        let ids: Vec<_> = store.list_pinned(&room.id).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec![reply.id.clone(), first.id.clone()]);
+
+        assert_eq!(store.set_pinned(&first.id, false).unwrap().pinned_at, None);
+        assert_eq!(store.list_pinned(&room.id).unwrap().len(), 1);
+        assert!(store.get_message(&second.id).unwrap().pinned_at.is_none());
+        assert!(matches!(store.set_pinned("nope", true), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
     fn search_matches_prefixes_and_ignores_fts_syntax() {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
@@ -1334,9 +1437,42 @@ mod tests {
         let kept = store.prune_attachments(now_ms() + 1).unwrap();
         assert_eq!(kept.len(), 2);
         assert!(!kept.contains(&old.attachment.id));
+        // The Files page lists sent files only, newest message first.
+        let later = store.stage_attachment("later.pdf", "", 9, dir).unwrap();
+        let reply = store
+            .post_message_with(&room.id, &Author::Me, "", Some(&message.id), std::slice::from_ref(&later.attachment.id))
+            .unwrap();
+        let sent = store.list_sent_files(100).unwrap();
+        let names: Vec<_> = sent.iter().map(|(f, _)| f.attachment.name.as_str()).collect();
+        assert_eq!(names, ["later.pdf", "shot.PNG", "notes.md"]);
+        assert_eq!(sent[0].0.thread_id.as_deref(), Some(message.id.as_str()));
+        assert_eq!(sent[0].0.message_id, reply.id);
+        assert_eq!(sent[1].0.room_id, room.id);
+        assert_eq!(sent[1].1, shot.path);
+        assert_eq!(store.list_sent_files(1).unwrap().len(), 1);
         // Deleting the message forgets its files.
         store.delete_message(&message.id).unwrap();
+        assert!(store.list_sent_files(100).unwrap().is_empty());
         assert!(store.prune_attachments(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn archived_rooms_take_no_new_messages_until_unarchived() {
+        let store = Store::open_in_memory().unwrap();
+        let room = store.create_room("general", "").unwrap();
+        assert_eq!(room.archived_at, None);
+        let archived = store.set_archived(&room.id, true).unwrap();
+        let at = archived.archived_at.unwrap();
+        assert_eq!(store.set_archived(&room.id, true).unwrap().archived_at, Some(at));
+        assert_eq!(store.list_rooms().unwrap()[0].archived_at, Some(at));
+        assert!(matches!(store.post_message(&room.id, &Author::Me, "hi", None), Err(StoreError::Conflict(_))));
+        let (_, agent) = account_and_agent(&store);
+        assert!(store.start_agent_message(&room.id, &agent.id, None).is_err());
+
+        assert_eq!(store.set_archived(&room.id, false).unwrap().archived_at, None);
+        assert!(store.post_message(&room.id, &Author::Me, "hi", None).is_ok());
+        let dm = store.open_dm(&agent.id).unwrap();
+        assert!(store.set_archived(&dm.id, true).is_err());
     }
 
     #[test]

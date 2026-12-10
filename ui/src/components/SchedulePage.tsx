@@ -1,4 +1,4 @@
-import { CalendarClock, CirclePlay, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, CirclePlay, Copy, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { LayoutToggle, SearchField, useLayout } from "@/components/LayoutToggle";
@@ -113,7 +113,14 @@ function blankForm(agentId: string): ScheduleForm {
   };
 }
 
-type Editing = { id: string | null; form: ScheduleForm };
+/** What the job dialog is doing: a new job (blank or a copy of one) or an edit. */
+type Editing = { id: string | null; duplicate?: boolean; form: ScheduleForm };
+
+/** "Daily AI (copy)", kept within the 80-character title limit. */
+export function copyTitle(title: string): string {
+  const suffix = " (copy)";
+  return `${title.slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
+}
 
 export function SchedulePage() {
   const items = useSchedules((s) => s.items);
@@ -190,6 +197,13 @@ export function SchedulePage() {
                     key={job.id}
                     job={job}
                     onEdit={() => setEditing({ id: job.id, form: formOf(job) })}
+                    onDuplicate={() =>
+                      setEditing({
+                        id: null,
+                        duplicate: true,
+                        form: { ...formOf(job), title: copyTitle(job.title) },
+                      })
+                    }
                     onDelete={() => setDeleting(job)}
                   />
                 );
@@ -204,7 +218,7 @@ export function SchedulePage() {
   );
 }
 
-type JobItemProps = { job: Schedule; onEdit: () => void; onDelete: () => void };
+type JobItemProps = { job: Schedule; onEdit: () => void; onDuplicate: () => void; onDelete: () => void };
 
 /** What a job row or card shows besides its title. */
 function useJobInfo(job: Schedule) {
@@ -220,7 +234,7 @@ function useJobInfo(job: Schedule) {
   };
 }
 
-function JobActions({ job, onEdit, onDelete, done }: JobItemProps & { done: boolean }) {
+function JobActions({ job, onEdit, onDuplicate, onDelete, done }: JobItemProps & { done: boolean }) {
   const { setEnabled, runNow } = useSchedules.getState();
   const [running, setRunning] = useState(false);
   return (
@@ -254,6 +268,10 @@ function JobActions({ job, onEdit, onDelete, done }: JobItemProps & { done: bool
       <Button variant="ghost" size="icon" title="Edit job" onClick={onEdit}>
         <Pencil />
         <span className="sr-only">Edit {job.title}</span>
+      </Button>
+      <Button variant="ghost" size="icon" title="Duplicate job" onClick={onDuplicate}>
+        <Copy />
+        <span className="sr-only">Duplicate {job.title}</span>
       </Button>
       <Button variant="ghost" size="icon" title="Delete job" onClick={onDelete}>
         <Trash2 />
@@ -340,7 +358,10 @@ function JobCard(props: JobItemProps) {
 function JobDialog({ editing, onClose }: { editing: Editing; onClose: () => void }) {
   const agents = useWorkspace((s) => s.agents);
   const allRooms = useApp((s) => s.rooms);
-  const rooms = allRooms.filter((r) => r.dmAgentId === null);
+  // Archived rooms take no jobs, unless this job is already in one.
+  const rooms = allRooms.filter(
+    (r) => r.dmAgentId === null && (r.archivedAt === null || r.id === editing.form.roomId),
+  );
   const save = useSchedules((s) => s.save);
   const [form, setForm] = useState<ScheduleForm>(editing.form);
   const [saving, setSaving] = useState(false);
@@ -371,12 +392,14 @@ function JobDialog({ editing, onClose }: { editing: Editing; onClose: () => void
     <Dialog
       open
       onOpenChange={(open) => !open && onClose()}
-      title={editing.id ? "Edit job" : "New scheduled job"}
+      title={editing.id ? "Edit job" : editing.duplicate ? "Duplicate job" : "New scheduled job"}
       className="w-[min(640px,calc(100vw-32px))]"
       description={
         editing.id
           ? undefined
-          : "At the time you choose, Goni gives the task to the agent. Only its reply shows, with the title."
+          : editing.duplicate
+            ? "A copy of the job: change the agent, the room or the time, then schedule it."
+            : "At the time you choose, Goni gives the task to the agent. Only its reply shows, with the title."
       }
     >
       <form onSubmit={submit} className="space-y-3.5">

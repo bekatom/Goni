@@ -13,6 +13,8 @@ export const commands = {
 	/**  Sets which agents are in a room; only they can be started there. */
 	setRoomAgents: (id: string, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("set_room_agents", { id, agentIds }, options),
 	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("update_room", { id, name, topic }, options),
+	/**  Archives a room (stopping its agents) or brings it back. */
+	archiveRoom: (id: string, archived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("archive_room", { id, archived }, options),
 	deleteRoom: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_room", { id }, options),
 	listMessages: (roomId: string, before: string | null, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_messages", { roomId, before, limit }, options),
 	/**
@@ -28,6 +30,12 @@ export const commands = {
 	 *  agent is writing it or replying in its thread: stop the agent first.
 	 */
 	deleteMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_message", { id }, options),
+	/**  Pins a message to its room, or unpins it. */
+	pinMessage: (id: string, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("pin_message", { id, pinned }, options),
+	/**  A room's pinned messages, latest pinned first. */
+	listPinned: (roomId: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_pinned", { roomId }, options),
+	/**  Saves a message's text as a Markdown file in Downloads, shows it in Finder, and returns its path. */
+	exportMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_message", { id }, options),
 	/**  Keeps a file I am attaching (sent as base64) until the message goes out. */
 	stageAttachment: (name: string, mime: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<Attachment>("stage_attachment", { name, mime, data }, options),
 	/**  Removes a file I attached and then took off before sending. */
@@ -36,6 +44,10 @@ export const commands = {
 	attachmentPreview: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("attachment_preview", { id }, options),
 	/**  Opens an attached file in its default app. */
 	openAttachment: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_attachment", { id }, options),
+	/**  Shows an attached file in Finder. */
+	revealAttachment: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_attachment", { id }, options),
+	/**  Every file I sent in a room or a direct message, newest first. */
+	listFiles: (options?: InvokeOptions) => __TAURI_INVOKE<SentFile_Serialize[]>("list_files", undefined, options),
 	/**  Opens a link from a message in the default browser (or mail app for mailto: links). */
 	openMessageLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_message_link", { url }, options),
 	/**  A thread: the message that started it, then its replies. */
@@ -538,6 +550,8 @@ export type Message_Deserialize = {
 	/**  For an agent's reply to a scheduled job: the job, and its title when it ran. */
 	scheduleId?: string | null,
 	scheduleTitle?: string | null,
+	/**  When I pinned it to its room; `None` if it isn't pinned. */
+	pinnedAt?: number | null,
 };
 
 export type Message_Serialize = {
@@ -566,6 +580,8 @@ export type Message_Serialize = {
 	/**  For an agent's reply to a scheduled job: the job, and its title when it ran. */
 	scheduleId: string | null,
 	scheduleTitle: string | null,
+	/**  When I pinned it to its room; `None` if it isn't pinned. */
+	pinnedAt: number | null,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -649,6 +665,8 @@ export type Room_Deserialize = {
 	dmAgentId?: string | null,
 	/**  The agents invited to the room, who can be started there. Empty for a DM. */
 	agentIds: string[],
+	/**  When I archived the room: hidden from the sidebar and closed to new messages. */
+	archivedAt?: number | null,
 };
 
 export type Room_Serialize = {
@@ -662,6 +680,8 @@ export type Room_Serialize = {
 	dmAgentId: string | null,
 	/**  The agents invited to the room, who can be started there. Empty for a DM. */
 	agentIds: string[],
+	/**  When I archived the room: hidden from the sidebar and closed to new messages. */
+	archivedAt: number | null,
 };
 
 /**  Which agents are working right now changed. */
@@ -788,6 +808,33 @@ export type SearchHit_Deserialize = {
 export type SearchHit_Serialize = {
 	message: Message_Serialize,
 	snippet: string,
+};
+
+/**  A file I sent in a room or a direct message, for the Files page. */
+export type SentFile = SentFile_Serialize | SentFile_Deserialize;
+
+/**  A file I sent in a room or a direct message, for the Files page. */
+export type SentFile_Deserialize = {
+	attachment: Attachment,
+	messageId: string,
+	roomId: string,
+	/**  The thread it was sent in, if not the room's timeline. */
+	threadId?: string | null,
+	sentAt: number,
+	/**  False when the file was removed from Goni's data folder. */
+	onDisk: boolean,
+};
+
+/**  A file I sent in a room or a direct message, for the Files page. */
+export type SentFile_Serialize = {
+	attachment: Attachment,
+	messageId: string,
+	roomId: string,
+	/**  The thread it was sent in, if not the room's timeline. */
+	threadId: string | null,
+	sentAt: number,
+	/**  False when the file was removed from Goni's data folder. */
+	onDisk: boolean,
 };
 
 /**  App-wide settings I can change. */

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use goni_core::Attachment;
+use goni_core::{Attachment, SentFile};
 use tauri::State;
 
 use crate::error::CommandError;
@@ -81,6 +81,37 @@ pub async fn open_attachment(state: State<'_, AppState>, id: String) -> Result<(
         .spawn()
         .map(|_| ())
         .map_err(|e| CommandError::internal(format!("could not open the file: {e}")))
+}
+
+/// Most files the Files page lists.
+const FILES_LIMIT: u32 = 5000;
+
+/// Every file I sent in a room or a direct message, newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_files(state: State<'_, AppState>) -> Result<Vec<SentFile>, CommandError> {
+    let files = with_store(&state.store, |s| s.list_sent_files(FILES_LIMIT)).await?;
+    tokio::task::spawn_blocking(move || {
+        files.into_iter().map(|(file, path)| SentFile { on_disk: path.is_file(), ..file }).collect()
+    })
+    .await
+    .map_err(|_| CommandError::internal("could not list the files"))
+}
+
+/// Shows an attached file in Finder.
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_attachment(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    let file = with_store(&state.store, move |s| s.get_attachment(&id)).await?;
+    if !file.path.is_file() {
+        return Err(CommandError::invalid(format!("{} is no longer on this Mac.", file.attachment.name)));
+    }
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(&file.path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| CommandError::internal(format!("could not show the file: {e}")))
 }
 
 /// Forgets staged files that were never sent and deletes every folder no attachment uses

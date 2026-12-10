@@ -161,6 +161,11 @@ const STEPS: &[&str] = &[
         CASE WHEN instr(task, char(10)) > 0 THEN substr(task, 1, instr(task, char(10)) - 1) ELSE task END, 1, 80);
     ALTER TABLE messages ADD COLUMN schedule_id TEXT REFERENCES schedules(id) ON DELETE SET NULL;
     ALTER TABLE messages ADD COLUMN schedule_title TEXT;",
+    // 11: pinned messages, with when they were pinned.
+    "ALTER TABLE messages ADD COLUMN pinned_at INTEGER;
+    CREATE INDEX messages_pinned ON messages (room_id, pinned_at) WHERE pinned_at IS NOT NULL;",
+    // 12: archived rooms, with when they were archived.
+    "ALTER TABLE rooms ADD COLUMN archived_at INTEGER;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

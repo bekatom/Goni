@@ -9,12 +9,12 @@ import { useApp } from "@/state/app";
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const previews = new Map<string, Promise<string>>();
 
-/** An image's thumbnail, loaded once per attachment. */
-function usePreview(attachment: Attachment): string | null {
+/** An image's thumbnail, loaded once per attachment (and only once `enabled`). */
+export function usePreview(attachment: Attachment, enabled = true): string | null {
   const [url, setUrl] = useState<string | null>(null);
   const isImage = IMAGE_TYPES.has(attachment.mime);
   useEffect(() => {
-    if (!isImage) return;
+    if (!isImage || !enabled) return;
     let live = true;
     let pending = previews.get(attachment.id);
     if (!pending) {
@@ -29,7 +29,7 @@ function usePreview(attachment: Attachment): string | null {
     return () => {
       live = false;
     };
-  }, [attachment.id, isImage]);
+  }, [attachment.id, isImage, enabled]);
   return url;
 }
 

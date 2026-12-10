@@ -1,5 +1,6 @@
 import {
   Brain,
+  Files,
   Hash,
   MessageCircle,
   MessageSquare,
@@ -141,6 +142,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         run: close(() => app.requestAgents({ kind: "new" })),
       },
       {
+        id: "files",
+        group: "Actions",
+        label: "Open files",
+        text: "files attachments sent uploads documents images",
+        icon: <Files />,
+        run: close(() => app.setView("files")),
+      },
+      {
         id: "memory",
         group: "Actions",
         label: "Open memory",
@@ -191,8 +200,8 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
       .map((room) => ({
         id: `room:${room.id}`,
         group: "Rooms",
-        label: room.name,
-        text: `${room.name} ${room.topic}`,
+        label: room.archivedAt === null ? room.name : `${room.name} (archived)`,
+        text: `${room.name} ${room.topic}${room.archivedAt === null ? "" : " archived"}`,
         icon: <Hash />,
         run: close(() => app.selectRoom(room.id)),
       }));
