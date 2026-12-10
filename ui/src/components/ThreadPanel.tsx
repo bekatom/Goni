@@ -2,17 +2,22 @@ import { X } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { Composer } from "@/components/Composer";
 import { MessageRow, toRows } from "@/components/MessageList";
+import { ResizeHandle, useStoredWidth } from "@/components/ResizeHandle";
 import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { useApp } from "@/state/app";
 
 /** The open thread, beside the room: its first message, the replies, and a composer for it. */
+export const MIN_THREAD_WIDTH = 320;
+const DEFAULT_THREAD_WIDTH = 400;
+
 export function ThreadPanel({ room, dmAgentName }: { room: Room; dmAgentName: string | null }) {
   const threadId = useApp((s) => s.openThreadId);
   const root = useApp((s) => s.threadRoot);
   const replies = useApp((s) => (s.openThreadId ? s.threads[s.openThreadId] : undefined));
   const closeThread = useApp((s) => s.closeThread);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useStoredWidth("goni.threadPanelWidth", DEFAULT_THREAD_WIDTH, MIN_THREAD_WIDTH);
   const last = replies?.at(-1);
   const signature = last ? `${last.id}:${last.body.length}:${last.status}` : "";
 
@@ -30,11 +35,14 @@ export function ThreadPanel({ room, dmAgentName }: { room: Room; dmAgentName: st
   return (
     <aside
       aria-label="Thread"
-      className="flex w-[400px] shrink-0 flex-col border-l border-border"
+      className="relative flex shrink-0 flex-col border-l border-border"
+      // The room keeps at least ~360px beside the sidebar.
+      style={{ width: `max(${MIN_THREAD_WIDTH}px, min(${width}px, calc(100vw - 600px)))` }}
       onKeyDown={(e) => {
         if (e.key === "Escape") closeThread();
       }}
     >
+      <ResizeHandle label="Resize thread" width={width} min={MIN_THREAD_WIDTH} onResize={setWidth} />
       <header
         data-tauri-drag-region
         className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4"

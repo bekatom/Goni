@@ -25,6 +25,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { commands } from "@/bindings";
 import { CodeEditor, CompareView } from "@/components/artifacts/CodeEditor";
 import { ArtifactPreview, renderMermaid, svgToPng } from "@/components/artifacts/Renderers";
+import { ResizeHandle } from "@/components/ResizeHandle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { downloadName, KIND_LABEL, sourceLanguage, toBase64 } from "@/lib/artifacts";
@@ -119,7 +120,14 @@ export function ArtifactPanel() {
         }
       }}
     >
-      {!covering && <ResizeHandle />}
+      {!covering && (
+        <ResizeHandle
+          label="Resize artifact panel"
+          width={width}
+          min={MIN_PANEL_WIDTH}
+          onResize={useArtifacts.getState().setWidth}
+        />
+      )}
       {error && !artifact && (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <p className="text-[13px] text-muted-foreground">{error}</p>
@@ -138,38 +146,6 @@ export function ArtifactPanel() {
         />
       )}
     </aside>
-  );
-}
-
-function ResizeHandle() {
-  const setWidth = useArtifacts((s) => s.setWidth);
-  const width = useArtifacts((s) => s.width);
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a draggable splitter, with arrow keys for the keyboard.
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize artifact panel"
-      aria-valuenow={width}
-      aria-valuemin={MIN_PANEL_WIDTH}
-      tabIndex={0}
-      className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        const move = (event: PointerEvent) => setWidth(window.innerWidth - event.clientX);
-        const up = () => {
-          window.removeEventListener("pointermove", move);
-          window.removeEventListener("pointerup", up);
-        };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", up);
-      }}
-      onKeyDown={(e) => {
-        const { width } = useArtifacts.getState();
-        if (e.key === "ArrowLeft") setWidth(width + 40);
-        if (e.key === "ArrowRight") setWidth(Math.max(MIN_PANEL_WIDTH, width - 40));
-      }}
-    />
   );
 }
 

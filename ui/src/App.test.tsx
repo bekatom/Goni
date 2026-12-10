@@ -927,6 +927,29 @@ describe("threads", () => {
     await user.click(within(panel).getByRole("button", { name: "Close thread" }));
     expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
   });
+
+  it("resizes the thread panel by its edge and remembers the width", async () => {
+    mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    const input = await createRoom(user, "general");
+    await user.type(input, "Plan the launch{Enter}");
+    const root = (await screen.findByText("Plan the launch")).closest("article") as HTMLElement;
+    await user.click(within(root).getByRole("button", { name: "Reply in thread" }));
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    const edge = within(panel).getByRole("separator", { name: "Resize thread" });
+    expect(edge.getAttribute("aria-valuenow")).toBe("400");
+    expect(panel.style.width).toContain("400px");
+
+    edge.focus();
+    await user.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(edge.getAttribute("aria-valuenow")).toBe("480");
+    expect(panel.style.width).toContain("480px");
+    expect(localStorage.getItem("goni.threadPanelWidth")).toBe("480");
+    // Never narrower than the minimum.
+    for (let i = 0; i < 10; i++) await user.keyboard("{ArrowRight}");
+    expect(edge.getAttribute("aria-valuenow")).toBe("320");
+  });
 });
 
 describe("direct messages", () => {
