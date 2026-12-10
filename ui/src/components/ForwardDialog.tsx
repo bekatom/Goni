@@ -95,7 +95,7 @@ function ForwardForm({ source, onClose }: { source: ForwardSource; onClose: () =
           app.replaceRoom(dm);
           roomId = dm.id;
         }
-        app.upsertMessage(await commands.postMessage(roomId, body, null, []));
+        app.upsertMessage(await commands.postMessage(roomId, body, null, [], null));
       }
       app.setNotice(`Forwarded to ${names.join(", ")}`);
       onClose();

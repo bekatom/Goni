@@ -9,8 +9,8 @@ const LOG_LINES = 200;
 
 type Login = { lines: string[]; running: boolean };
 type Install = { lines: string[]; running: boolean; error: string | null };
-/** An account's models, as its adapter lists them. */
-export type Models = { list: ModelChoice[]; loading: boolean; error: string | null };
+/** An account's models and effort levels, as its adapter lists them. */
+export type Models = { list: ModelChoice[]; efforts: ModelChoice[]; loading: boolean; error: string | null };
 
 export const PROVIDERS: Provider[] = ["claude", "codex"];
 
@@ -170,16 +170,29 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
     const current = get().models[accountId];
     if (current?.loading || (current && !current.error && !refresh)) return;
     set((s) => ({
-      models: { ...s.models, [accountId]: { list: current?.list ?? [], loading: true, error: null } },
+      models: {
+        ...s.models,
+        [accountId]: {
+          list: current?.list ?? [],
+          efforts: current?.efforts ?? [],
+          loading: true,
+          error: null,
+        },
+      },
     }));
     try {
-      const list = await commands.listModels(accountId, refresh);
-      set((s) => ({ models: { ...s.models, [accountId]: { list, loading: false, error: null } } }));
+      const { models: list, efforts } = await commands.listModels(accountId, refresh);
+      set((s) => ({ models: { ...s.models, [accountId]: { list, efforts, loading: false, error: null } } }));
     } catch (error) {
       set((s) => ({
         models: {
           ...s.models,
-          [accountId]: { list: current?.list ?? [], loading: false, error: errorMessage(error) },
+          [accountId]: {
+            list: current?.list ?? [],
+            efforts: current?.efforts ?? [],
+            loading: false,
+            error: errorMessage(error),
+          },
         },
       }));
     }

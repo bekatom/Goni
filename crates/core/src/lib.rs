@@ -43,6 +43,12 @@ pub struct Room {
     /// When I archived the room: hidden from the sidebar and closed to new messages.
     #[specta(type = Option<specta_typescript::Number>)]
     pub archived_at: Option<TimestampMs>,
+    /// What agents should do in this room, on top of their own instructions; may be empty.
+    pub instructions: String,
+    /// The folder agents work in here, instead of their own; `None` keeps each agent's.
+    pub working_dir: Option<String>,
+    /// The member that answers my messages here that mention no one; `None` for none.
+    pub default_agent_id: Option<String>,
 }
 
 impl Room {
@@ -146,6 +152,9 @@ pub struct Message {
     pub pinned_at: Option<TimestampMs>,
     /// Artifacts made or changed in this message (an agent's reply), with the version made here.
     pub artifacts: Vec<ArtifactRef>,
+    /// For my message in a DM: the effort level I asked the agent to reply with; `None` for its
+    /// own default.
+    pub effort: Option<String>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
@@ -229,6 +238,9 @@ pub struct Agent {
     pub working_dir: String,
     /// Model id the agent asks its provider for; `None` uses the account's default.
     pub model: Option<String>,
+    /// Reasoning effort level, as the adapter names it (`low`, `high`, `max`…); `None` uses the
+    /// account's default.
+    pub effort: Option<String>,
     /// Another account of the same provider to switch to while `account_id` is at its usage limit.
     pub fallback_account_id: Option<String>,
     /// One emoji shown for the agent; `None` shows the default robot.
@@ -248,6 +260,15 @@ pub struct ModelChoice {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+}
+
+/// What an account's adapter offers for agents: its models and its effort levels.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOptions {
+    pub models: Vec<ModelChoice>,
+    /// Lowest to highest, as the adapter lists them, without its "default" row.
+    pub efforts: Vec<ModelChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -290,6 +311,25 @@ pub fn room_topic(value: &str) -> Result<String, ValidationError> {
     check("Topic", value, ROOM_TOPIC_MAX, true)
 }
 
+/// Longest room instructions, in characters (as for an agent's).
+pub const ROOM_INSTRUCTIONS_MAX: usize = 8_000;
+/// Longest working folder path, in characters.
+pub const WORKING_DIR_MAX: usize = 1_000;
+
+/// Trims a room's instructions; empty is allowed.
+pub fn room_instructions(value: &str) -> Result<String, ValidationError> {
+    check("Room instructions", value, ROOM_INSTRUCTIONS_MAX, true)
+}
+
+/// A room's working folder; blank for each agent's own.
+pub fn room_working_dir(value: &str) -> Result<Option<String>, ValidationError> {
+    let dir = check("Working folder", value, WORKING_DIR_MAX, true)?;
+    if dir.chars().any(char::is_control) {
+        return Err(ValidationError::Format { field: "Working folder", reason: "can't have line breaks or tabs" });
+    }
+    Ok((!dir.is_empty()).then_some(dir))
+}
+
 /// Checks a message body is not blank and not too long. Inner whitespace and
 /// leading indentation are kept (code blocks); only trailing whitespace is dropped.
 pub fn message_body(value: &str) -> Result<String, ValidationError> {
@@ -313,6 +353,24 @@ pub fn agent_instructions(value: &str) -> Result<String, ValidationError> {
 
 /// A model id as the provider names it (e.g. `opus`, `gpt-5.5`, `claude-opus-5-5[1m]`).
 /// Blank means the account's default model.
+/// Longest effort level name kept.
+pub const AGENT_EFFORT_MAX: usize = 32;
+
+/// An effort level as the adapter names it; blank (or "default") for the account's default.
+pub fn agent_effort(value: &str) -> Result<Option<String>, ValidationError> {
+    let effort = value.trim();
+    if effort.is_empty() || effort.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if effort.chars().count() > AGENT_EFFORT_MAX {
+        return Err(ValidationError::TooLong { field: "Effort", max: AGENT_EFFORT_MAX });
+    }
+    if !effort.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(ValidationError::Format { field: "Effort", reason: "can only use letters, digits, - and _" });
+    }
+    Ok(Some(effort.to_owned()))
+}
+
 pub fn agent_model(value: &str) -> Result<Option<String>, ValidationError> {
     let model = value.trim();
     if model.is_empty() {

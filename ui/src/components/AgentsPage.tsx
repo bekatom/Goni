@@ -3,11 +3,13 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { commands } from "@/bindings";
 import { AgentAvatar, AVATAR_COLORS, AVATAR_EMOJI, AVATAR_EMOJI_GROUPS } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { InstructionsField } from "@/components/InstructionsField";
 import { LayoutToggle, SearchField, useLayout } from "@/components/LayoutToggle";
 import { EmptyState, Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { Input, Label, Select } from "@/components/ui/input";
+import { effortName } from "@/lib/effort";
 import type { Account, Agent, AgentTools } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
@@ -239,6 +241,8 @@ function AgentCard(props: AgentItemProps) {
         <dl className="grid w-full grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
           <dt className="text-muted-foreground">Model</dt>
           <dd className="truncate">{agent.model ?? "Default"}</dd>
+          <dt className="text-muted-foreground">Effort</dt>
+          <dd className="truncate">{agent.effort ? effortName(agent.effort) : "Default"}</dd>
           <dt className="text-muted-foreground">Folder</dt>
           <dd className="truncate">{agent.workingDir}</dd>
         </dl>
@@ -264,6 +268,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
   const [workingDir, setWorkingDir] = useState("");
   const [instructions, setInstructions] = useState("");
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [fallbackAccountId, setFallbackAccountId] = useState("");
   const [avatar, setAvatar] = useState("");
   const [color, setColor] = useState("");
@@ -292,13 +297,16 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
       setWorkingDir(source.workingDir);
       setInstructions(source.instructions);
       // The model carries over only to an account of the same provider.
-      setModel(other && other.provider === sourceAccount?.provider ? (source.model ?? "") : "");
+      const sameProvider = other && other.provider === sourceAccount?.provider;
+      setModel(sameProvider ? (source.model ?? "") : "");
+      setEffort(sameProvider ? (source.effort ?? "") : "");
     } else if (editing) {
       setName(editing.name);
       setAccountId(editing.accountId);
       setWorkingDir(editing.workingDir);
       setInstructions(editing.instructions);
       setModel(editing.model ?? "");
+      setEffort(editing.effort ?? "");
     } else {
       const first = accounts[0];
       const suggested = first?.provider === "codex" ? "gpt" : "claude";
@@ -306,6 +314,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
       setAccountId(first?.id ?? "");
       setInstructions("");
       setModel("");
+      setEffort("");
       commands.defaultWorkingDir().then(setWorkingDir, () => setWorkingDir("~/Goni"));
     }
   }, [target, editing, source, accounts, agents]);
@@ -324,6 +333,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         instructions,
         workingDir,
         model,
+        effort,
         fallbackAccountId: fallback?.id ?? "",
         avatar,
         color,
@@ -374,8 +384,9 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
             value={accountId}
             onChange={(e) => {
               setAccountId(e.target.value);
-              // Models differ between accounts (and providers); start from the default.
+              // Models and effort levels differ between accounts (and providers); start from the default.
               setModel("");
+              setEffort("");
             }}
           >
             {accounts.map((account) => (
@@ -387,6 +398,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         </div>
         <AvatarField avatar={avatar} color={color} onAvatar={setAvatar} onColor={setColor} />
         {accountId && <ModelField accountId={accountId} value={model} onChange={setModel} />}
+        {accountId && <EffortField accountId={accountId} value={effort} onChange={setEffort} />}
         <FallbackField accountId={accountId} value={fallbackAccountId} onChange={setFallbackAccountId} />
         <div>
           <Label htmlFor="agent-dir">Working folder</Label>
@@ -402,16 +414,13 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
           </p>
         </div>
         <ToolsField tools={tools} onChange={setTools} />
-        <div>
-          <Label htmlFor="agent-instructions">Instructions (optional)</Label>
-          <Textarea
-            id="agent-instructions"
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-            placeholder="e.g. You review code. Be direct and point to exact lines."
-            maxLength={8000}
-          />
-        </div>
+        <InstructionsField
+          id="agent-instructions"
+          label="Instructions (optional)"
+          value={instructions}
+          onChange={setInstructions}
+          placeholder="e.g. You review code. Be direct and point to exact lines."
+        />
         {error && (
           <p role="alert" className="text-[13px] text-destructive">
             {error}
@@ -735,6 +744,42 @@ function ModelField({
           </p>
         </>
       )}
+    </div>
+  );
+}
+
+/** How hard the agent thinks: the levels the account's adapter offers, plus "Account default". */
+function EffortField({
+  accountId,
+  value,
+  onChange,
+}: {
+  accountId: string;
+  value: string;
+  onChange: (effort: string) => void;
+}) {
+  const models = useWorkspace((s) => s.models[accountId]);
+  const levels = models?.efforts ?? [];
+  const loading = !models || models.loading;
+  // The models load (and reload) the levels; this field only shows them.
+  if (!loading && levels.length === 0 && !value) return null;
+  const unlisted = value && !levels.some((l) => l.id === value);
+  return (
+    <div>
+      <Label htmlFor="agent-effort">Effort</Label>
+      <Select id="agent-effort" value={value} onChange={(e) => onChange(e.target.value)} disabled={loading}>
+        <option value="">{loading ? "Loading…" : "Account default"}</option>
+        {levels.map((l) => (
+          <option key={l.id} value={l.id}>
+            {effortName(l.id)}
+          </option>
+        ))}
+        {unlisted && <option value={value}>{effortName(value)} (not offered now)</option>}
+      </Select>
+      <p className="mt-1 text-[12px] text-muted-foreground">
+        How long the agent thinks before answering: higher is more thorough, slower, and uses more of your
+        plan. A level the chosen model doesn't offer falls back to its default.
+      </p>
     </div>
   );
 }

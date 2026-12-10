@@ -203,6 +203,15 @@ const STEPS: &[&str] = &[
         PRIMARY KEY (artifact_id, version)
     ) STRICT;
     CREATE INDEX artifact_versions_message ON artifact_versions (message_id) WHERE message_id IS NOT NULL;",
+    // 14: each agent's reasoning effort (NULL for the account's default).
+    "ALTER TABLE agents ADD COLUMN effort TEXT;",
+    // 15: the effort level I asked an agent to reply to my message with (NULL for its default).
+    "ALTER TABLE messages ADD COLUMN effort TEXT;",
+    // 16: each room's instructions for its agents and the folder they work in there.
+    "ALTER TABLE rooms ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+    ALTER TABLE rooms ADD COLUMN working_dir TEXT;",
+    // 17: the agent that answers my messages in a room that mention no one.
+    "ALTER TABLE rooms ADD COLUMN default_agent_id TEXT;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

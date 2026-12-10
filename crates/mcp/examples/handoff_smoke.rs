@@ -79,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tool, never in memory files of your own."
             .into(),
         model,
+        effort: None,
         tools: Default::default(),
     };
 
@@ -99,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "smoke-room",
                 vec![goni_agents::pool::PromptPart::Text(prompt.into())],
                 tx,
-                &[server],
+                goni_agents::pool::PromptOptions { mcp_servers: &[server], ..Default::default() },
             )
             .await
         })

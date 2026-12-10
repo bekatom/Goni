@@ -22,6 +22,7 @@ import type {
   Message,
   PermissionRequest,
   Room,
+  RoomForm,
   Schedule,
 } from "@/lib/types";
 import { agentStatus, useApp } from "@/state/app";
@@ -71,6 +72,7 @@ const fromForm = (f: AgentForm_Deserialize) => ({
   instructions: f.instructions,
   workingDir: f.workingDir,
   model: f.model || null,
+  effort: f.effort || null,
   fallbackAccountId: f.fallbackAccountId || null,
   avatar: f.avatar || null,
   color: f.color || null,
@@ -136,6 +138,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    effort: null,
     artifacts: [],
   });
 
@@ -147,12 +150,16 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "list_rooms":
           return structuredClone(db.rooms);
         case "create_room": {
-          const name = String(a.name).trim();
+          const form = a.room as RoomForm;
+          const name = form.name.trim();
           if (!name) throw { kind: "invalid", message: "Room name cannot be empty" };
           const room: Room = {
             id: id(),
             name,
-            topic: String(a.topic),
+            topic: form.topic,
+            instructions: form.instructions.trim(),
+            workingDir: form.workingDir.trim() || null,
+            defaultAgentId: form.defaultAgentId || null,
             createdAt: Date.now(),
             lastActivityAt: Date.now(),
             dmAgentId: null,
@@ -164,8 +171,12 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "update_room": {
           const room = db.rooms.find((r) => r.id === a.id) as Room;
-          room.name = String(a.name);
-          room.topic = String(a.topic);
+          const form = a.room as RoomForm;
+          room.name = form.name;
+          room.topic = form.topic;
+          room.instructions = form.instructions.trim();
+          room.workingDir = form.workingDir.trim() || null;
+          room.defaultAgentId = form.defaultAgentId || null;
           return structuredClone(room);
         }
         case "delete_message": {
@@ -261,6 +272,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             ...message(String(a.roomId), String(a.body)),
             threadId: (a.threadId as string | null) ?? null,
             attachments: db.staged.filter((f) => ids.includes(f.id)),
+            effort: (a.effort as string | null) ?? null,
           };
           db.messages.push(m);
           return m;
@@ -282,6 +294,9 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             dmAgentId: agent.id,
             agentIds: [],
             archivedAt: null,
+            instructions: "",
+            workingDir: null,
+            defaultAgentId: null,
           };
           db.rooms.push(dm);
           return dm;
@@ -347,14 +362,28 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
           };
         case "list_models":
           return db.accounts.find((x) => x.id === a.accountId)?.provider === "codex"
-            ? [
-                { id: "gpt-5.5", name: "GPT-5.5", description: "Frontier model" },
-                { id: "gpt-5.5-mini", name: "GPT-5.5 mini", description: null },
-              ]
-            : [
-                { id: "default", name: "Default (recommended)", description: "Opus 5.5" },
-                { id: "sonnet", name: "Sonnet", description: "Fast everyday work" },
-              ];
+            ? {
+                models: [
+                  { id: "gpt-5.5", name: "GPT-5.5", description: "Frontier model" },
+                  { id: "gpt-5.5-mini", name: "GPT-5.5 mini", description: null },
+                ],
+                efforts: ["low", "medium", "high", "xhigh", "max", "ultra"].map((id) => ({
+                  id,
+                  name: id,
+                  description: null,
+                })),
+              }
+            : {
+                models: [
+                  { id: "default", name: "Default (recommended)", description: "Opus 5.5" },
+                  { id: "sonnet", name: "Sonnet", description: "Fast everyday work" },
+                ],
+                efforts: ["low", "medium", "high", "xhigh", "max"].map((id) => ({
+                  id,
+                  name: id,
+                  description: null,
+                })),
+              };
         case "default_working_dir":
           return "~/Goni";
         case "create_agent": {
@@ -567,6 +596,7 @@ const agent = (id: string, name: string): Agent => ({
   instructions: "",
   workingDir: "~/Goni",
   model: null,
+  effort: null,
   fallbackAccountId: null,
   avatar: null,
   color: null,
@@ -616,6 +646,39 @@ async function createRoom(user: ReturnType<typeof userEvent.setup>, name: string
 describe("rooms and messages", () => {
   beforeEach(() => {
     mockBackend();
+  });
+
+  it("gives a room instructions, with a character count, and a working folder", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click((await screen.findAllByRole("button", { name: "New room" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "backend");
+    const instructions = within(dialog).getByLabelText(
+      "Instructions for agents (optional)",
+    ) as HTMLTextAreaElement;
+    expect(within(dialog).getByText("0 / 8,000")).toBeTruthy();
+    expect(instructions.maxLength).toBe(8000);
+    await user.type(instructions, "Run the tests first.");
+    expect(within(dialog).getByText("20 / 8,000")).toBeTruthy();
+    await user.type(within(dialog).getByLabelText("Working folder (optional)"), "~/Code/api");
+    await user.click(within(dialog).getByRole("button", { name: "Create room" }));
+    await screen.findByLabelText("Message #backend");
+
+    // The header says the room has both, and opens them for editing.
+    const setup = screen.getByRole("button", { name: "Room instructions and folder" });
+    expect(within(setup).getByText("Instructions")).toBeTruthy();
+    expect(within(setup).getByText("api")).toBeTruthy();
+    await user.click(setup);
+    const edit = await screen.findByRole("dialog", { name: "Edit room" });
+    const folder = within(edit).getByLabelText("Working folder (optional)") as HTMLInputElement;
+    expect(folder.value).toBe("~/Code/api");
+    await user.clear(within(edit).getByLabelText("Instructions for agents (optional)"));
+    await user.clear(folder);
+    await user.click(within(edit).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Room instructions and folder" })).toBeNull(),
+    );
   });
 
   it("creates a room, posts a message and deletes the room", async () => {
@@ -711,6 +774,7 @@ describe("agents in rooms", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      effort: null,
       artifacts: [],
     };
     await act(() => emit("message-changed", reply));
@@ -788,6 +852,7 @@ describe("agents in rooms", () => {
         scheduleId: null,
         scheduleTitle: null,
         pinnedAt: null,
+        effort: null,
         artifacts: [],
       } satisfies Message),
     );
@@ -819,6 +884,7 @@ describe("error cards and usage limits", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    effort: null,
     artifacts: [],
     ...extra,
   });
@@ -892,6 +958,7 @@ describe("threads", () => {
       body: "@claude draft the email",
       threadId: rootId,
       attachmentIds: [],
+      effort: null,
     });
     expect(await within(panel).findByText(/draft the email/)).toBeTruthy();
     // The room shows the count, not the reply.
@@ -918,6 +985,7 @@ describe("threads", () => {
         scheduleId: null,
         scheduleTitle: null,
         pinnedAt: null,
+        effort: null,
         artifacts: [],
       } satisfies Message),
     );
@@ -953,6 +1021,39 @@ describe("threads", () => {
 });
 
 describe("direct messages", () => {
+  it("asks the agent for an effort, kept for the DM until changed", async () => {
+    const db = mockBackend({ accounts: [account], agents: [{ ...agent("a1", "claude"), effort: "high" }] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Message an agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: "@claude" }));
+    const composer = await screen.findByLabelText("Message @claude");
+
+    // The agent's own effort is the default; the account's levels follow.
+    const effort = (await screen.findByLabelText("Effort")) as HTMLSelectElement;
+    expect([...effort.options].map((o) => o.textContent)).toEqual([
+      "Default (High)",
+      "Low",
+      "Medium",
+      "High",
+      "Extra high",
+      "Max",
+    ]);
+    await user.selectOptions(effort, "max");
+    await user.type(composer, "Prove it{Enter}");
+    const posts = () => db.calls.filter((c) => c.cmd === "post_message");
+    await waitFor(() => expect(posts()[0]?.args.effort).toBe("max"));
+    expect(await screen.findByText("Max effort")).toBeTruthy();
+
+    // Still Max for the next message, until I pick the default again.
+    await user.type(composer, "And this{Enter}");
+    await waitFor(() => expect(posts()[1]?.args.effort).toBe("max"));
+    await user.selectOptions(effort, "");
+    await user.type(composer, "Thanks{Enter}");
+    await waitFor(() => expect(posts()[2]?.args.effort).toBeNull());
+  });
+
   it("opens a private conversation with an agent that needs no mention", async () => {
     const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "gpt")] });
     const user = userEvent.setup();
@@ -977,6 +1078,7 @@ describe("direct messages", () => {
       body: "What changed today?",
       threadId: null,
       attachmentIds: [],
+      effort: null,
     });
 
     // Opening it again goes to the same conversation, also from the Agents page.
@@ -997,6 +1099,9 @@ describe("search and the command palette", () => {
     dmAgentId: null,
     agentIds: [],
     archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
   });
   const old = (n: number, roomId: string, body: string): Message => ({
     id: `m-${String(n).padStart(4, "0")}`,
@@ -1016,6 +1121,7 @@ describe("search and the command palette", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    effort: null,
     artifacts: [],
   });
 
@@ -1023,6 +1129,40 @@ describe("search and the command palette", () => {
     await user.click(await screen.findByRole("button", { name: /Search/ }));
     return screen.findByRole("combobox", { name: /Search messages/ });
   }
+
+  it("lists only agents after @ and only rooms after #, by name", async () => {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [
+        agent("a1", "vault-keeper"),
+        agent("a2", "claude"),
+        { ...agent("a3", "gpt"), instructions: "vault" },
+      ],
+      rooms: [room("r1", "vault-ops"), room("r2", "general"), { ...room("r3", "random"), topic: "vault" }],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const input = await openPalette(user);
+    const options = () => screen.getAllByRole("option").map((o) => o.textContent);
+
+    await user.type(input, "@vault");
+    expect(options()).toEqual(["Message @vault-keeper", "Edit @vault-keeper"]);
+    await user.clear(input);
+    await user.type(input, "@");
+    expect(options()).toHaveLength(6);
+    await user.clear(input);
+    await user.type(input, "#vault");
+    expect(options()).toEqual(["vault-ops"]);
+    await user.clear(input);
+    await user.type(input, "#nothing");
+    expect(screen.getByText("No room matches “#nothing”.")).toBeTruthy();
+    // Neither looks through messages.
+    expect(db.calls.some((c) => c.cmd === "search_messages")).toBe(false);
+
+    await user.clear(input);
+    await user.type(input, "#vault{Enter}");
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r1"));
+  });
 
   it("finds an old message in another room and jumps to it", async () => {
     const messages = [old(1, "r2", "We deploy on Fridays")];
@@ -1154,6 +1294,18 @@ describe("agents", () => {
     );
     await user.selectOptions(modelSelect, "gpt-5.5");
     const name = within(dialog).getByLabelText("Name");
+    // Effort: the account default, or a level its adapter offers.
+    const effortSelect = within(dialog).getByLabelText("Effort") as HTMLSelectElement;
+    expect([...effortSelect.options].map((o) => o.textContent)).toEqual([
+      "Account default",
+      "Low",
+      "Medium",
+      "High",
+      "Extra high",
+      "Max",
+      "Ultra",
+    ]);
+    await user.selectOptions(effortSelect, "xhigh");
     await user.clear(name);
     await user.type(name, "gpt");
     await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
@@ -1163,8 +1315,36 @@ describe("agents", () => {
       name: "gpt",
       accountId: "acc-2",
       model: "gpt-5.5",
+      effort: "xhigh",
     });
     expect(await screen.findByText(/ChatGPT Pro \(ChatGPT\) · gpt-5.5/)).toBeTruthy();
+  });
+
+  it("keeps an agent's effort when editing and resets it with the account", async () => {
+    const codex: Account = { ...account, id: "acc-2", provider: "codex", label: "ChatGPT Pro" };
+    const db = mockBackend({
+      accounts: [account, codex],
+      agents: [{ ...agent("a1", "claude"), effort: "max" }],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Agents" }));
+    await user.click(await screen.findByRole("button", { name: /Edit @claude/ }));
+    const dialog = await screen.findByRole("dialog");
+    const effortSelect = (await within(dialog).findByLabelText("Effort")) as HTMLSelectElement;
+    await waitFor(() => expect(effortSelect.disabled).toBe(false));
+    expect(effortSelect.value).toBe("max");
+
+    // Another provider has other levels: the effort goes back to the default.
+    await user.selectOptions(within(dialog).getByLabelText("Account"), "acc-2");
+    await waitFor(() => expect(effortSelect.value).toBe(""));
+    await user.selectOptions(within(dialog).getByLabelText("Account"), "acc-1");
+    await user.selectOptions(effortSelect, "low");
+    await user.click(within(dialog).getByRole("button", { name: /Save/ }));
+    await waitFor(() =>
+      expect(db.calls.find((c) => c.cmd === "update_agent")?.args.agent).toMatchObject({ effort: "low" }),
+    );
   });
 });
 
@@ -1193,6 +1373,7 @@ describe("hand-offs", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      effort: null,
       artifacts: [],
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
@@ -1611,6 +1792,45 @@ describe("room members", () => {
     expect(await screen.findByRole("button", { name: "Agents in this room: @reviewer" })).toBeTruthy();
   });
 
+  it("sets a default agent from the room's members, shown where I type", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude"), agent("a2", "reviewer")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(useWorkspace.getState().agents).toHaveLength(2));
+    await user.click((await screen.findAllByRole("button", { name: "New room" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    const pick = within(dialog).getByLabelText("Default agent") as HTMLSelectElement;
+    // Only members can be the default.
+    expect(pick.disabled).toBe(true);
+    await user.click(within(dialog).getByText("@reviewer"));
+    expect([...pick.options].map((o) => o.textContent)).toEqual([
+      "None: only the agents I mention answer",
+      "@reviewer",
+    ]);
+    await user.selectOptions(pick, "a2");
+    await user.type(within(dialog).getByLabelText("Name"), "review{Enter}");
+
+    const composer = await screen.findByLabelText("Message #review");
+    expect(db.calls.find((c) => c.cmd === "create_room")?.args.room).toMatchObject({ defaultAgentId: "a2" });
+    expect(composer.getAttribute("placeholder")).toBe(
+      "Message #review — @reviewer answers unless you @mention someone",
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Agents in this room: @reviewer. @reviewer answers messages that mention no one.",
+      }),
+    ).toBeTruthy();
+
+    // Unpicking the member clears the default too.
+    await user.click(screen.getByRole("button", { name: /Agents in this room/ }));
+    const edit = await screen.findByRole("dialog", { name: "Edit room" });
+    await user.click(within(edit).getByText("@reviewer", { selector: "span" }));
+    await user.click(within(edit).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(db.calls.find((c) => c.cmd === "update_room")?.args.room).toMatchObject({ defaultAgentId: "" }),
+    );
+  });
+
   it("offers to invite agents to an empty room", async () => {
     mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
     const user = userEvent.setup();
@@ -1632,6 +1852,9 @@ describe("schedule", () => {
       dmAgentId: null,
       agentIds: [],
       archivedAt: null,
+      instructions: "",
+      workingDir: null,
+      defaultAgentId: null,
     };
     const db = mockBackend({
       accounts: [account],
@@ -1790,6 +2013,9 @@ describe("scheduled replies", () => {
       dmAgentId: null,
       agentIds: ["a1"],
       archivedAt: null,
+      instructions: "",
+      workingDir: null,
+      defaultAgentId: null,
     };
     const reply: Message = {
       id: "m-0001",
@@ -1809,6 +2035,7 @@ describe("scheduled replies", () => {
       scheduleId: "s1",
       scheduleTitle: "Morning PR review",
       pinnedAt: null,
+      effort: null,
       artifacts: [],
     };
     mockBackend({
@@ -1836,6 +2063,9 @@ describe("scheduled replies", () => {
       dmAgentId: "a1",
       agentIds: [],
       archivedAt: null,
+      instructions: "",
+      workingDir: null,
+      defaultAgentId: null,
     };
     await act(() => emit("room-changed", dm));
     expect(await within(nav).findByRole("button", { name: /^@claude/ })).toBeTruthy();
@@ -1870,6 +2100,7 @@ describe("deleting messages", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      effort: null,
       artifacts: [],
     };
     await act(() => emit("message-changed", writing));
@@ -2078,6 +2309,9 @@ describe("files", () => {
     dmAgentId,
     agentIds: [],
     archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
   });
   const sent = (id: string, roomId: string, names: string[], threadId: string | null = null): Message => ({
     id,
@@ -2102,6 +2336,7 @@ describe("files", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    effort: null,
     artifacts: [],
   });
 
@@ -2193,6 +2428,9 @@ describe("sidebar sections", () => {
       dmAgentId,
       agentIds: [],
       archivedAt: null,
+      instructions: "",
+      workingDir: null,
+      defaultAgentId: null,
     });
     mockBackend({
       accounts: [account],
@@ -2239,6 +2477,9 @@ describe("favorites", () => {
     dmAgentId,
     agentIds: [],
     archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
   });
   const names = (listId: string) =>
     Array.from(document.getElementById(listId)?.querySelectorAll("li") ?? []).map((li) =>
@@ -2351,6 +2592,9 @@ describe("artifacts", () => {
     dmAgentId: null,
     agentIds: ["a1"],
     archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
   };
   const artifact = (
     id: string,
@@ -2396,6 +2640,7 @@ describe("artifacts", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    effort: null,
     artifacts: [{ id: "x1", type: "document", title: "Launch plan", description: "The Q4 plan", version: 2 }],
   };
 

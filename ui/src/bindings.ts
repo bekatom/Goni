@@ -9,10 +9,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	listRooms: (options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize[]>("list_rooms", undefined, options),
-	createRoom: (name: string, topic: string, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("create_room", { name, topic, agentIds }, options),
+	createRoom: (room: RoomForm, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("create_room", { room, agentIds }, options),
 	/**  Sets which agents are in a room; only they can be started there. */
 	setRoomAgents: (id: string, agentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("set_room_agents", { id, agentIds }, options),
-	updateRoom: (id: string, name: string, topic: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("update_room", { id, name, topic }, options),
+	updateRoom: (id: string, room: RoomForm, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("update_room", { id, room }, options),
 	/**  Archives a room (stopping its agents) or brings it back. */
 	archiveRoom: (id: string, archived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("archive_room", { id, archived }, options),
 	deleteRoom: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_room", { id }, options),
@@ -21,7 +21,7 @@ export const commands = {
 	 *  Posts a message as me (to the room's timeline, or to a thread), and starts the agents it is
 	 *  for: those it @mentions, or the agent of a DM.
 	 */
-	postMessage: (roomId: string, body: string, threadId: string | null, attachmentIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId, attachmentIds }, options),
+	postMessage: (roomId: string, body: string, threadId: string | null, attachmentIds: string[], effort: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId, attachmentIds, effort }, options),
 	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit_Serialize[]>("search_messages", { query }, options),
 	/**  Tries a failed reply again: the failed card goes and the agent answers afresh. */
 	retryMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_message", { id }, options),
@@ -93,7 +93,7 @@ export const commands = {
 	 *  The models an account offers, as its adapter lists them. Starts the adapter briefly the first
 	 *  time; later calls use the cached list unless `refresh` is set.
 	 */
-	listModels: (accountId: string, refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ModelChoice_Serialize[]>("list_models", { accountId, refresh }, options),
+	listModels: (accountId: string, refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ModelOptions_Serialize>("list_models", { accountId, refresh }, options),
 	/**  Opens a sign-in or help page in the default browser. Only https links to known hosts. */
 	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	listAgents: (options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize[]>("list_agents", undefined, options),
@@ -266,6 +266,8 @@ export type AgentForm_Deserialize = {
 	workingDir: string,
 	/**  Blank for the account's default. */
 	model: string,
+	/**  Blank for the account's default. */
+	effort: string,
 	/**  Blank for none. */
 	fallbackAccountId: string,
 	/**  One emoji, or blank. */
@@ -283,6 +285,8 @@ export type AgentForm_Serialize = {
 	workingDir: string,
 	/**  Blank for the account's default. */
 	model: string,
+	/**  Blank for the account's default. */
+	effort: string,
 	/**  Blank for none. */
 	fallbackAccountId: string,
 	/**  One emoji, or blank. */
@@ -339,6 +343,11 @@ export type Agent_Deserialize = {
 	workingDir: string,
 	/**  Model id the agent asks its provider for; `None` uses the account's default. */
 	model?: string | null,
+	/**
+	 *  Reasoning effort level, as the adapter names it (`low`, `high`, `max`…); `None` uses the
+	 *  account's default.
+	 */
+	effort?: string | null,
 	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
 	fallbackAccountId?: string | null,
 	/**  One emoji shown for the agent; `None` shows the default robot. */
@@ -361,6 +370,11 @@ export type Agent_Serialize = {
 	workingDir: string,
 	/**  Model id the agent asks its provider for; `None` uses the account's default. */
 	model: string | null,
+	/**
+	 *  Reasoning effort level, as the adapter names it (`low`, `high`, `max`…); `None` uses the
+	 *  account's default.
+	 */
+	effort: string | null,
 	/**  Another account of the same provider to switch to while `account_id` is at its usage limit. */
 	fallbackAccountId: string | null,
 	/**  One emoji shown for the agent; `None` shows the default robot. */
@@ -779,6 +793,11 @@ export type Message_Deserialize = {
 	pinnedAt?: number | null,
 	/**  Artifacts made or changed in this message (an agent's reply), with the version made here. */
 	artifacts: ArtifactRef[],
+	/**
+	 *  For my message in a DM: the effort level I asked the agent to reply with; `None` for its
+	 *  own default.
+	 */
+	effort?: string | null,
 };
 
 export type Message_Serialize = {
@@ -811,6 +830,11 @@ export type Message_Serialize = {
 	pinnedAt: number | null,
 	/**  Artifacts made or changed in this message (an agent's reply), with the version made here. */
 	artifacts: ArtifactRef[],
+	/**
+	 *  For my message in a DM: the effort level I asked the agent to reply with; `None` for its
+	 *  own default.
+	 */
+	effort: string | null,
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -830,6 +854,23 @@ export type ModelChoice_Serialize = {
 	id: string,
 	name: string,
 	description: string | null,
+};
+
+/**  What an account's adapter offers for agents: its models and its effort levels. */
+export type ModelOptions = ModelOptions_Serialize | ModelOptions_Deserialize;
+
+/**  What an account's adapter offers for agents: its models and its effort levels. */
+export type ModelOptions_Deserialize = {
+	models: ModelChoice_Deserialize[],
+	/**  Lowest to highest, as the adapter lists them, without its "default" row. */
+	efforts: ModelChoice_Deserialize[],
+};
+
+/**  What an account's adapter offers for agents: its models and its effort levels. */
+export type ModelOptions_Serialize = {
+	models: ModelChoice_Serialize[],
+	/**  Lowest to highest, as the adapter lists them, without its "default" row. */
+	efforts: ModelChoice_Serialize[],
 };
 
 export type PermissionClosed = {
@@ -883,6 +924,18 @@ export type RoomChanged_Deserialize = Room_Deserialize;
 /**  A room changed outside my own edits (an agent was invited by a mention or a schedule). */
 export type RoomChanged_Serialize = Room_Serialize;
 
+/**  A room as the room dialog sends it. */
+export type RoomForm = {
+	name: string,
+	topic: string,
+	/**  May be empty. */
+	instructions: string,
+	/**  Blank for each agent's own folder. */
+	workingDir: string,
+	/**  Blank for none: then only the agents a message mentions answer it. */
+	defaultAgentId: string,
+};
+
 export type Room_Deserialize = {
 	id: string,
 	name: string,
@@ -896,6 +949,12 @@ export type Room_Deserialize = {
 	agentIds: string[],
 	/**  When I archived the room: hidden from the sidebar and closed to new messages. */
 	archivedAt?: number | null,
+	/**  What agents should do in this room, on top of their own instructions; may be empty. */
+	instructions: string,
+	/**  The folder agents work in here, instead of their own; `None` keeps each agent's. */
+	workingDir?: string | null,
+	/**  The member that answers my messages here that mention no one; `None` for none. */
+	defaultAgentId?: string | null,
 };
 
 export type Room_Serialize = {
@@ -911,6 +970,12 @@ export type Room_Serialize = {
 	agentIds: string[],
 	/**  When I archived the room: hidden from the sidebar and closed to new messages. */
 	archivedAt: number | null,
+	/**  What agents should do in this room, on top of their own instructions; may be empty. */
+	instructions: string,
+	/**  The folder agents work in here, instead of their own; `None` keeps each agent's. */
+	workingDir: string | null,
+	/**  The member that answers my messages here that mention no one; `None` for none. */
+	defaultAgentId: string | null,
 };
 
 /**  Which agents are working right now changed. */

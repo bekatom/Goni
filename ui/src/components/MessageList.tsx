@@ -4,6 +4,7 @@ import {
   Copy,
   CornerUpRight,
   Download,
+  Gauge,
   Hash,
   MessageSquareReply,
   Pin,
@@ -19,6 +20,7 @@ import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { effortName } from "@/lib/effort";
 import { formatDay, formatTime, GROUP_GAP_MS, isSameDay } from "@/lib/format";
 import type { Message, Room } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -48,6 +50,7 @@ export function toRows(messages: Message[]): Row[] {
       !sameAuthor ||
       message.hops > 0 ||
       message.scheduleTitle !== null ||
+      message.effort !== null ||
       message.pinnedAt !== null ||
       message.createdAt - (prev?.createdAt ?? 0) > GROUP_GAP_MS;
     return { message, showHeader, showDay };
@@ -294,6 +297,15 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
                 >
                   <CalendarClock className="size-3 shrink-0" aria-hidden />
                   <span className="truncate">{message.scheduleTitle}</span>
+                </span>
+              )}
+              {message.effort !== null && (
+                <span
+                  className="inline-flex items-center gap-1 self-center rounded-full bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground"
+                  title="The effort I asked the agent to reply with"
+                >
+                  <Gauge className="size-3 shrink-0" aria-hidden />
+                  {effortName(message.effort)} effort
                 </span>
               )}
               <time className="text-[11px] text-muted-foreground">{formatTime(message.createdAt)}</time>

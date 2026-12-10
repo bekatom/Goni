@@ -33,6 +33,7 @@ export type {
   Provider,
   Repeat,
   Room_Serialize as Room,
+  RoomForm,
   RuntimeStatus_Serialize as RuntimeStatus,
   Schedule_Serialize as Schedule,
   ScheduleForm_Deserialize as ScheduleForm,

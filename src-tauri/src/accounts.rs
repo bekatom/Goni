@@ -6,7 +6,7 @@ use std::sync::Arc;
 use goni_agents::account::{self, AuthError, LoginEvent, LoginSession};
 use goni_agents::adapter;
 use goni_agents::claude;
-use goni_core::{Account, ModelChoice, Provider};
+use goni_core::{Account, ModelOptions, Provider};
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -313,7 +313,7 @@ pub async fn list_models(
     state: State<'_, AppState>,
     account_id: String,
     refresh: bool,
-) -> Result<Vec<ModelChoice>, CommandError> {
+) -> Result<ModelOptions, CommandError> {
     if !refresh && let Some(models) = state.models.lock().ok().and_then(|m| m.get(&account_id).cloned()) {
         return Ok(models);
     }

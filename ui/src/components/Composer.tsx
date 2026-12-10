@@ -1,8 +1,9 @@
-import { ArrowUp, Paperclip, Square, Users } from "lucide-react";
+import { ArrowUp, Gauge, Paperclip, Square, Users } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,7 @@ import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { DraftAttachments, type DraftFile, readAsBase64 } from "@/components/Attachments";
 import { ProviderBadge } from "@/components/ProviderBadge";
 import { Button } from "@/components/ui/button";
+import { effortName } from "@/lib/effort";
 import type { Agent } from "@/lib/types";
 import { cn, errorMessage, isMac } from "@/lib/utils";
 import { useApp } from "@/state/app";
@@ -75,6 +77,10 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
       ? `Message @${dmAgentName}`
       : `Message #${roomName}`;
   const agents = useWorkspace((s) => s.agents);
+  const defaultAgentId = useApp((s) => s.rooms.find((r) => r.id === roomId)?.defaultAgentId ?? null);
+  const defaultAgent = !dmAgentName && !threadId ? agents.find((a) => a.id === defaultAgentId) : undefined;
+  const dmAgent = dmAgentName ? agents.find((a) => a.name === dmAgentName) : undefined;
+  const [effort, setEffort] = useDmEffort(dmAgent ? roomId : null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [draftFiles, setDraftFiles] = useState<Record<string, DraftFile[]>>({});
   const [dragging, setDragging] = useState(false);
@@ -217,7 +223,7 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
   async function send() {
     if (!canSend) return;
     setSending(true);
-    const ok = await sendMessage(roomId, value, threadId, readyIds);
+    const ok = await sendMessage(roomId, value, threadId, readyIds, dmAgent && effort ? effort : null);
     setSending(false);
     if (ok) {
       setValue("", 0);
@@ -353,6 +359,7 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
             <Paperclip />
             <span className="sr-only">Attach files</span>
           </Button>
+          {dmAgent && <EffortPicker agent={dmAgent} value={effort} onChange={setEffort} />}
           <textarea
             ref={ref}
             rows={1}
@@ -368,7 +375,13 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
             onPaste={onPaste}
             onBlur={() => setDismissed(true)}
             onFocus={() => setDismissed(false)}
-            placeholder={agents.length && !dmAgentName ? `${label} — @ to ask an agent` : label}
+            placeholder={
+              defaultAgent
+                ? `${label} — @${defaultAgent.name} answers unless you @mention someone`
+                : agents.length && !dmAgentName
+                  ? `${label} — @ to ask an agent`
+                  : label
+            }
             aria-label={label}
             aria-autocomplete="list"
             className="max-h-60 min-h-7 flex-1 resize-none bg-transparent py-1 text-[14px] leading-5 outline-none placeholder:text-muted-foreground/70"
@@ -391,6 +404,70 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
         </div>
       </div>
     </div>
+  );
+}
+
+/** The effort chosen in a DM, kept per DM until changed; "" for the agent's own. */
+function useDmEffort(roomId: string | null): [string, (effort: string) => void] {
+  const key = roomId ? `goni.dmEffort.${roomId}` : null;
+  const [effort, setEffortState] = useState(() => (key ? (localStorage.getItem(key) ?? "") : ""));
+  useEffect(() => setEffortState(key ? (localStorage.getItem(key) ?? "") : ""), [key]);
+  const setEffort = useCallback(
+    (next: string) => {
+      setEffortState(next);
+      if (!key) return;
+      if (next) localStorage.setItem(key, next);
+      else localStorage.removeItem(key);
+    },
+    [key],
+  );
+  return [effort, setEffort];
+}
+
+/** How hard the DM's agent thinks about my next messages: its own default, or a level its account offers. */
+function EffortPicker({
+  agent,
+  value,
+  onChange,
+}: {
+  agent: Agent;
+  value: string;
+  onChange: (effort: string) => void;
+}) {
+  const models = useWorkspace((s) => s.models[agent.accountId]);
+  const loadModels = useWorkspace((s) => s.loadModels);
+  useEffect(() => {
+    void loadModels(agent.accountId);
+  }, [agent.accountId, loadModels]);
+  const levels = models?.efforts ?? [];
+  if (levels.length === 0 && !value) return null;
+  const unlisted = value && !levels.some((l) => l.id === value);
+  const own = agent.effort ? effortName(agent.effort) : "account default";
+  return (
+    <label
+      className={cn(
+        "relative flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors duration-150 hover:bg-hover",
+        value ? "text-foreground" : "text-muted-foreground",
+      )}
+      title={`Effort for my messages to @${agent.name}. Default: ${own}.`}
+    >
+      <Gauge className="size-4" aria-hidden />
+      <span>{value ? effortName(value) : "Effort"}</span>
+      <select
+        aria-label="Effort"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="absolute inset-0 cursor-pointer opacity-0"
+      >
+        <option value="">Default ({own})</option>
+        {levels.map((l) => (
+          <option key={l.id} value={l.id}>
+            {effortName(l.id)}
+          </option>
+        ))}
+        {unlisted && <option value={value}>{effortName(value)} (not offered now)</option>}
+      </select>
+    </label>
   );
 }
 

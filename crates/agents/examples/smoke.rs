@@ -39,7 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&cwd)?;
     let process = ProcessSpec { program, args, env: config.env(), cwd: cwd.clone() };
     let models = list_models(&process, provider, &cwd).await?;
-    println!("models: {:?}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    println!("models: {:?}", models.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    println!("efforts: {:?}", models.efforts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     let spec = AgentSpec {
         agent_id: "smoke".into(),
         provider,
@@ -51,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "You are @smoke, a test agent in Goni. Do not use tools.".into()
         },
         model,
+        effort: None,
         tools: goni_core::AgentTools {
             run_commands: std::env::var_os("GONI_SMOKE_NO_COMMANDS").is_none(),
             ..Default::default()
@@ -68,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let runner = {
         let pool = Arc::clone(&pool);
-        tokio::spawn(async move { pool.prompt_with(&spec, "smoke-room", parts, tx, &[]).await })
+        tokio::spawn(async move { pool.prompt_with(&spec, "smoke-room", parts, tx, Default::default()).await })
     };
     let mut text = String::new();
     while let Some(event) = rx.recv().await {

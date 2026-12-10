@@ -2,7 +2,9 @@
 """A tiny ACP agent for tests. Prompt text picks the behaviour:
 hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
 slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr;
-model -> says the session's model; mcp? -> names the session's MCP servers. Sessions offer the models "default" and "fast"."""
+model -> says the session's model; effort? -> says its effort; cwd? -> says its folder; mcp? -> names the session's MCP servers.
+Sessions offer the models "default" and "fast", and an effort option (like Codex's reasoning_effort):
+"default" offers low and high, "fast" only low."""
 import json, sys
 
 def send(msg):
@@ -20,11 +22,17 @@ cancellable = {}  # session -> prompt request id
 next_id = 1000
 MODELS = ["default", "fast"]
 models = {}  # session -> model
+EFFORTS = {"default": ["low", "high"], "fast": ["low"]}
+efforts = {}  # session -> effort
 servers = {}  # session -> names of its MCP servers
+cwds = {}  # session -> its folder
 
 def model_options(session):
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": models[session],
-             "options": [{"value": m, "name": m.title()} for m in MODELS]}]
+             "options": [{"value": m, "name": m.title()} for m in MODELS]},
+            {"id": "reasoning_effort", "name": "Effort", "category": "thought_level", "type": "select",
+             "currentValue": efforts[session],
+             "options": [{"value": "default", "name": "Default"}] + [{"value": e, "name": e.title()} for e in EFFORTS[models[session]]]}]
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -36,14 +44,21 @@ for line in sys.stdin:
         prompt = (params.get("_meta") or {}).get("systemPrompt", {}).get("append", "")
         session = f"s{sessions}:{prompt}"
         models[session] = "default"
+        efforts[session] = "default"
+        cwds[session] = params.get("cwd", "")
         servers[session] = ",".join(s["name"] for s in params.get("mcpServers") or [])
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
     elif method == "session/set_config_option":
         session, value = params["sessionId"], params["value"]
-        if params["configId"] != "model" or value not in MODELS:
+        if params["configId"] == "reasoning_effort" and value in ["default"] + EFFORTS[models[session]]:
+            efforts[session] = value
+            send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": model_options(session)}})
+        elif params["configId"] != "model" or value not in MODELS:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown model {value}"}})
         else:
             models[session] = value
+            if efforts[session] not in EFFORTS[value]:
+                efforts[session] = "default"
             send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": model_options(session)}})
     elif method == "session/prompt":
         session = params["sessionId"]; text = params["prompt"][0]["text"]
@@ -59,6 +74,12 @@ for line in sys.stdin:
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
         elif "mcp?" in text:
             chunk(session, servers[session] or "none")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "cwd?" in text:
+            chunk(session, f"{session.split(':')[0]} {cwds[session]}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "effort?" in text:
+            chunk(session, efforts[session])
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif "model" in text:
             chunk(session, models[session])

@@ -1,4 +1,15 @@
-import { Archive, ArchiveRestore, Hash, MoreHorizontal, Pencil, Star, Trash2, UserPlus } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  Folder,
+  Hash,
+  MoreHorizontal,
+  Pencil,
+  ScrollText,
+  Star,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useEffect, useState } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -64,6 +75,7 @@ export function RoomView({ room }: { room: Room }) {
             </p>
           )}
           <div className="ml-auto flex items-center gap-1">
+            {!dmAgentName && <RoomSetup room={room} onEdit={() => setEditing(true)} />}
             <RoomTabs room={room} />
             <PinnedMessages roomId={room.id} />
             {!dmAgentName && <RoomMembers room={room} onManage={() => setEditing(true)} />}
@@ -179,9 +191,15 @@ function MenuItem({
 /** The agents in a room, as a stack of avatars that opens the room's settings. */
 function RoomMembers({ room, onManage }: { room: Room; onManage: () => void }) {
   const agents = useWorkspace((s) => s.agents);
-  const members = room.agentIds.flatMap((id) => agents.filter((a) => a.id === id));
+  // The default agent first, marked.
+  const members = room.agentIds
+    .flatMap((id) => agents.filter((a) => a.id === id))
+    .sort((a, b) => Number(b.id === room.defaultAgentId) - Number(a.id === room.defaultAgentId));
   const shown = members.slice(0, 4);
-  const names = members.map((a) => `@${a.name}`).join(", ");
+  const fallback = members.find((a) => a.id === room.defaultAgentId);
+  const names =
+    members.map((a) => `@${a.name}`).join(", ") +
+    (fallback ? `. @${fallback.name} answers messages that mention no one.` : "");
   if (members.length === 0) {
     return (
       <Button variant="ghost" size="sm" onClick={onManage} title="Invite agents to this room">
@@ -198,7 +216,15 @@ function RoomMembers({ room, onManage }: { room: Room; onManage: () => void }) {
     >
       <span className="flex -space-x-1.5">
         {shown.map((agent) => (
-          <AgentAvatar key={agent.id} agent={agent} size="sm" className="ring-2 ring-background" />
+          <AgentAvatar
+            key={agent.id}
+            agent={agent}
+            size="sm"
+            className={cn(
+              "ring-2",
+              agent.id === room.defaultAgentId ? "relative z-10 ring-primary" : "ring-background",
+            )}
+          />
         ))}
       </span>
       {members.length > shown.length && <span>+{members.length - shown.length}</span>}
@@ -252,5 +278,41 @@ export function ArchivedNotice({ room }: { room: Room }) {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Shows that the room has instructions for agents or a working folder of its own; opens them. */
+function RoomSetup({ room, onEdit }: { room: Room; onEdit: () => void }) {
+  const instructions = room.instructions.trim();
+  if (!instructions && !room.workingDir) return null;
+  const folder = room.workingDir?.replace(/\/+$/, "").split("/").pop() || room.workingDir;
+  const details = [
+    instructions &&
+      `Instructions for agents: ${instructions.length > 200 ? `${instructions.slice(0, 200)}…` : instructions}`,
+    room.workingDir && `Working folder: ${room.workingDir}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return (
+    <button
+      type="button"
+      onClick={onEdit}
+      title={`${details}\n\nClick to edit.`}
+      aria-label="Room instructions and folder"
+      className="flex h-7 max-w-56 items-center gap-2 rounded-md px-2 text-[12px] text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+    >
+      {instructions && (
+        <span className="flex shrink-0 items-center gap-1">
+          <ScrollText className="size-3.5" aria-hidden />
+          Instructions
+        </span>
+      )}
+      {room.workingDir && (
+        <span className="flex min-w-0 items-center gap-1">
+          <Folder className="size-3.5 shrink-0" aria-hidden />
+          <span className="truncate">{folder}</span>
+        </span>
+      )}
+    </button>
   );
 }

@@ -32,6 +32,8 @@ pub struct AgentForm {
     pub working_dir: String,
     /// Blank for the account's default.
     pub model: String,
+    /// Blank for the account's default.
+    pub effort: String,
     /// Blank for none.
     pub fallback_account_id: String,
     /// One emoji, or blank.
@@ -49,6 +51,7 @@ impl From<AgentForm> for AgentInput {
             instructions: f.instructions,
             working_dir: f.working_dir,
             model: f.model,
+            effort: f.effort,
             fallback_account_id: f.fallback_account_id,
             avatar: f.avatar,
             color: f.color,

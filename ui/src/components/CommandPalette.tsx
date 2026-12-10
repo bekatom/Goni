@@ -38,7 +38,17 @@ type Item = {
   hint?: string;
   icon: ReactNode;
   run: () => void;
+  /** A room's or agent's name, which "#…" and "@…" match against. */
+  name?: string;
 };
+
+/** What a query looks for: "@vault" only agents whose name has "vault", "#ops" only rooms whose
+ * name has "ops"; anything else everything. */
+export function paletteScope(query: string): { only: "Agents" | "Rooms" | null; term: string } {
+  const text = query.trim();
+  const only = text.startsWith("@") ? "Agents" : text.startsWith("#") ? "Rooms" : null;
+  return { only, term: (only ? text.slice(1) : text).trim().toLowerCase() };
+}
 
 /** An excerpt with its matched words highlighted. */
 export function Snippet({ text }: { text: string }) {
@@ -91,7 +101,7 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
   // Full-text search across rooms, a moment after typing stops.
   useEffect(() => {
     const text = query.trim();
-    if (!open || text.length < 2) {
+    if (!open || text.length < 2 || paletteScope(query).only) {
       setHits([]);
       setSearching(false);
       return;
@@ -213,6 +223,7 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: `${room.name} ${room.topic}${room.archivedAt === null ? "" : " archived"}`,
         icon: <Hash />,
         run: close(() => app.selectRoom(room.id)),
+        name: room.name,
       }));
     const agentItems: Item[] = agents.flatMap((agent): Item[] => [
       {
@@ -222,6 +233,7 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: `${agent.name} message dm direct private`,
         icon: <MessageCircle />,
         run: close(() => void app.openDm(agent.id)),
+        name: agent.name,
       },
       {
         id: `agent:${agent.id}`,
@@ -230,8 +242,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: `${agent.name} edit settings ${agent.instructions}`,
         icon: <AgentAvatar agent={agent} size="xs" />,
         run: close(() => app.requestAgents({ kind: "edit", agentId: agent.id })),
+        name: agent.name,
       },
     ]);
+    const scope = paletteScope(query);
+    if (scope.only) {
+      const named = (item: Item) => (item.name ?? "").toLowerCase().includes(scope.term);
+      return (scope.only === "Agents" ? agentItems : roomItems).filter(named);
+    }
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (item: Item) => words.every((w) => item.text.toLowerCase().includes(w));
     const hitItems: Item[] = hits.map((hit) => {
@@ -311,7 +329,7 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
               aria-activedescendant={items[active] ? `palette-${items[active].id}` : undefined}
               aria-label="Search messages, rooms, agents and commands"
               className="h-11 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted-foreground/70"
-              placeholder="Search messages, rooms, agents and commands…"
+              placeholder="Search everything, or @ for agents and # for rooms…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={onKeyDown}
@@ -358,7 +376,11 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
             {searchError && <p className="px-2 py-3 text-[13px] text-destructive">{searchError}</p>}
             {empty && !searchError && (
               <p className="px-2 py-6 text-center text-[13px] text-muted-foreground">
-                Nothing matches “{query.trim()}”.
+                {paletteScope(query).only === "Agents"
+                  ? `No agent matches “${query.trim()}”.`
+                  : paletteScope(query).only === "Rooms"
+                    ? `No room matches “${query.trim()}”.`
+                    : `Nothing matches “${query.trim()}”.`}
               </p>
             )}
           </div>

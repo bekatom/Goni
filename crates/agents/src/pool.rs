@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goni_core::{AgentTools, ModelChoice, PermissionOption, Provider, StepStatus};
+use goni_core::{AgentTools, ModelChoice, ModelOptions, PermissionOption, Provider, StepStatus};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -28,6 +28,8 @@ pub struct AgentSpec {
     pub system_prompt: String,
     /// Model to switch each new session to; `None` keeps the account's default.
     pub model: Option<String>,
+    /// Effort level to switch each new session to, when the model offers it; `None` keeps the default.
+    pub effort: Option<String>,
     /// What the agent may use: its own tools that are off are disallowed where the adapter
     /// supports it, and their permission requests are turned down.
     pub tools: AgentTools,
@@ -109,6 +111,8 @@ impl McpServer {
 
 /// The ACP session config option that picks the model (both adapters use this id).
 const MODEL_OPTION: &str = "model";
+/// The ACP category of the session config option that picks the reasoning effort.
+const EFFORT_CATEGORY: &str = "thought_level";
 
 /// What happens while an agent answers a prompt.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,10 +170,40 @@ type Permissions = Arc<Mutex<HashMap<String, PendingPermission>>>;
 struct Conn {
     spec: AgentSpec,
     process: Arc<AcpProcess>,
-    /// room id → ACP session id. Async mutex: held while a session is being created.
-    sessions: tokio::sync::Mutex<HashMap<String, String>>,
+    /// room id → its ACP session. Async mutex: held while a session is being created or its
+    /// effort changed.
+    sessions: tokio::sync::Mutex<HashMap<String, Session>>,
     /// ACP session id → the run listening to it.
     runs: Runs,
+}
+
+/// What one prompt asks of its session, beyond the agent's spec.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PromptOptions<'a> {
+    /// MCP servers given to the session when it is created; an existing session keeps its own.
+    pub mcp_servers: &'a [McpServer],
+    /// Effort for this prompt alone; `None` uses the agent's.
+    pub effort: Option<&'a str>,
+    /// Folder for the session instead of the agent's; a session in another folder is replaced.
+    pub cwd: Option<&'a std::path::Path>,
+}
+
+/// One room's ACP session.
+struct Session {
+    id: String,
+    /// The folder it was opened in.
+    cwd: std::path::PathBuf,
+    /// Its effort option, if the model has one.
+    effort: Option<EffortState>,
+}
+
+/// A session's effort option: how to set it, what the model started at and what it is now.
+struct EffortState {
+    config_id: String,
+    levels: Vec<String>,
+    /// The level the session had before Goni changed it: the model's own default.
+    initial: Option<String>,
+    current: Option<String>,
 }
 
 /// One agent's connection. Its own lock is held while the process starts, so a slow start
@@ -197,21 +231,20 @@ impl AgentPool {
         text: String,
         events: mpsc::UnboundedSender<RunEvent>,
     ) -> Result<Outcome, PoolError> {
-        self.prompt_with(spec, room_id, vec![PromptPart::Text(text)], events, &[]).await
+        self.prompt_with(spec, room_id, vec![PromptPart::Text(text)], events, PromptOptions::default()).await
     }
 
-    /// [`prompt`](Self::prompt), giving the room's session these MCP servers when it is created.
-    /// An existing session keeps the servers it started with.
+    /// [`prompt`](Self::prompt) with parts (text, files) and [`PromptOptions`].
     pub async fn prompt_with(
         &self,
         spec: &AgentSpec,
         room_id: &str,
         parts: Vec<PromptPart>,
         events: mpsc::UnboundedSender<RunEvent>,
-        mcp_servers: &[McpServer],
+        options: PromptOptions<'_>,
     ) -> Result<Outcome, PoolError> {
         let conn = self.conn_for(spec).await?;
-        let session_id = conn.session_for(room_id, mcp_servers).await?;
+        let session_id = conn.session_for(room_id, options).await?;
         if let Ok(mut runs) = conn.runs.lock() {
             runs.insert(session_id.clone(), events);
         }
@@ -238,7 +271,7 @@ impl AgentPool {
     /// returns, normally with [`Outcome::Cancelled`].
     pub async fn cancel(&self, agent_id: &str, room_id: &str) {
         let Some(conn) = self.existing(agent_id).await else { return };
-        let Some(session_id) = conn.sessions.lock().await.get(room_id).cloned() else { return };
+        let Some(session_id) = conn.sessions.lock().await.get(room_id).map(|s| s.id.clone()) else { return };
         // ACP: the client must answer pending permission requests with "cancelled".
         self.withdraw_permissions(&session_id);
         conn.process.notify("session/cancel", json!({ "sessionId": session_id }));
@@ -393,6 +426,26 @@ pub fn model_option(response: &Value) -> Option<(Option<String>, Vec<ModelChoice
         .as_array()?
         .iter()
         .find(|o| o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION))?;
+    Some(select_option(option))
+}
+
+/// The effort option of a response: its id (Claude's adapter says `effort`, Codex's
+/// `reasoning_effort`), the current level and the levels, without the "default" row. Found by its
+/// ACP category, `thought_level`, or else by an id that names effort.
+pub fn effort_option(response: &Value) -> Option<(String, Option<String>, Vec<ModelChoice>)> {
+    let options = response.get("configOptions")?.as_array()?;
+    let option =
+        options.iter().find(|o| o.get("category").and_then(Value::as_str) == Some(EFFORT_CATEGORY)).or_else(|| {
+            options.iter().find(|o| o.get("id").and_then(Value::as_str).is_some_and(|id| id.contains("effort")))
+        })?;
+    let id = option.get("id")?.as_str()?.to_owned();
+    let (current, mut choices) = select_option(option);
+    choices.retain(|c| c.id != "default");
+    Some((id, current, choices))
+}
+
+/// The current value and the choices of a select option.
+fn select_option(option: &Value) -> (Option<String>, Vec<ModelChoice>) {
     let current = option.get("currentValue").and_then(Value::as_str).map(str::to_owned);
     let choices = option
         .get("options")
@@ -416,16 +469,16 @@ pub fn model_option(response: &Value) -> Option<(Option<String>, Vec<ModelChoice
                 .collect()
         })
         .unwrap_or_default();
-    Some((current, choices))
+    (current, choices)
 }
 
-/// Starts the adapter once, opens a session in `cwd` and reads the models it offers, then stops
-/// it. Used to fill the model picker before an agent exists.
+/// Starts the adapter once, opens a session in `cwd` and reads the models and effort levels it
+/// offers, then stops it. Used to fill the pickers before an agent exists.
 pub async fn list_models(
     process: &ProcessSpec,
     provider: Provider,
     cwd: &std::path::Path,
-) -> Result<Vec<ModelChoice>, PoolError> {
+) -> Result<ModelOptions, PoolError> {
     let (process, inbound) = AcpProcess::spawn(process).map_err(|e| PoolError::Spawn(e.to_string()))?;
     let permissions: Permissions = Arc::default();
     tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions, Vec::new()));
@@ -437,7 +490,10 @@ pub async fn list_models(
         )
         .await
         .map_err(|_| PoolError::StartTimeout)??;
-        Ok(model_option(&response).map(|(_, choices)| choices).unwrap_or_default())
+        Ok(ModelOptions {
+            models: model_option(&response).map(|(_, choices)| choices).unwrap_or_default(),
+            efforts: effort_option(&response).map(|(_, _, choices)| choices).unwrap_or_default(),
+        })
     }
     .await;
     process.kill();
@@ -445,24 +501,41 @@ pub async fn list_models(
 }
 
 impl Conn {
-    async fn session_for(&self, room_id: &str, mcp_servers: &[McpServer]) -> Result<String, PoolError> {
+    /// The room's session, created the first time, set to the effort this prompt asks for (or the
+    /// agent's, or else the model's own default).
+    async fn session_for(&self, room_id: &str, options: PromptOptions<'_>) -> Result<String, PoolError> {
+        let PromptOptions { mcp_servers, effort, cwd } = options;
+        let cwd = cwd.unwrap_or(&self.spec.cwd);
         let mut sessions = self.sessions.lock().await;
-        if let Some(id) = sessions.get(room_id) {
-            return Ok(id.clone());
+        // The room's folder changed: its next session starts there (the old one is left to close
+        // with the process).
+        if sessions.get(room_id).is_some_and(|s| s.cwd != cwd) {
+            sessions.remove(room_id);
         }
-        let params = new_session_params(
-            self.spec.provider,
-            &self.spec.cwd,
-            &self.spec.system_prompt,
-            mcp_servers,
-            &self.spec.tools,
-        );
+        let session = match sessions.entry(room_id.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(self.new_session(mcp_servers, cwd).await?),
+        };
+        if let Some(state) = &mut session.effort {
+            self.apply_effort(&session.id, state, effort).await;
+        } else if let Some(wanted) = effort.or(self.spec.effort.as_deref()) {
+            tracing::warn!(effort = %wanted, "this model has no effort setting; using its default");
+        }
+        Ok(session.id.clone())
+    }
+
+    async fn new_session(&self, mcp_servers: &[McpServer], cwd: &std::path::Path) -> Result<Session, PoolError> {
+        let params =
+            new_session_params(self.spec.provider, cwd, &self.spec.system_prompt, mcp_servers, &self.spec.tools);
         let response = self.process.request("session/new", params).await?;
         let id = new_session_id(&response)?;
+        // The options as they stand, which a model switch changes (each model has its own levels).
+        let mut options = response;
         if let Some(model) = &self.spec.model {
-            let current = model_option(&response).and_then(|(current, _)| current);
+            let current = model_option(&options).and_then(|(current, _)| current);
             if current.as_deref() != Some(model.as_str()) {
-                self.process
+                options = self
+                    .process
                     .request(
                         "session/set_config_option",
                         json!({ "sessionId": id, "configId": MODEL_OPTION, "value": model }),
@@ -471,8 +544,46 @@ impl Conn {
                     .map_err(|e| PoolError::Model { model: model.clone(), detail: e.to_string() })?;
             }
         }
-        sessions.insert(room_id.to_owned(), id.clone());
-        Ok(id)
+        let effort = effort_option(&options).map(|(config_id, current, levels)| EffortState {
+            config_id,
+            levels: levels.into_iter().map(|l| l.id).collect(),
+            initial: current.clone(),
+            current,
+        });
+        Ok(Session { id, cwd: cwd.to_owned(), effort })
+    }
+
+    /// Switches the session to the first offered of: the prompt's effort, the agent's, the
+    /// model's own default. A level the model lacks, or one the adapter refuses, is not worth
+    /// failing the reply over.
+    async fn apply_effort(&self, session_id: &str, state: &mut EffortState, asked: Option<&str>) {
+        let offered = |level: &&str| state.levels.iter().any(|l| l == level);
+        for wanted in [asked, self.spec.effort.as_deref()].into_iter().flatten() {
+            if !offered(&wanted) {
+                tracing::warn!(effort = %wanted, "this model does not offer that effort; trying the next");
+            }
+        }
+        let target = [asked, self.spec.effort.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(offered)
+            .map(str::to_owned)
+            .or_else(|| state.initial.clone());
+        let Some(target) = target else { return };
+        if state.current.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        match self
+            .process
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": session_id, "configId": state.config_id, "value": target }),
+            )
+            .await
+        {
+            Ok(_) => state.current = Some(target),
+            Err(e) => tracing::warn!(effort = %target, error = %e, "could not set the effort; leaving it"),
+        }
     }
 }
 

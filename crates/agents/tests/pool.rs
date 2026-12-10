@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentPool, AgentSpec, McpServer, Outcome, PoolError, RunEvent, list_models};
+use goni_agents::pool::{AgentPool, AgentSpec, McpServer, Outcome, PoolError, PromptOptions, RunEvent, list_models};
 use goni_core::{Provider, StepStatus};
 use tokio::sync::mpsc;
 
@@ -22,6 +22,7 @@ fn spec(agent_id: &str, system_prompt: &str) -> AgentSpec {
         cwd: dir,
         system_prompt: system_prompt.into(),
         model: None,
+        effort: None,
         tools: Default::default(),
     }
 }
@@ -179,7 +180,7 @@ async fn new_sessions_get_the_mcp_servers() {
                 room_id,
                 vec![goni_agents::pool::PromptPart::Text("mcp?".into())],
                 tx,
-                &servers,
+                PromptOptions { mcp_servers: &servers, ..Default::default() },
             )
             .await
             .unwrap();
@@ -247,6 +248,87 @@ async fn sessions_switch_to_the_agents_model() {
 async fn lists_an_accounts_models() {
     let spec = spec("probe", "");
     let models = list_models(&spec.process, Provider::Claude, &spec.cwd).await.unwrap();
-    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["default", "fast"]);
-    assert_eq!(models[1].name, "Fast");
+    let ids = |list: &[goni_core::ModelChoice]| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&models.models), ["default", "fast"]);
+    assert_eq!(models.models[1].name, "Fast");
+    // The adapter's effort levels, without its "default" row.
+    assert_eq!(ids(&models.efforts), ["low", "high"]);
+}
+
+/// What the agent says its session's effort is.
+async fn ask(pool: &AgentPool, spec: AgentSpec) -> String {
+    ask_at(pool, spec, None).await
+}
+
+/// [`ask`], asking for `effort` for this prompt alone.
+async fn ask_at(pool: &AgentPool, spec: AgentSpec, effort: Option<&str>) -> String {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let parts = vec![goni_agents::pool::PromptPart::Text("effort?".into())];
+    if let Err(e) = pool.prompt_with(&spec, "r1", parts, tx, PromptOptions { effort, ..Default::default() }).await {
+        panic!("prompt failed: {e}");
+    }
+    text_of(&drain(rx).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_switch_to_the_agents_effort_when_the_model_offers_it() {
+    let pool = AgentPool::new();
+    assert_eq!(ask(&pool, spec("a1", "")).await, "default");
+
+    let mut high = spec("a1", "");
+    high.effort = Some("high".into());
+    assert_eq!(ask(&pool, high.clone()).await, "high");
+
+    // The effort is set after the model, against that model's levels; one it lacks keeps the
+    // default instead of failing the reply.
+    let mut fast_high = high.clone();
+    fast_high.model = Some("fast".into());
+    assert_eq!(ask(&pool, fast_high).await, "default");
+    let mut fast_low = spec("a1", "");
+    fast_low.model = Some("fast".into());
+    fast_low.effort = Some("low".into());
+    assert_eq!(ask(&pool, fast_low).await, "low");
+    pool.shutdown().await;
+}
+
+/// The session's number and folder, as the agent says them.
+async fn folder_of(pool: &AgentPool, agent: &AgentSpec, cwd: Option<&std::path::Path>) -> String {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let parts = vec![goni_agents::pool::PromptPart::Text("cwd?".into())];
+    if let Err(e) = pool.prompt_with(agent, "r1", parts, tx, PromptOptions { cwd, ..Default::default() }).await {
+        panic!("prompt failed: {e}");
+    }
+    text_of(&drain(rx).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_folder_gives_the_session_that_folder() {
+    let pool = AgentPool::new();
+    let agent = spec("a1", "");
+    let room_dir = std::env::temp_dir().join("goni-room-folder");
+    let own = agent.cwd.display().to_string();
+    let here = room_dir.display().to_string();
+    assert_eq!(folder_of(&pool, &agent, None).await, format!("s1 {own}"));
+    // Another folder is another session; the same folder keeps it.
+    assert_eq!(folder_of(&pool, &agent, Some(&room_dir)).await, format!("s2 {here}"));
+    assert_eq!(folder_of(&pool, &agent, Some(&room_dir)).await, format!("s2 {here}"));
+    assert_eq!(folder_of(&pool, &agent, None).await, format!("s3 {own}"));
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_can_ask_for_its_own_effort_and_the_next_goes_back() {
+    let pool = AgentPool::new();
+    let mut agent = spec("a1", "");
+    // The same session throughout: one prompt's effort, then the agent's own again.
+    assert_eq!(ask_at(&pool, agent.clone(), Some("high")).await, "high");
+    assert_eq!(ask(&pool, agent.clone()).await, "default");
+    agent.effort = Some("low".into());
+    let pool2 = AgentPool::new();
+    assert_eq!(ask_at(&pool2, agent.clone(), Some("high")).await, "high");
+    assert_eq!(ask(&pool2, agent.clone()).await, "low");
+    // A level the model lacks falls back to the agent's.
+    assert_eq!(ask_at(&pool2, agent.clone(), Some("ultra")).await, "low");
+    pool.shutdown().await;
+    pool2.shutdown().await;
 }

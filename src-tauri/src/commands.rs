@@ -2,7 +2,7 @@
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
 use goni_core::{Author, Message, MessageStatus, PermissionRequest, Room, SearchHit, Settings};
-use goni_store::Store;
+use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
@@ -21,11 +21,36 @@ pub async fn list_rooms(state: State<'_, AppState>) -> Result<Vec<Room>, Command
 #[specta::specta]
 pub async fn create_room(
     state: State<'_, AppState>,
-    name: String,
-    topic: String,
+    room: RoomForm,
     agent_ids: Vec<String>,
 ) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.create_room_with(&name, &topic, &agent_ids)).await
+    with_store(&state.store, move |s| s.create_room_with(&room.into(), &agent_ids)).await
+}
+
+/// A room as the room dialog sends it.
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomForm {
+    pub name: String,
+    pub topic: String,
+    /// May be empty.
+    pub instructions: String,
+    /// Blank for each agent's own folder.
+    pub working_dir: String,
+    /// Blank for none: then only the agents a message mentions answer it.
+    pub default_agent_id: String,
+}
+
+impl From<RoomForm> for RoomInput {
+    fn from(f: RoomForm) -> Self {
+        RoomInput {
+            name: f.name,
+            topic: f.topic,
+            instructions: f.instructions,
+            working_dir: f.working_dir,
+            default_agent_id: f.default_agent_id,
+        }
+    }
 }
 
 /// Sets which agents are in a room; only they can be started there.
@@ -41,13 +66,8 @@ pub async fn set_room_agents(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn update_room(
-    state: State<'_, AppState>,
-    id: String,
-    name: String,
-    topic: String,
-) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.update_room(&id, &name, &topic)).await
+pub async fn update_room(state: State<'_, AppState>, id: String, room: RoomForm) -> Result<Room, CommandError> {
+    with_store(&state.store, move |s| s.update_room(&id, &room.into())).await
 }
 
 /// Archives a room (stopping its agents) or brings it back.
@@ -110,9 +130,10 @@ pub async fn post_message(
     body: String,
     thread_id: Option<String>,
     attachment_ids: Vec<String>,
+    effort: Option<String>,
 ) -> Result<Message, CommandError> {
     let message = with_store(&state.store, move |s| {
-        s.post_message_with(&room_id, &Author::Me, &body, thread_id.as_deref(), &attachment_ids)
+        s.post_message_with(&room_id, &Author::Me, &body, thread_id.as_deref(), &attachment_ids, effort.as_deref())
     })
     .await?;
     let _ = MessageChanged(message.clone()).emit(&app);

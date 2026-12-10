@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use goni_agents::account::{AccountConfig, ConfigDir, LoginSession};
 use goni_agents::pool::AgentPool;
-use goni_core::{Account, ModelChoice, Provider, TimestampMs};
+use goni_core::{Account, ModelOptions, Provider, TimestampMs};
 use goni_store::{Store, StoreError};
 
 use crate::error::CommandError;
@@ -21,7 +21,7 @@ pub struct AppState {
     /// Adapters being installed right now.
     pub installing: Mutex<HashSet<Provider>>,
     /// account id → the models its adapter offered, cached until I ask again.
-    pub models: Mutex<HashMap<String, Vec<ModelChoice>>>,
+    pub models: Mutex<HashMap<String, ModelOptions>>,
     /// Where agents' `room` tool calls come in; set once the app has started.
     pub bridge: OnceLock<goni_mcp::Bridge>,
     /// Accounts at their plan's usage limit right now.

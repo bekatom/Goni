@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentSpec, McpServer, Outcome, PromptPart, RunEvent};
+use goni_agents::pool::{AgentSpec, McpServer, Outcome, PromptOptions, PromptPart, RunEvent};
 use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -272,12 +272,35 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
                     Err(error) => tracing::warn!("could not invite agents: {}", error.message),
                 }
             }
+            if mentioned.is_empty() {
+                // No one named: the agent already talking in this thread, or else the room's default.
+                let thread = match message.thread_id.clone() {
+                    Some(thread_id) => {
+                        with_store(&state.store, move |s| s.list_thread(&thread_id, 1000)).await.unwrap_or_default()
+                    }
+                    None => Vec::new(),
+                };
+                mentioned.extend(unmentioned_answerer(&room, &thread));
+            }
             mentioned
         }
     };
     for agent_id in targets {
         start(app.clone(), agent_id, Conv::of(message), 0);
     }
+}
+
+/// Who answers my message in a room when it mentions no one: in a thread, the member who spoke
+/// there last; otherwise the room's default agent, if it has one.
+fn unmentioned_answerer(room: &Room, thread: &[Message]) -> Option<String> {
+    thread
+        .iter()
+        .rev()
+        .find_map(|m| match &m.author {
+            Author::Agent { id } if room.has_agent(id) => Some(id.clone()),
+            _ => None,
+        })
+        .or_else(|| room.default_agent_id.clone())
 }
 
 /// Starts a run of `agent_id` in a conversation, `hops` hand-offs deep, unless one is going
@@ -381,6 +404,16 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     prompt.extend(attachment_parts(&files).await);
     let servers: Vec<McpServer> = room_tools_server(&state, agent_id, &agent.tools, conv).into_iter().collect();
     let session_key = conv.session_key();
+    let effort = asked_effort(&context, agent_id);
+    // The room's folder, if it has one, instead of the agent's own.
+    let room_dir = room.working_dir.as_deref().map(expand_home);
+    if let Some(dir) = &room_dir
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        let detail = format!("Could not create this room's working folder {}: {error}", dir.display());
+        finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(detail)).await;
+        return;
+    }
     let accounts = account_order(&state.limits, account, fallback, goni_store::now_ms());
     for (i, account) in accounts.iter().enumerate() {
         let spec = match agent_spec(&state, &agent, account) {
@@ -398,7 +431,16 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
 
         let (tx, rx) = mpsc::unbounded_channel();
         let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
-        let outcome = state.pool.prompt_with(&spec, &session_key, prompt.clone(), tx, &servers).await;
+        let outcome = state
+            .pool
+            .prompt_with(
+                &spec,
+                &session_key,
+                prompt.clone(),
+                tx,
+                PromptOptions { mcp_servers: &servers, effort: effort.as_deref(), cwd: room_dir.as_deref() },
+            )
+            .await;
         // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
         let (body, steps) = progress.await.unwrap_or_default();
 
@@ -662,6 +704,7 @@ fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> 
         cwd,
         system_prompt: system_prompt(agent),
         model: agent.model.clone(),
+        effort: agent.effort.clone(),
         tools: agent.tools,
     })
 }
@@ -743,6 +786,17 @@ const ARTIFACT_GUIDE: &str = "\n\n\
          chat for simple questions, short snippets and casual conversation. 12. Prefer usefulness, \
          readability and function over visual complexity.";
 
+/// The effort I asked for in my newest message of the conversation, unless the agent has replied
+/// since (then it has been answered, and the agent goes back to its own default).
+fn asked_effort(context: &[Message], agent_id: &str) -> Option<String> {
+    context
+        .iter()
+        .rev()
+        .take_while(|m| !matches!(&m.author, Author::Agent { id } if id == agent_id))
+        .find(|m| m.author == Author::Me)
+        .and_then(|m| m.effort.clone())
+}
+
 pub fn build_prompt(
     agent: &Agent,
     room: &Room,
@@ -773,6 +827,20 @@ pub fn build_prompt(
         }
         header
     };
+    if let Some(dir) = &room.working_dir {
+        prompt.push_str(&format!(
+            "\nIn this room your working folder is {dir}, instead of {own}: work on files there.",
+            own = agent.working_dir
+        ));
+    }
+    if !room.instructions.trim().is_empty() {
+        prompt.push_str(
+            "\n\nInstructions from the person for this room (they apply here, and win over your own \
+             instructions where the two disagree):\n",
+        );
+        prompt.push_str(room.instructions.trim());
+        prompt.push('\n');
+    }
     if in_thread {
         prompt.push_str(
             "\nYou are in a thread: the replies to one message. Your reply, and anything you post with \
@@ -873,6 +941,7 @@ mod tests {
             instructions: String::new(),
             working_dir: "~/Goni".into(),
             model: None,
+            effort: None,
             fallback_account_id: None,
             avatar: None,
             color: None,
@@ -901,7 +970,21 @@ mod tests {
             schedule_title: None,
             pinned_at: None,
             artifacts: vec![],
+            effort: None,
         }
+    }
+
+    #[test]
+    fn the_effort_comes_from_my_newest_message_until_the_agent_answers_it() {
+        let me = |effort: Option<&str>| Message { effort: effort.map(Into::into), ..message(Author::Me, "hi") };
+        let reply = message(Author::Agent { id: "a1".into() }, "done");
+        let other = message(Author::Agent { id: "a2".into() }, "fyi");
+        assert_eq!(asked_effort(&[me(Some("max"))], "a1").as_deref(), Some("max"));
+        // My newest message decides, even with another agent's post after it.
+        assert_eq!(asked_effort(&[me(Some("max")), me(Some("low")), other], "a1").as_deref(), Some("low"));
+        assert_eq!(asked_effort(&[me(Some("max")), me(None)], "a1"), None);
+        // Once the agent has replied, it has been answered.
+        assert_eq!(asked_effort(&[me(Some("max")), reply], "a1"), None);
     }
 
     #[test]
@@ -916,6 +999,9 @@ mod tests {
             dm_agent_id: None,
             agent_ids: vec!["a1".into()],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let job = JobTask { schedule_id: "s1".into(), title: "PR review".into(), task: "Review open PRs.".into() };
         let prompt = build_prompt(
@@ -960,6 +1046,9 @@ mod tests {
             dm_agent_id: None,
             agent_ids: vec!["a1".into(), "a2".into()],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let context = [
             message(Author::Me, "@claude draft the notes"),
@@ -976,6 +1065,64 @@ mod tests {
     }
 
     #[test]
+    fn an_unmentioned_message_goes_to_the_thread_agent_or_else_the_default() {
+        let mut room = Room {
+            id: "r".into(),
+            name: "ops".into(),
+            topic: String::new(),
+            created_at: 0,
+            last_activity_at: 0,
+            dm_agent_id: None,
+            agent_ids: vec!["a1".into(), "a2".into()],
+            archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
+        };
+        let by = |id: &str| message(Author::Agent { id: id.into() }, "…");
+        assert_eq!(unmentioned_answerer(&room, &[]), None);
+        room.default_agent_id = Some("a1".into());
+        assert_eq!(unmentioned_answerer(&room, &[]).as_deref(), Some("a1"));
+        // In a thread, whoever spoke there last; an agent that left the room does not count.
+        let thread = [message(Author::Me, "q"), by("a2"), by("gone"), message(Author::Me, "and?")];
+        assert_eq!(unmentioned_answerer(&room, &thread).as_deref(), Some("a2"));
+        assert_eq!(unmentioned_answerer(&room, &[message(Author::Me, "q")]).as_deref(), Some("a1"));
+    }
+
+    #[test]
+    fn prompt_gives_the_rooms_instructions_and_folder_only_when_set() {
+        let claude = agent("a1", "claude");
+        let mut room = Room {
+            id: "r".into(),
+            name: "backend".into(),
+            topic: String::new(),
+            created_at: 0,
+            last_activity_at: 0,
+            dm_agent_id: None,
+            agent_ids: vec!["a1".into()],
+            archived_at: None,
+            instructions: "  ".into(),
+            working_dir: None,
+            default_agent_id: None,
+        };
+        let context = [message(Author::Me, "@claude run the tests")];
+        let agents = [claude.clone()];
+        let build = |room: &Room| build_prompt(&claude, room, false, &context, &agents, Shared::default(), None);
+        let plain = build(&room);
+        assert!(!plain.contains("for this room") && !plain.contains("working folder"));
+
+        room.instructions = "Run the tests before saying it is done.".into();
+        room.working_dir = Some("~/Code/api".into());
+        let set = build(&room);
+        assert!(set.contains("In this room your working folder is ~/Code/api, instead of ~/Goni"));
+        assert!(set.contains("Instructions from the person for this room"));
+        assert!(set.contains("win over your own instructions"));
+        assert!(set.contains("\nRun the tests before saying it is done.\n"));
+        // Before the messages, so they frame them.
+        assert!(set.find("for this room") < set.find("--- You ---"));
+    }
+
+    #[test]
     fn prompt_lists_shared_memories_with_their_ids() {
         let claude = agent("a1", "claude");
         let room = Room {
@@ -987,6 +1134,9 @@ mod tests {
             dm_agent_id: None,
             agent_ids: vec![],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let memory = goni_core::Memory {
             id: "m1".into(),
@@ -1119,6 +1269,9 @@ mod tests {
             dm_agent_id: Some("a1".into()),
             agent_ids: vec![],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let context = [message(Author::Me, "hi")];
         let prompt = build_prompt(
@@ -1165,6 +1318,9 @@ mod tests {
             dm_agent_id: None,
             agent_ids: vec![],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let plan = goni_core::Artifact {
             id: "x1".into(),
@@ -1243,6 +1399,9 @@ mod tests {
             dm_agent_id: None,
             agent_ids: vec![],
             archived_at: None,
+            instructions: String::new(),
+            working_dir: None,
+            default_agent_id: None,
         };
         let mut m = message(Author::Me, "see this");
         m.attachments = vec![goni_core::Attachment {

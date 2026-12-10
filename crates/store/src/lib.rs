@@ -40,6 +40,8 @@ pub struct AgentInput {
     pub working_dir: String,
     /// Blank for the account's default model.
     pub model: String,
+    /// Blank for the account's default effort.
+    pub effort: String,
     /// Blank for none.
     pub fallback_account_id: String,
     /// One emoji, or blank for the default robot.
@@ -57,6 +59,7 @@ impl AgentInput {
             instructions: instructions.to_owned(),
             working_dir: working_dir.to_owned(),
             model: String::new(),
+            effort: String::new(),
             fallback_account_id: String::new(),
             avatar: String::new(),
             color: String::new(),
@@ -81,7 +84,8 @@ const ROOM_COLUMNS: &str = "r.id, r.name, r.topic, r.created_at,
     COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.room_id = r.id), r.created_at), r.dm_agent_id,
     (SELECT json_group_array(agent_id) FROM
         (SELECT rm.agent_id FROM room_members rm WHERE rm.room_id = r.id ORDER BY rm.added_at, rm.agent_id)),
-    r.archived_at";
+    r.archived_at, r.instructions, r.working_dir,
+    (SELECT rm.agent_id FROM room_members rm WHERE rm.room_id = r.id AND rm.agent_id = r.default_agent_id)";
 
 fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
     let members: String = row.get(6)?;
@@ -94,6 +98,49 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<Room> {
         dm_agent_id: row.get(5)?,
         agent_ids: serde_json::from_str(&members).unwrap_or_default(),
         archived_at: row.get(7)?,
+        instructions: row.get(8)?,
+        working_dir: row.get(9)?,
+        // Only while it is a member: leaving the room (or being deleted) ends it.
+        default_agent_id: row.get(10)?,
+    })
+}
+
+/// What I set on a room: its name, topic, instructions for agents and their working folder there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomInput {
+    pub name: String,
+    pub topic: String,
+    /// May be empty.
+    pub instructions: String,
+    /// Blank for each agent's own folder.
+    pub working_dir: String,
+    /// Blank for none. It answers only while it is a member of the room.
+    pub default_agent_id: String,
+}
+
+impl RoomInput {
+    pub fn new(name: &str, topic: &str) -> Self {
+        Self { name: name.to_owned(), topic: topic.to_owned(), ..Self::default() }
+    }
+}
+
+/// A room's fields, checked and ready to save.
+struct CheckedRoom {
+    name: String,
+    topic: String,
+    instructions: String,
+    working_dir: Option<String>,
+    default_agent_id: Option<String>,
+}
+
+fn check_room_input(input: &RoomInput) -> Result<CheckedRoom> {
+    let default_agent_id = Some(input.default_agent_id.trim()).filter(|id| !id.is_empty()).map(str::to_owned);
+    Ok(CheckedRoom {
+        default_agent_id,
+        name: goni_core::room_name(&input.name)?,
+        topic: goni_core::room_topic(&input.topic)?,
+        instructions: goni_core::room_instructions(&input.instructions)?,
+        working_dir: goni_core::room_working_dir(&input.working_dir)?,
     })
 }
 
@@ -146,15 +193,17 @@ const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.bo
         'version', x.version))
      FROM (SELECT a.id, a.kind, a.title, a.description, MAX(v.version) AS version, MIN(v.created_at) AS first
            FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id
-           WHERE v.message_id = m.id GROUP BY a.id ORDER BY first) x)";
+           WHERE v.message_id = m.id GROUP BY a.id ORDER BY first) x),
+    m.effort";
 /// Index of the first column after [`MESSAGE_COLUMNS`].
-const AFTER_MESSAGE_COLUMNS: usize = 18;
+const AFTER_MESSAGE_COLUMNS: usize = 19;
 
 /// An agent's fields, checked and ready to save.
 struct CheckedAgent {
     name: String,
     instructions: String,
     model: Option<String>,
+    effort: Option<String>,
     fallback: Option<String>,
     avatar: Option<String>,
     color: Option<String>,
@@ -224,6 +273,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
             .get::<_, Option<String>>(17)?
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
+        effort: row.get(18)?,
     })
 }
 
@@ -241,8 +291,7 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-const AGENT_COLUMNS: &str =
-    "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id, avatar, color, tools";
+const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id, avatar, color, tools, effort";
 
 fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -252,6 +301,7 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         instructions: row.get(3)?,
         working_dir: row.get(4)?,
         model: row.get(6)?,
+        effort: row.get(11)?,
         fallback_account_id: row.get(7)?,
         avatar: row.get(8)?,
         color: row.get(9)?,
@@ -305,22 +355,32 @@ impl Store {
     }
 
     pub fn create_room(&self, name: &str, topic: &str) -> Result<Room> {
-        self.create_room_with(name, topic, &[])
+        self.create_room_with(&RoomInput::new(name, topic), &[])
     }
 
     /// Creates a room with the agents I invite to it.
-    pub fn create_room_with(&self, name: &str, topic: &str, agent_ids: &[String]) -> Result<Room> {
-        let name = goni_core::room_name(name)?;
-        let topic = goni_core::room_topic(topic)?;
+    pub fn create_room_with(&self, input: &RoomInput, agent_ids: &[String]) -> Result<Room> {
+        let r = self.check_room(input)?;
         let id = new_id();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO rooms (id, name, topic, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, name, topic, now_ms()],
+            "INSERT INTO rooms (id, name, topic, created_at, instructions, working_dir, default_agent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, r.name, r.topic, now_ms(), r.instructions, r.working_dir, r.default_agent_id],
         )?;
         self.insert_members(&id, agent_ids)?;
         tx.commit()?;
         self.get_room(&id)
+    }
+
+    /// A room's fields, checked, with its default agent one that exists. (It may join the room
+    /// just after: the room dialog saves the members second.)
+    fn check_room(&self, input: &RoomInput) -> Result<CheckedRoom> {
+        let room = check_room_input(input)?;
+        if let Some(agent_id) = &room.default_agent_id {
+            self.get_agent(agent_id)?;
+        }
+        Ok(room)
     }
 
     fn insert_members(&self, room_id: &str, agent_ids: &[String]) -> Result<()> {
@@ -345,6 +405,12 @@ impl Store {
         let keep = serde_json::to_string(agent_ids).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "DELETE FROM room_members WHERE room_id = ?1 AND agent_id NOT IN (SELECT value FROM json_each(?2))",
+            params![room_id, keep],
+        )?;
+        // An agent that leaves stops being the default, and does not become it again by coming back.
+        tx.execute(
+            "UPDATE rooms SET default_agent_id = NULL
+             WHERE id = ?1 AND default_agent_id NOT IN (SELECT value FROM json_each(?2))",
             params![room_id, keep],
         )?;
         self.insert_members(room_id, agent_ids)?;
@@ -392,11 +458,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn update_room(&self, id: &str, name: &str, topic: &str) -> Result<Room> {
-        let name = goni_core::room_name(name)?;
-        let topic = goni_core::room_topic(topic)?;
-        let changed =
-            self.conn.execute("UPDATE rooms SET name = ?2, topic = ?3 WHERE id = ?1", params![id, name, topic])?;
+    pub fn update_room(&self, id: &str, input: &RoomInput) -> Result<Room> {
+        let r = self.check_room(input)?;
+        let changed = self.conn.execute(
+            "UPDATE rooms SET name = ?2, topic = ?3, instructions = ?4, working_dir = ?5, default_agent_id = ?6
+             WHERE id = ?1",
+            params![id, r.name, r.topic, r.instructions, r.working_dir, r.default_agent_id],
+        )?;
         if changed == 0 {
             return Err(StoreError::NotFound("Room"));
         }
@@ -450,11 +518,12 @@ impl Store {
 
     /// Posts a message to a room's timeline, or to a thread in it.
     pub fn post_message(&self, room_id: &str, author: &Author, body: &str, thread_id: Option<&str>) -> Result<Message> {
-        self.post_message_with(room_id, author, body, thread_id, &[])
+        self.post_message_with(room_id, author, body, thread_id, &[], None)
     }
 
     /// [`post_message`](Self::post_message) with staged attachments, which then belong to the
-    /// message. A message with files may have no text.
+    /// message, and the effort I ask the agent to reply with (blank or "default" for its own).
+    /// A message with files may have no text.
     pub fn post_message_with(
         &self,
         room_id: &str,
@@ -462,7 +531,9 @@ impl Store {
         body: &str,
         thread_id: Option<&str>,
         attachment_ids: &[String],
+        effort: Option<&str>,
     ) -> Result<Message> {
+        let effort = goni_core::agent_effort(effort.unwrap_or_default())?;
         if attachment_ids.len() > goni_core::ATTACHMENTS_PER_MESSAGE {
             return Err(StoreError::Conflict(format!(
                 "A message can have at most {} files.",
@@ -489,9 +560,9 @@ impl Store {
         let now = now_ms();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, thread_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, room_id, kind, author_id, body, now, thread_id],
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, thread_id, effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, room_id, kind, author_id, body, now, thread_id, effort],
         )?;
         for attachment_id in attachment_ids {
             let linked = tx.execute(
@@ -738,6 +809,7 @@ impl Store {
         let name = goni_core::agent_name(&input.name)?;
         let instructions = goni_core::agent_instructions(&input.instructions)?;
         let model = goni_core::agent_model(&input.model)?;
+        let effort = goni_core::agent_effort(&input.effort)?;
         if input.working_dir.trim().is_empty() {
             return Err(ValidationError::Empty { field: "Working folder" }.into());
         }
@@ -769,6 +841,7 @@ impl Store {
             name,
             instructions,
             model,
+            effort,
             fallback,
             avatar: goni_core::agent_avatar(&input.avatar)?,
             color: goni_core::agent_color(&input.color)?,
@@ -781,8 +854,8 @@ impl Store {
         let id = new_id();
         self.conn.execute(
             "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, fallback_account_id,
-                                 avatar, color, tools, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                 avatar, color, tools, created_at, effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 a.name,
@@ -794,7 +867,8 @@ impl Store {
                 a.avatar,
                 a.color,
                 a.tools,
-                now_ms()
+                now_ms(),
+                a.effort
             ],
         )?;
         self.get_agent(&id)
@@ -804,7 +878,7 @@ impl Store {
         let a = self.check_agent_input(input, Some(id))?;
         let changed = self.conn.execute(
             "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6,
-                               fallback_account_id = ?7, avatar = ?8, color = ?9, tools = ?10
+                               fallback_account_id = ?7, avatar = ?8, color = ?9, tools = ?10, effort = ?11
              WHERE id = ?1",
             params![
                 id,
@@ -816,7 +890,8 @@ impl Store {
                 a.fallback,
                 a.avatar,
                 a.color,
-                a.tools
+                a.tools,
+                a.effort
             ],
         )?;
         if changed == 0 {
@@ -1170,8 +1245,27 @@ mod tests {
         assert_eq!(room.name, "general");
         assert_eq!(store.list_rooms().unwrap(), vec![room.clone()]);
 
-        let renamed = store.update_room(&room.id, "ზოგადი", "").unwrap();
+        let renamed = store.update_room(&room.id, &RoomInput::new("ზოგადი", "")).unwrap();
         assert_eq!(renamed.name, "ზოგადი");
+        assert_eq!((renamed.instructions.as_str(), renamed.working_dir.as_deref()), ("", None));
+
+        // Instructions for its agents and their folder there; blank folder for each agent's own.
+        let mut input = RoomInput::new("ზოგადი", "");
+        input.instructions = "  Reply in Georgian.  ".into();
+        input.working_dir = " ~/Code/goni ".into();
+        let set = store.update_room(&room.id, &input).unwrap();
+        assert_eq!(
+            (set.instructions.as_str(), set.working_dir.as_deref()),
+            ("Reply in Georgian.", Some("~/Code/goni"))
+        );
+        input.working_dir = "  ".into();
+        assert_eq!(store.update_room(&room.id, &input).unwrap().working_dir, None);
+        input.instructions = "x".repeat(goni_core::ROOM_INSTRUCTIONS_MAX + 1);
+        assert!(store.update_room(&room.id, &input).is_err());
+        input.instructions = "ა".repeat(goni_core::ROOM_INSTRUCTIONS_MAX);
+        assert!(store.update_room(&room.id, &input).is_ok());
+        input.working_dir = "~/a\nb".into();
+        assert!(store.update_room(&room.id, &input).is_err());
 
         store.delete_room(&room.id).unwrap();
         assert!(store.list_rooms().unwrap().is_empty());
@@ -1345,10 +1439,10 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (account, claude) = account_and_agent(&store);
         let reviewer = store.create_agent(&AgentInput::new("reviewer", &account.id, "", "/tmp/w")).unwrap();
-        let room = store.create_room_with("dev", "", std::slice::from_ref(&claude.id)).unwrap();
+        let room = store.create_room_with(&RoomInput::new("dev", ""), std::slice::from_ref(&claude.id)).unwrap();
         assert_eq!(room.agent_ids, vec![claude.id.clone()]);
         assert!(room.has_agent(&claude.id) && !room.has_agent(&reviewer.id));
-        assert!(store.create_room_with("bad", "", &["nope".into()]).is_err());
+        assert!(store.create_room_with(&RoomInput::new("bad", ""), &["nope".into()]).is_err());
         assert_eq!(store.list_rooms().unwrap().len(), 1, "a failed create leaves no room");
 
         let room = store.add_room_agents(&room.id, std::slice::from_ref(&reviewer.id)).unwrap();
@@ -1357,6 +1451,26 @@ mod tests {
         assert_eq!(room.agent_ids, vec![reviewer.id.clone()]);
         store.delete_agent(&reviewer.id).unwrap();
         assert!(store.get_room(&room.id).unwrap().agent_ids.is_empty());
+
+        // A default agent, only while it is a member.
+        let mut input = RoomInput::new("ops", "");
+        input.default_agent_id = claude.id.clone();
+        let ops = store.create_room_with(&input, std::slice::from_ref(&claude.id)).unwrap();
+        assert_eq!(ops.default_agent_id.as_deref(), Some(claude.id.as_str()));
+        input.default_agent_id = "nope".into();
+        assert!(store.update_room(&ops.id, &input).is_err());
+        let ops = store.set_room_agents(&ops.id, &[]).unwrap();
+        assert_eq!(ops.default_agent_id, None);
+        let ops = store.set_room_agents(&ops.id, std::slice::from_ref(&claude.id)).unwrap();
+        assert_eq!(ops.default_agent_id, None, "coming back does not make it the default again");
+        // Saved before it joins (the room dialog saves members second), it counts once it has.
+        let other = store.create_agent(&AgentInput::new("other", &account.id, "", "/tmp/w")).unwrap();
+        input.default_agent_id = other.id.clone();
+        assert_eq!(store.update_room(&ops.id, &input).unwrap().default_agent_id, None);
+        let ops = store.add_room_agents(&ops.id, std::slice::from_ref(&other.id)).unwrap();
+        assert_eq!(ops.default_agent_id.as_deref(), Some(other.id.as_str()));
+        store.delete_agent(&other.id).unwrap();
+        assert_eq!(store.get_room(&ops.id).unwrap().default_agent_id, None);
 
         let dm = store.open_dm(&claude.id).unwrap();
         assert!(dm.has_agent(&claude.id) && dm.agent_ids.is_empty());
@@ -1434,13 +1548,13 @@ mod tests {
 
         // Files alone are a message; the text may be empty.
         let ids = vec![shot.attachment.id.clone(), notes.attachment.id.clone()];
-        let message = store.post_message_with(&room.id, &Author::Me, "  ", None, &ids).unwrap();
+        let message = store.post_message_with(&room.id, &Author::Me, "  ", None, &ids, None).unwrap();
         assert_eq!(message.body, "");
         assert_eq!(message.attachments, vec![shot.attachment.clone(), notes.attachment.clone()]);
         assert_eq!(store.list_messages(&room.id, None, 10).unwrap()[0].attachments.len(), 2);
         assert_eq!(store.attachments_of(&[message.id.as_str()]).unwrap().len(), 2);
         // A sent file cannot be sent again or discarded.
-        assert!(store.post_message_with(&room.id, &Author::Me, "again", None, &ids[..1]).is_err());
+        assert!(store.post_message_with(&room.id, &Author::Me, "again", None, &ids[..1], None).is_err());
         assert_eq!(store.discard_attachment(&shot.attachment.id).unwrap(), None);
         assert!(store.post_message(&room.id, &Author::Me, " ", None).is_err());
 
@@ -1453,7 +1567,14 @@ mod tests {
         // The Files page lists sent files only, newest message first.
         let later = store.stage_attachment("later.pdf", "", 9, dir).unwrap();
         let reply = store
-            .post_message_with(&room.id, &Author::Me, "", Some(&message.id), std::slice::from_ref(&later.attachment.id))
+            .post_message_with(
+                &room.id,
+                &Author::Me,
+                "",
+                Some(&message.id),
+                std::slice::from_ref(&later.attachment.id),
+                None,
+            )
             .unwrap();
         let sent = store.list_sent_files(100).unwrap();
         let names: Vec<_> = sent.iter().map(|(f, _)| f.attachment.name.as_str()).collect();
@@ -1558,6 +1679,13 @@ mod tests {
         assert_eq!(store.update_agent(&agent.id, &input).unwrap().model.as_deref(), Some("opus"));
         input.model = String::new();
         assert_eq!(store.update_agent(&agent.id, &input).unwrap().model, None);
+        // So is an effort level; blank or "default" means the account's default.
+        input.effort = "high".into();
+        assert_eq!(store.update_agent(&agent.id, &input).unwrap().effort.as_deref(), Some("high"));
+        input.effort = "Default".into();
+        assert_eq!(store.update_agent(&agent.id, &input).unwrap().effort, None);
+        input.effort = "very high!".into();
+        assert!(store.update_agent(&agent.id, &input).is_err());
     }
 
     #[test]

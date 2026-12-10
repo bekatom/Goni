@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { commands, events } from "@/bindings";
-import type { ActiveRun, Message, PermissionRequest, Room } from "@/lib/types";
+import type { ActiveRun, Message, PermissionRequest, Room, RoomForm } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
 export type View =
@@ -65,8 +65,8 @@ type AppState = {
   loadRooms: () => Promise<void>;
   selectRoom: (id: string) => void;
   setView: (view: View) => void;
-  createRoom: (name: string, topic: string, agentIds: string[]) => Promise<Room>;
-  updateRoom: (id: string, name: string, topic: string) => Promise<Room>;
+  createRoom: (room: RoomForm, agentIds: string[]) => Promise<Room>;
+  updateRoom: (id: string, room: RoomForm) => Promise<Room>;
   /** Sets which agents are in a room. */
   setRoomAgents: (id: string, agentIds: string[]) => Promise<Room>;
   /** Puts a room changed elsewhere (an agent invited, a DM opened) in place, or adds it. */
@@ -81,6 +81,8 @@ type AppState = {
     body: string,
     threadId?: string | null,
     attachmentIds?: string[],
+    /** In a DM: the effort I ask the agent to reply with; null for its own. */
+    effort?: string | null,
   ) => Promise<boolean>;
   openThread: (threadId: string) => Promise<void>;
   closeThread: () => void;
@@ -173,8 +175,8 @@ export const useApp = create<AppState>()((set, get) => ({
     set({ view });
   },
 
-  async createRoom(name, topic, agentIds) {
-    const room = await commands.createRoom(name, topic, agentIds);
+  async createRoom(form, agentIds) {
+    const room = await commands.createRoom(form, agentIds);
     rememberRoom(room.id);
     set((s) => ({
       rooms: [room, ...s.rooms].sort(byActivity),
@@ -187,8 +189,8 @@ export const useApp = create<AppState>()((set, get) => ({
     return room;
   },
 
-  async updateRoom(id, name, topic) {
-    const room = await commands.updateRoom(id, name, topic);
+  async updateRoom(id, form) {
+    const room = await commands.updateRoom(id, form);
     set((s) => ({ rooms: s.rooms.map((r) => (r.id === id ? room : r)), error: null }));
     return room;
   },
@@ -264,9 +266,9 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
-  async sendMessage(roomId, body, threadId = null, attachmentIds = []) {
+  async sendMessage(roomId, body, threadId = null, attachmentIds = [], effort = null) {
     try {
-      const message = await commands.postMessage(roomId, body, threadId, attachmentIds);
+      const message = await commands.postMessage(roomId, body, threadId, attachmentIds, effort);
       get().upsertMessage(message);
       set({ error: null });
       return true;

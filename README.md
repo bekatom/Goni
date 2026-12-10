@@ -28,7 +28,8 @@ Claude Code's own memory files are turned off for Goni's agents so facts stay wh
 
 Milestone 6, built except the signed build: polish. ⌘K (or the Search box) opens one palette for rooms, agents,
 actions and a full-text search of every message; picking a message opens its room at that message, even an old
-one. A failed reply becomes a card that says what went wrong, offers the fix (Open Accounts, Choose a fallback
+one. Start with `@` to list only agents (`@vault` finds agents whose name contains "vault") or `#` for only
+rooms. A failed reply becomes a card that says what went wrong, offers the fix (Open Accounts, Choose a fallback
 account) and Try again. When an account hits its usage limit, Accounts shows it until the limit ends, and an
 agent with a fallback account (same provider) answers with that one instead. First-run screens walk through
 account → agent → room. The signed, notarised macOS build is not done yet.
@@ -43,6 +44,17 @@ Rooms have members: choose which agents to invite when you create a room, and ch
 the room's header (or Edit room). Only members answer in a room, and only members can be handed work by other
 agents; @mentioning an agent that is not in the room invites it. Rooms from before this change start with every
 agent.
+A room can also have **instructions for agents** (up to 8,000 characters, with a count as you type) and a
+**working folder**, both in New room / Edit room. Every agent gets the room's instructions with each message there,
+on top of its own; where they disagree, the room's win. In a room with a folder, agents read and edit files there
+instead of in their own folder (created if missing; changing it starts their conversation there afresh). The
+room header shows "Instructions" and the folder's name when a room has them; click to edit. Agent instructions
+show the same count.
+A room can have a **default agent**, picked from its members in New room / Edit room ("None" by default). It
+answers your messages there that mention no one; mention someone and only they answer. In a thread, a message
+that mentions no one goes to the agent that last spoke in it, and to the default only if none has. Agents' own
+posts never start it. The composer names the default agent, and its avatar is ringed in the header. Removing it
+from the room clears the default.
 Write `@all` (first in the `@` list) to start every agent in the room at once; it invites no one new, only
 works in your own messages (an agent writing `@all` starts nobody), and no agent can be named `all`.
 
@@ -137,6 +149,13 @@ permission request for a tool that is off is turned down without asking you.
 3. **Agents → New agent**: a name (`@claude`, `@gpt`), an avatar, an account, a model, a working folder, the
    tools it may use and optional instructions. The model list comes from the account's adapter (what your plan offers); "Account
    default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.
+   **Effort** sets how long the agent reasons before answering, from the levels the account's adapter
+   offers (Claude: low, medium, high, extra high, max; ChatGPT also ultra). "Account default" leaves it to
+   the provider. Higher levels are slower and use more of your plan. If the chosen model doesn't offer the
+   level, the agent runs at the model's default instead of failing.
+   In a DM you can also pick an effort for your messages from the gauge beside the attach button. It
+   applies to the agent's replies to them, stays chosen for that DM until you switch back to Default, and is
+   shown on each message it was used for.
 4. In a room, write `@claude …`. One run per agent and room at a time; mention it again while it
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop
    button, or ⌘.
