@@ -130,11 +130,30 @@ export const commands = {
 	 *  after now); a one-off job is then done.
 	 */
 	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize>("run_schedule_now", { id }, options),
+	listArtifacts: (roomId: string, includeArchived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize[]>("list_artifacts", { roomId, includeArchived }, options),
+	getArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("get_artifact", { id }, options),
+	/**  The artifact with the content of a version (the current one when none is given). */
+	artifactContent: (id: string, version: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ArtifactContent_Serialize>("artifact_content", { id, version }, options),
+	listArtifactVersions: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtifactVersion_Serialize[]>("list_artifact_versions", { id }, options),
+	/**  An artifact I make myself, in a room (or a thread of it). */
+	createArtifact: (roomId: string, threadId: string | null, input: ArtifactInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("create_artifact", { roomId, threadId, input }, options),
+	/**  My edit or rename of an artifact still at `base_version`. */
+	updateArtifact: (id: string, baseVersion: number, changes: ArtifactChanges_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("update_artifact", { id, baseVersion, changes }, options),
+	/**  Brings back an old version as a new one. */
+	restoreArtifactVersion: (id: string, version: number, baseVersion: number, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("restore_artifact_version", { id, version, baseVersion }, options),
+	duplicateArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("duplicate_artifact", { id }, options),
+	archiveArtifact: (id: string, archived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("archive_artifact", { id, archived }, options),
+	/**
+	 *  Saves a download (an artifact's file, or a diagram as SVG or PNG; sent as base64) in Downloads
+	 *  under a new name, never over a file that is there, shows it in Finder, and returns its path.
+	 */
+	saveDownload: (name: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_download", { name, data }, options),
 };
 
 /** Events */
 export const events = {
 	accountLimitChanged: makeEvent<AccountLimitChanged, AccountLimitChanged>("account-limit-changed"),
+	artifactChanged: makeEvent<ArtifactChanged_Serialize, ArtifactChanged_Deserialize>("artifact-changed"),
 	installProgress: makeEvent<InstallProgress_Serialize, InstallProgress_Deserialize>("install-progress"),
 	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
 	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
@@ -286,6 +305,8 @@ export type AgentTools_Deserialize = {
 	handoffs?: boolean,
 	/**  Read and write Goni's shared memory. */
 	memory?: boolean,
+	/**  Create and update artifacts (documents, code, websites, diagrams) in the room. */
+	artifacts?: boolean,
 };
 
 /**  What an agent may use. Everything is on for a new agent. */
@@ -300,6 +321,8 @@ export type AgentTools_Serialize = {
 	handoffs: boolean,
 	/**  Read and write Goni's shared memory. */
 	memory: boolean,
+	/**  Create and update artifacts (documents, code, websites, diagrams) in the room. */
+	artifacts: boolean,
 };
 
 /**  An AI member of rooms, bound to one account. */
@@ -344,6 +367,206 @@ export type Agent_Serialize = {
 	color: string | null,
 	tools: AgentTools_Serialize,
 	createdAt: number,
+};
+
+/**  An artifact as it is now, without its content (see [`ArtifactContent`]). */
+export type Artifact = Artifact_Serialize | Artifact_Deserialize;
+
+/**  What happened to an artifact, for the UI. */
+export type ArtifactChange = 
+/**  `artifact.created` */
+"created" | 
+/**  Its details changed (title, description, language, filename) without a new version. */
+"updated" | 
+/**  `artifact.version.created`: new content, or an old version restored. */
+"versionCreated" | 
+/**  `artifact.archived` */
+"archived" | "unarchived";
+
+/**  An artifact was created, changed or archived. */
+export type ArtifactChanged = ArtifactChanged_Serialize | ArtifactChanged_Deserialize;
+
+/**  An artifact was created, changed or archived. */
+export type ArtifactChanged_Deserialize = {
+	artifact: Artifact_Deserialize,
+	change: ArtifactChange,
+};
+
+/**  An artifact was created, changed or archived. */
+export type ArtifactChanged_Serialize = {
+	artifact: Artifact_Serialize,
+	change: ArtifactChange,
+};
+
+/**  Changes to an artifact; what is left out stays as it is. */
+export type ArtifactChanges = ArtifactChanges_Serialize | ArtifactChanges_Deserialize;
+
+/**  Changes to an artifact; what is left out stays as it is. */
+export type ArtifactChanges_Deserialize = {
+	title?: string | null,
+	description?: string | null,
+	language?: string | null,
+	filename?: string | null,
+	/**  The complete new content; a new version is saved when it differs. */
+	content?: string | null,
+};
+
+/**  Changes to an artifact; what is left out stays as it is. */
+export type ArtifactChanges_Serialize = {
+	title: string | null,
+	description: string | null,
+	language: string | null,
+	filename: string | null,
+	/**  The complete new content; a new version is saved when it differs. */
+	content: string | null,
+};
+
+/**  An artifact with the content of one of its versions. */
+export type ArtifactContent = ArtifactContent_Serialize | ArtifactContent_Deserialize;
+
+/**  An artifact with the content of one of its versions. */
+export type ArtifactContent_Deserialize = {
+	artifact: Artifact_Deserialize,
+	version: number,
+	content: string,
+};
+
+/**  An artifact with the content of one of its versions. */
+export type ArtifactContent_Serialize = {
+	artifact: Artifact_Serialize,
+	version: number,
+	content: string,
+};
+
+/**  A new artifact, as an agent or I describe it. */
+export type ArtifactInput = ArtifactInput_Serialize | ArtifactInput_Deserialize;
+
+/**  A new artifact, as an agent or I describe it. */
+export type ArtifactInput_Deserialize = {
+	type: ArtifactKind,
+	title: string,
+	description?: string,
+	language?: string | null,
+	filename?: string | null,
+	content: string,
+};
+
+/**  A new artifact, as an agent or I describe it. */
+export type ArtifactInput_Serialize = {
+	type: ArtifactKind,
+	title: string,
+	description: string,
+	language: string | null,
+	filename: string | null,
+	content: string,
+};
+
+/**  What an artifact is, which decides how it is shown. */
+export type ArtifactKind = 
+/**  Markdown, shown as a document. */
+"document" | 
+/**  Source code in one language. */
+"code" | 
+/**  A standalone HTML page (with its CSS and JavaScript), run in a sandbox. */
+"website" | 
+/**  A Mermaid diagram. */
+"diagram";
+
+/**  What a message shows for an artifact made or changed in it. */
+export type ArtifactRef = {
+	id: string,
+	type: ArtifactKind,
+	title: string,
+	description: string,
+	/**  The version made in the message. */
+	version: number,
+};
+
+/**  One saved version of an artifact. Versions never change; restoring one adds a new version. */
+export type ArtifactVersion = ArtifactVersion_Serialize | ArtifactVersion_Deserialize;
+
+/**  One saved version of an artifact. Versions never change; restoring one adds a new version. */
+export type ArtifactVersion_Deserialize = {
+	artifactId: string,
+	version: number,
+	title: string,
+	author: Author,
+	/**  The message (an agent's reply) the version was made in. */
+	messageId?: string | null,
+	/**  Set when this version brought back an older one. */
+	restoredFrom?: number | null,
+	size: number,
+	createdAt: number,
+};
+
+/**  One saved version of an artifact. Versions never change; restoring one adds a new version. */
+export type ArtifactVersion_Serialize = {
+	artifactId: string,
+	version: number,
+	title: string,
+	author: Author,
+	/**  The message (an agent's reply) the version was made in. */
+	messageId: string | null,
+	/**  Set when this version brought back an older one. */
+	restoredFrom: number | null,
+	size: number,
+	createdAt: number,
+};
+
+/**  An artifact as it is now, without its content (see [`ArtifactContent`]). */
+export type Artifact_Deserialize = {
+	id: string,
+	type: ArtifactKind,
+	format: string,
+	title: string,
+	description: string,
+	/**  The programming language, for code. */
+	language?: string | null,
+	/**  The name to download it as. */
+	filename?: string | null,
+	roomId: string,
+	/**  The thread it was made in, if not the room's timeline. */
+	threadId?: string | null,
+	/**  The message it was made in (an agent's reply), if any. */
+	messageId?: string | null,
+	createdBy: Author,
+	updatedBy: Author,
+	currentVersion: number,
+	/**  Size of the current version, in bytes. */
+	size: number,
+	createdAt: number,
+	updatedAt: number,
+	archivedAt?: number | null,
+	/**  Extra facts for future kinds and tools; Goni does not read them. */
+	metadata: { [key in string]: string },
+};
+
+/**  An artifact as it is now, without its content (see [`ArtifactContent`]). */
+export type Artifact_Serialize = {
+	id: string,
+	type: ArtifactKind,
+	format: string,
+	title: string,
+	description: string,
+	/**  The programming language, for code. */
+	language: string | null,
+	/**  The name to download it as. */
+	filename: string | null,
+	roomId: string,
+	/**  The thread it was made in, if not the room's timeline. */
+	threadId: string | null,
+	/**  The message it was made in (an agent's reply), if any. */
+	messageId: string | null,
+	createdBy: Author,
+	updatedBy: Author,
+	currentVersion: number,
+	/**  Size of the current version, in bytes. */
+	size: number,
+	createdAt: number,
+	updatedAt: number,
+	archivedAt: number | null,
+	/**  Extra facts for future kinds and tools; Goni does not read them. */
+	metadata: { [key in string]: string },
 };
 
 /**  A file attached to a message. Its bytes stay on disk in Goni's data folder. */
@@ -552,6 +775,8 @@ export type Message_Deserialize = {
 	scheduleTitle?: string | null,
 	/**  When I pinned it to its room; `None` if it isn't pinned. */
 	pinnedAt?: number | null,
+	/**  Artifacts made or changed in this message (an agent's reply), with the version made here. */
+	artifacts: ArtifactRef[],
 };
 
 export type Message_Serialize = {
@@ -582,6 +807,8 @@ export type Message_Serialize = {
 	scheduleTitle: string | null,
 	/**  When I pinned it to its room; `None` if it isn't pinned. */
 	pinnedAt: number | null,
+	/**  Artifacts made or changed in this message (an agent's reply), with the version made here. */
+	artifacts: ArtifactRef[],
 };
 
 /**  A model an account offers, as its agent adapter lists it. */

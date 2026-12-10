@@ -166,6 +166,43 @@ const STEPS: &[&str] = &[
     CREATE INDEX messages_pinned ON messages (room_id, pinned_at) WHERE pinned_at IS NOT NULL;",
     // 12: archived rooms, with when they were archived.
     "ALTER TABLE rooms ADD COLUMN archived_at INTEGER;",
+    // 13: artifacts (documents, code, websites, diagrams) and their versions, which hold the
+    // content and never change.
+    "CREATE TABLE artifacts (
+        id               TEXT PRIMARY KEY,
+        room_id          TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        thread_id        TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        message_id       TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        kind             TEXT NOT NULL,
+        format           TEXT NOT NULL,
+        title            TEXT NOT NULL,
+        description      TEXT NOT NULL DEFAULT '',
+        language         TEXT,
+        filename         TEXT,
+        created_by_kind  TEXT NOT NULL,
+        created_by_id    TEXT,
+        updated_by_kind  TEXT NOT NULL,
+        updated_by_id    TEXT,
+        current_version  INTEGER NOT NULL,
+        metadata         TEXT NOT NULL DEFAULT '{}',
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL,
+        archived_at      INTEGER
+    ) STRICT;
+    CREATE INDEX artifacts_room ON artifacts (room_id, updated_at);
+    CREATE TABLE artifact_versions (
+        artifact_id    TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        version        INTEGER NOT NULL,
+        title          TEXT NOT NULL,
+        content        TEXT NOT NULL,
+        author_kind    TEXT NOT NULL,
+        author_id      TEXT,
+        message_id     TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        restored_from  INTEGER,
+        created_at     INTEGER NOT NULL,
+        PRIMARY KEY (artifact_id, version)
+    ) STRICT;
+    CREATE INDEX artifact_versions_message ON artifact_versions (message_id) WHERE message_id IS NOT NULL;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

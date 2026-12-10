@@ -9,8 +9,11 @@ use goni_core::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+mod artifacts;
 mod memory;
 mod migrations;
+
+pub use artifacts::ArtifactPlace;
 
 pub use memory::{MemoryFilter, MemoryInput};
 
@@ -138,9 +141,14 @@ const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.bo
     (SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id),
     (SELECT json_group_array(json_object('id', a.id, 'name', a.name, 'mime', a.mime, 'size', a.size))
      FROM (SELECT * FROM attachments WHERE message_id = m.id ORDER BY created_at, id) a),
-    m.schedule_id, m.schedule_title, m.pinned_at";
+    m.schedule_id, m.schedule_title, m.pinned_at,
+    (SELECT json_group_array(json_object('id', x.id, 'type', x.kind, 'title', x.title, 'description', x.description,
+        'version', x.version))
+     FROM (SELECT a.id, a.kind, a.title, a.description, MAX(v.version) AS version, MIN(v.created_at) AS first
+           FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id
+           WHERE v.message_id = m.id GROUP BY a.id ORDER BY first) x)";
 /// Index of the first column after [`MESSAGE_COLUMNS`].
-const AFTER_MESSAGE_COLUMNS: usize = 17;
+const AFTER_MESSAGE_COLUMNS: usize = 18;
 
 /// An agent's fields, checked and ready to save.
 struct CheckedAgent {
@@ -211,6 +219,11 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         schedule_id: row.get(14)?,
         schedule_title: row.get(15)?,
         pinned_at: row.get(16)?,
+        // A malformed list only loses the cards, never the message.
+        artifacts: row
+            .get::<_, Option<String>>(17)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
     })
 }
 

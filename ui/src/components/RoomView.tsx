@@ -1,8 +1,10 @@
 import { Archive, ArchiveRestore, Hash, MoreHorizontal, Pencil, Star, Trash2, UserPlus } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { ArtifactLibrary } from "@/components/artifacts/ArtifactLibrary";
+import { ArtifactPanel } from "@/components/artifacts/ArtifactPanel";
 import { Composer } from "@/components/Composer";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { MessageList } from "@/components/MessageList";
@@ -14,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useArtifacts } from "@/state/artifacts";
 import { useFavorites } from "@/state/favorites";
 import { useWorkspace } from "@/state/workspace";
 
@@ -27,6 +30,13 @@ export function RoomView({ room }: { room: Room }) {
   const archived = room.archivedAt !== null;
   const threadOpen = useApp((s) => s.openThreadId !== null);
   const title = dmAgentName ? `@${dmAgentName}` : `#${room.name}`;
+  const showLibrary = useArtifacts((s) => s.library[room.id] ?? false);
+
+  useEffect(() => {
+    void useArtifacts.getState().load(room.id);
+    // The panel belongs to this room: leaving it closes the panel.
+    return () => useArtifacts.getState().close();
+  }, [room.id]);
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -40,7 +50,7 @@ export function RoomView({ room }: { room: Room }) {
           ) : (
             <Hash className="size-4 text-muted-foreground" aria-hidden />
           )}
-          <h1 className="truncate text-[14px] font-semibold">{dmAgentName ?? room.name}</h1>
+          <h1 className="max-w-56 shrink-0 truncate text-[14px] font-semibold">{dmAgentName ?? room.name}</h1>
           {room.dmAgentId && <AgentStatusDot agentId={room.dmAgentId} />}
           <FavoriteButton room={room} name={dmAgentName ? `@${dmAgentName}` : `#${room.name}`} />
           {dmAgentName && (
@@ -54,6 +64,7 @@ export function RoomView({ room }: { room: Room }) {
             </p>
           )}
           <div className="ml-auto flex items-center gap-1">
+            <RoomTabs room={room} />
             <PinnedMessages roomId={room.id} />
             {!dmAgentName && <RoomMembers room={room} onManage={() => setEditing(true)} />}
             <DropdownMenu.Root>
@@ -93,18 +104,55 @@ export function RoomView({ room }: { room: Room }) {
           </div>
         </header>
 
-        <MessageList room={room} />
-        {archived ? (
-          <ArchivedNotice room={room} />
+        {showLibrary ? (
+          <ArtifactLibrary room={room} />
         ) : (
-          <Composer roomId={room.id} roomName={room.name} dmAgentName={dmAgentName} />
+          <>
+            <MessageList room={room} />
+            {archived ? (
+              <ArchivedNotice room={room} />
+            ) : (
+              <Composer roomId={room.id} roomName={room.name} dmAgentName={dmAgentName} />
+            )}
+          </>
         )}
 
         <RoomDialog open={editing} onOpenChange={setEditing} room={room} />
         <ConfirmDeleteDialog open={deleting} onOpenChange={setDeleting} room={room} />
       </section>
-      {threadOpen && <ThreadPanel room={room} dmAgentName={dmAgentName} />}
+      {threadOpen && !showLibrary && <ThreadPanel room={room} dmAgentName={dmAgentName} />}
+      <ArtifactPanel />
       <SelectionToolbar />
+    </div>
+  );
+}
+
+/** Switches the room between its messages and its artifact library. */
+function RoomTabs({ room }: { room: Room }) {
+  const showLibrary = useArtifacts((s) => s.library[room.id] ?? false);
+  const count = useArtifacts((s) => s.byRoom[room.id]?.filter((a) => a.archivedAt === null).length ?? 0);
+  const tab = (library: boolean, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={showLibrary === library}
+      onClick={() => useArtifacts.getState().showLibrary(room.id, library)}
+      className={cn(
+        "h-6 whitespace-nowrap rounded px-2 text-[12px] font-medium text-muted-foreground hover:text-foreground",
+        showLibrary === library && "bg-background text-foreground shadow-sm",
+      )}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div
+      role="tablist"
+      aria-label="Room views"
+      className="mr-1 flex items-center gap-px rounded-md bg-muted p-0.5"
+    >
+      {tab(false, "Messages")}
+      {tab(true, count > 0 ? `Artifacts ${count}` : "Artifacts")}
     </div>
   );
 }

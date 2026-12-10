@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod artifacts;
 mod attachments;
 mod commands;
 mod error;
@@ -95,6 +96,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             schedules::update_schedule,
             schedules::delete_schedule,
             schedules::run_schedule_now,
+            artifacts::list_artifacts,
+            artifacts::get_artifact,
+            artifacts::artifact_content,
+            artifacts::list_artifact_versions,
+            artifacts::create_artifact,
+            artifacts::update_artifact,
+            artifacts::restore_artifact_version,
+            artifacts::duplicate_artifact,
+            artifacts::archive_artifact,
+            artifacts::save_download,
         ])
         .events(collect_events![
             events::MessageChanged,
@@ -108,6 +119,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::AccountLimitChanged,
             events::RoomChanged,
             events::SchedulesChanged,
+            artifacts::ArtifactChanged,
         ])
 }
 
@@ -132,6 +144,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
+        // Websites run on an origin of their own: no cookies, storage or IPC of the app's.
+        .register_asynchronous_uri_scheme_protocol(artifacts::SCHEME, |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(artifacts::serve_website(&app, &request).await);
+            });
+        })
         .setup(move |app| {
             builder.mount_events(app);
             let data_dir = app.path().app_data_dir()?;

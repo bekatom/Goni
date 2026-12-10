@@ -3,10 +3,12 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+mod artifact;
 mod attach;
 mod errors;
 mod memory;
 mod schedule;
+pub use artifact::*;
 pub use attach::*;
 pub use errors::*;
 pub use memory::*;
@@ -142,6 +144,8 @@ pub struct Message {
     /// When I pinned it to its room; `None` if it isn't pinned.
     #[specta(type = Option<specta_typescript::Number>)]
     pub pinned_at: Option<TimestampMs>,
+    /// Artifacts made or changed in this message (an agent's reply), with the version made here.
+    pub artifacts: Vec<ArtifactRef>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under

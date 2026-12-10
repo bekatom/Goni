@@ -25,7 +25,7 @@ import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useWorkspace } from "@/state/workspace";
 
-function openLink(url: string) {
+export function openLink(url: string) {
   commands.openMessageLink(url).catch((e) => useApp.getState().setError(errorMessage(e)));
 }
 

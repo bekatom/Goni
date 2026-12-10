@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Longest request line: a message body is at most 20 000 characters.
-const MAX_LINE: u64 = 256 * 1024;
+/// Longest request or reply line: an artifact is at most 1 MB, which JSON escaping can double.
+const MAX_LINE: u64 = 4 * 1024 * 1024;
 
 /// A tool call from an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +33,35 @@ pub enum Call {
     MemoryUpdate { id: String, text: String, tags: Option<Vec<String>> },
     /// Delete a memory.
     MemoryForget { id: String },
+    /// A new artifact in the room.
+    ArtifactCreate {
+        title: String,
+        description: Option<String>,
+        #[serde(rename = "type")]
+        kind: String,
+        format: Option<String>,
+        language: Option<String>,
+        filename: Option<String>,
+        content: String,
+    },
+    /// Changes to an artifact that is still at `base_version`.
+    ArtifactUpdate {
+        id: String,
+        base_version: u32,
+        title: Option<String>,
+        description: Option<String>,
+        language: Option<String>,
+        filename: Option<String>,
+        content: Option<String>,
+    },
+    /// An artifact's content (the current version, or `version`).
+    ArtifactGet { id: String, version: Option<u32> },
+    /// The room's artifacts, optionally of one type or matching words in the title.
+    ArtifactList {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        query: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

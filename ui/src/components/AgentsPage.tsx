@@ -431,7 +431,14 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
   );
 }
 
-const ALL_TOOLS: AgentTools = { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true };
+const ALL_TOOLS: AgentTools = {
+  editFiles: true,
+  runCommands: true,
+  web: true,
+  handoffs: true,
+  memory: true,
+  artifacts: true,
+};
 
 const TOOL_SWITCHES: { key: keyof AgentTools; label: string; hint: string }[] = [
   { key: "editFiles", label: "Edit files", hint: "Create, change and delete files in its folder" },
@@ -439,6 +446,7 @@ const TOOL_SWITCHES: { key: keyof AgentTools; label: string; hint: string }[] = 
   { key: "web", label: "Web", hint: "Search and read web pages" },
   { key: "handoffs", label: "Hand-offs", hint: "Post in the room and start other agents" },
   { key: "memory", label: "Shared memory", hint: "Read and suggest memories" },
+  { key: "artifacts", label: "Artifacts", hint: "Create and update documents, code, websites and diagrams" },
 ];
 
 /** What the agent may use. Tools that are off are refused even if the agent tries them. */

@@ -7,7 +7,7 @@ use tauri_specta::Event;
 
 use crate::events::MessageChanged;
 use crate::state::{AppState, with_store};
-use crate::{memory, runner};
+use crate::{artifacts, memory, runner};
 
 const READ_DEFAULT: u32 = 20;
 const READ_MAX: u32 = 50;
@@ -26,6 +26,16 @@ impl RoomHost for RoomTools {
             Call::MemoryAdd { text, scope, tags } => memory::add(&self.app, &session, text, scope, tags).await,
             Call::MemoryUpdate { id, text, tags } => memory::change(&self.app, &session, id, Some(text), tags).await,
             Call::MemoryForget { id } => memory::change(&self.app, &session, id, None, None).await,
+            Call::ArtifactCreate { title, description, kind, format, language, filename, content } => {
+                let args = artifacts::CreateArgs { title, description, kind, format, language, filename, content };
+                artifacts::agent_create(&self.app, &session, args).await
+            }
+            Call::ArtifactUpdate { id, base_version, title, description, language, filename, content } => {
+                let changes = goni_core::ArtifactChanges { title, description, language, filename, content };
+                artifacts::agent_update(&self.app, &session, artifacts::UpdateArgs { id, base_version, changes }).await
+            }
+            Call::ArtifactGet { id, version } => artifacts::agent_get(&self.app, &session, id, version).await,
+            Call::ArtifactList { kind, query } => artifacts::agent_list(&self.app, &session, kind, query).await,
         }
     }
 }

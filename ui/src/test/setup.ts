@@ -11,6 +11,9 @@ class ResizeObserverStub {
 globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
 Element.prototype.scrollTo ??= () => {};
 Element.prototype.scrollIntoView ??= () => {};
+// CodeMirror measures text through ranges, which jsdom does not lay out either.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
 
 // jsdom lays nothing out, so every element measures 0×0 and the virtual list would render no rows.
 // Give elements a window-sized box so rows render as they would in the app.

@@ -16,11 +16,12 @@ pub use server::RoomServer;
 pub const ADDR_ENV: &str = "GONI_ROOM_ADDR";
 /// The session's token, in the MCP server's environment.
 pub const TOKEN_ENV: &str = "GONI_ROOM_TOKEN";
-/// Which groups of tools to offer: a comma-separated list of [`ROOM_TOOLS`] and
-/// [`MEMORY_TOOLS`]. Unset offers both.
+/// Which groups of tools to offer: a comma-separated list of [`ROOM_TOOLS`], [`MEMORY_TOOLS`]
+/// and [`ARTIFACT_TOOLS`]. Unset offers all.
 pub const TOOLS_ENV: &str = "GONI_TOOLS";
 pub const ROOM_TOOLS: &str = "room";
 pub const MEMORY_TOOLS: &str = "memory";
+pub const ARTIFACT_TOOLS: &str = "artifacts";
 /// The MCP server's name as agents see it: tools show up as `room_post` on server `goni`.
 pub const SERVER_NAME: &str = "goni";
 
@@ -41,7 +42,7 @@ pub async fn serve_stdio_from_env() -> Result<(), McpError> {
     let groups = std::env::var(TOOLS_ENV).ok();
     let has = |group: &str| groups.as_deref().is_none_or(|list| list.split(',').any(|g| g.trim() == group));
     let running = RoomServer::new(addr, token)
-        .with_groups(has(ROOM_TOOLS), has(MEMORY_TOOLS))
+        .with_groups(has(ROOM_TOOLS), has(MEMORY_TOOLS), has(ARTIFACT_TOOLS))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| McpError::Serve(e.to_string()))?;

@@ -33,6 +33,8 @@ impl RoomHost for Recorder {
             Call::MemoryAdd { .. } | Call::MemoryUpdate { .. } | Call::MemoryForget { .. } => {
                 "Saved as a suggestion for the person to approve.".to_owned()
             }
+            Call::ArtifactCreate { .. } | Call::ArtifactUpdate { .. } => "Saved the artifact.".to_owned(),
+            Call::ArtifactGet { .. } | Call::ArtifactList { .. } => "No artifacts in this room.".to_owned(),
         };
         if let Ok(mut calls) = self.0.lock() {
             calls.push(call);

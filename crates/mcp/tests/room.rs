@@ -22,6 +22,10 @@ impl RoomHost for FakeApp {
             Call::MemorySearch { query, .. } => Ok(format!("found {query}")),
             Call::MemoryAdd { .. } => Ok("Suggested.".to_owned()),
             Call::MemoryUpdate { id, .. } | Call::MemoryForget { id } => Ok(format!("changed {id}")),
+            Call::ArtifactCreate { title, kind, .. } => Ok(format!("created {kind} {title}")),
+            Call::ArtifactUpdate { id, base_version, .. } => Ok(format!("updated {id} from {base_version}")),
+            Call::ArtifactGet { id, .. } => Ok(format!("content of {id}")),
+            Call::ArtifactList { .. } => Ok("no artifacts".to_owned()),
         };
         if let Ok(mut calls) = self.calls.lock() {
             calls.push((session, call));
@@ -74,7 +78,19 @@ async fn tools_reach_the_app_as_their_own_session() {
     names.sort();
     assert_eq!(
         names,
-        ["memory_add", "memory_forget", "memory_search", "memory_update", "room_members", "room_post", "room_read"]
+        [
+            "artifact_create",
+            "artifact_get",
+            "artifact_list",
+            "artifact_update",
+            "memory_add",
+            "memory_forget",
+            "memory_search",
+            "memory_update",
+            "room_members",
+            "room_post",
+            "room_read"
+        ]
     );
 
     assert_eq!(
@@ -93,7 +109,28 @@ async fn tools_reach_the_app_as_their_own_session() {
     assert_eq!(tool(&client, "memory_add", add).await, (true, "Suggested.".into()));
     assert_eq!(tool(&client, "memory_forget", json!({ "id": "m1" })).await, (true, "changed m1".into()));
 
+    let create = json!({ "title": "Plan", "type": "document", "content": "# Plan" });
+    assert_eq!(tool(&client, "artifact_create", create).await, (true, "created document Plan".into()));
+    let update = json!({ "id": "x1", "base_version": 2, "content": "# Plan v3" });
+    assert_eq!(tool(&client, "artifact_update", update).await, (true, "updated x1 from 2".into()));
+    // An update must say which version it starts from.
+    assert!(!tool(&client, "artifact_update", json!({ "id": "x1", "content": "x" })).await.0);
+    assert_eq!(tool(&client, "artifact_get", json!({ "id": "x1" })).await, (true, "content of x1".into()));
+    assert_eq!(tool(&client, "artifact_list", json!({})).await, (true, "no artifacts".into()));
+
     let calls = app.calls.lock().unwrap().clone();
+    assert!(calls.contains(&(
+        Session::new("a1", "r1", None),
+        Call::ArtifactCreate {
+            title: "Plan".into(),
+            description: None,
+            kind: "document".into(),
+            format: None,
+            language: None,
+            filename: None,
+            content: "# Plan".into()
+        }
+    )));
     assert!(calls.contains(&(
         Session::new("a1", "r1", None),
         Call::MemoryAdd { text: "Uses pnpm".into(), scope: Some("room".into()), tags: Some(vec!["goni".into()]) }
@@ -150,7 +187,7 @@ async fn tool_groups_that_are_off_are_not_offered() {
     let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
     let token = bridge.token(Session::new("a1", "r1", None));
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, true);
+    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, true, false);
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;

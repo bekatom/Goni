@@ -14,6 +14,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
 import { subscribeToBackend, useApp } from "@/state/app";
+import { subscribeToArtifacts } from "@/state/artifacts";
 import { subscribeToMemory } from "@/state/memory";
 import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
@@ -51,6 +52,7 @@ export function App() {
       subscribeToMemory(),
       subscribeToSchedules(),
       subscribeToPins(),
+      subscribeToArtifacts(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());

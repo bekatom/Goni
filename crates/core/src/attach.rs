@@ -157,11 +157,13 @@ pub struct AgentTools {
     pub handoffs: bool,
     /// Read and write Goni's shared memory.
     pub memory: bool,
+    /// Create and update artifacts (documents, code, websites, diagrams) in the room.
+    pub artifacts: bool,
 }
 
 impl Default for AgentTools {
     fn default() -> Self {
-        Self { edit_files: true, run_commands: true, web: true, handoffs: true, memory: true }
+        Self { edit_files: true, run_commands: true, web: true, handoffs: true, memory: true, artifacts: true }
     }
 }
 

@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,6 +15,7 @@ import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
   Account,
   Agent,
+  Artifact,
   Attachment,
   Memory,
   Message,
@@ -22,10 +24,23 @@ import type {
   Schedule,
 } from "@/lib/types";
 import { agentStatus, useApp } from "@/state/app";
+import { useArtifacts } from "@/state/artifacts";
 import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useSchedules } from "@/state/schedules";
 import { useWorkspace } from "@/state/workspace";
+
+// Mermaid needs a real browser to lay out; the tests only check what Goni does with its SVG.
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    parse: vi.fn(async (source: string) => {
+      if (source.includes("oops")) throw new Error("Parse error on line 2: unexpected oops");
+      return true;
+    }),
+    render: vi.fn(async () => ({ svg: '<svg viewBox="0 0 120 40" width="100%"><text>A</text></svg>' })),
+  },
+}));
 
 type Backend = {
   rooms: Room[];
@@ -44,6 +59,8 @@ type Backend = {
   schedules: Schedule[];
   /** Ids of sent files no longer on disk. */
   missing: string[];
+  /** Artifacts with every version's content, oldest first. */
+  artifacts: { artifact: Artifact; versions: string[] }[];
 };
 
 /** The agent the mock saves from the dialog's form. */
@@ -56,7 +73,15 @@ const fromForm = (f: AgentForm_Deserialize) => ({
   fallbackAccountId: f.fallbackAccountId || null,
   avatar: f.avatar || null,
   color: f.color || null,
-  tools: { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true, ...f.tools },
+  tools: {
+    editFiles: true,
+    runCommands: true,
+    web: true,
+    handoffs: true,
+    memory: true,
+    artifacts: true,
+    ...f.tools,
+  },
 });
 
 /** A small in-memory stand-in for the Rust commands. */
@@ -75,7 +100,20 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     staged: [],
     schedules: [],
     missing: [],
+    artifacts: [],
     ...seed,
+  };
+  const findArtifact = (artifactId: unknown) => {
+    const found = db.artifacts.find((x) => x.artifact.id === artifactId);
+    if (!found) throw { kind: "notFound", message: "No such artifact" };
+    return found;
+  };
+  const newVersion = (entry: Backend["artifacts"][number], content: string) => {
+    entry.versions.push(content);
+    entry.artifact.currentVersion = entry.versions.length;
+    entry.artifact.updatedBy = { kind: "me" };
+    entry.artifact.updatedAt = Date.now();
+    entry.artifact.size = content.length;
   };
   let seq = 0;
   const id = () => `id-${String(++seq).padStart(4, "0")}`;
@@ -97,6 +135,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    artifacts: [],
   });
 
   mockIPC(
@@ -416,6 +455,73 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "export_memories":
           return `/Users/me/Downloads/goni-memory-2026-12-09.${a.format === "json" ? "json" : "md"}`;
+        case "list_artifacts":
+          return structuredClone(
+            db.artifacts
+              .map((x) => x.artifact)
+              .filter((x) => x.roomId === a.roomId && (a.includeArchived || x.archivedAt === null)),
+          );
+        case "get_artifact":
+          return structuredClone(findArtifact(a.id).artifact);
+        case "artifact_content": {
+          const entry = findArtifact(a.id);
+          const version = (a.version as number | null) ?? entry.artifact.currentVersion;
+          return structuredClone({ artifact: entry.artifact, version, content: entry.versions[version - 1] });
+        }
+        case "list_artifact_versions": {
+          const entry = findArtifact(a.id);
+          return entry.versions
+            .map((content, i) => ({
+              artifactId: entry.artifact.id,
+              version: i + 1,
+              title: entry.artifact.title,
+              author: i === 0 ? entry.artifact.createdBy : { kind: "me" },
+              messageId: null,
+              restoredFrom: null,
+              size: content.length,
+              createdAt: 1000 + i,
+            }))
+            .reverse();
+        }
+        case "update_artifact": {
+          const entry = findArtifact(a.id);
+          if (a.baseVersion !== entry.artifact.currentVersion)
+            throw {
+              kind: "invalid",
+              message: `This artifact changed since version ${a.baseVersion}. Read the current version and apply your change to it.`,
+            };
+          const changes = a.changes as { title?: string; content?: string };
+          if (changes.title) entry.artifact.title = changes.title;
+          if (changes.content !== undefined && changes.content !== entry.versions.at(-1))
+            newVersion(entry, changes.content);
+          return structuredClone(entry.artifact);
+        }
+        case "restore_artifact_version": {
+          const entry = findArtifact(a.id);
+          newVersion(entry, entry.versions[Number(a.version) - 1] ?? "");
+          return structuredClone(entry.artifact);
+        }
+        case "duplicate_artifact": {
+          const entry = findArtifact(a.id);
+          const copy = {
+            artifact: {
+              ...structuredClone(entry.artifact),
+              id: id(),
+              title: `${entry.artifact.title} (copy)`,
+              currentVersion: 1,
+            },
+            versions: [entry.versions.at(-1) ?? ""],
+          };
+          db.artifacts.push(copy);
+          return structuredClone(copy.artifact);
+        }
+        case "archive_artifact": {
+          const entry = findArtifact(a.id);
+          entry.artifact.archivedAt = a.archived ? Date.now() : null;
+          return structuredClone(entry.artifact);
+        }
+        case "save_download":
+          return `/Users/me/Downloads/${a.name}`;
         default:
           throw new Error(`unexpected command ${cmd}`);
       }
@@ -461,7 +567,7 @@ const agent = (id: string, name: string): Agent => ({
   fallbackAccountId: null,
   avatar: null,
   color: null,
-  tools: { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true },
+  tools: { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true, artifacts: true },
   createdAt: 1,
 });
 
@@ -602,6 +708,7 @@ describe("agents in rooms", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      artifacts: [],
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -678,6 +785,7 @@ describe("agents in rooms", () => {
         scheduleId: null,
         scheduleTitle: null,
         pinnedAt: null,
+        artifacts: [],
       } satisfies Message),
     );
     const card = await screen.findByRole("region", { name: "Reply failed" });
@@ -708,6 +816,7 @@ describe("error cards and usage limits", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    artifacts: [],
     ...extra,
   });
 
@@ -806,6 +915,7 @@ describe("threads", () => {
         scheduleId: null,
         scheduleTitle: null,
         pinnedAt: null,
+        artifacts: [],
       } satisfies Message),
     );
     expect(await within(panel).findByText("Here is a draft.")).toBeTruthy();
@@ -880,6 +990,7 @@ describe("search and the command palette", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    artifacts: [],
   });
 
   async function openPalette(user: ReturnType<typeof userEvent.setup>) {
@@ -1056,6 +1167,7 @@ describe("hand-offs", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      artifacts: [],
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
     await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));
@@ -1671,6 +1783,7 @@ describe("scheduled replies", () => {
       scheduleId: "s1",
       scheduleTitle: "Morning PR review",
       pinnedAt: null,
+      artifacts: [],
     };
     mockBackend({
       accounts: [account],
@@ -1731,6 +1844,7 @@ describe("deleting messages", () => {
       scheduleId: null,
       scheduleTitle: null,
       pinnedAt: null,
+      artifacts: [],
     };
     await act(() => emit("message-changed", writing));
     await screen.findByText("Working on it");
@@ -1962,6 +2076,7 @@ describe("files", () => {
     scheduleId: null,
     scheduleTitle: null,
     pinnedAt: null,
+    artifacts: [],
   });
 
   it("sorts files by type", () => {
@@ -2197,5 +2312,239 @@ describe("archived rooms", () => {
     await waitFor(() => expect(within(nav).getByRole("button", { name: "launch" })).toBeTruthy());
     expect(db.rooms[0]?.archivedAt).toBeNull();
     expect(await screen.findByRole("heading", { name: "No archived rooms" })).toBeTruthy();
+  });
+});
+
+describe("artifacts", () => {
+  const room: Room = {
+    id: "r1",
+    name: "launch",
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+    agentIds: ["a1"],
+    archivedAt: null,
+  };
+  const artifact = (
+    id: string,
+    type: Artifact["type"],
+    title: string,
+    extra: Partial<Artifact> = {},
+  ): Artifact => ({
+    id,
+    type,
+    format: { document: "markdown", code: "text", website: "html", diagram: "mermaid" }[type],
+    title,
+    description: "",
+    language: type === "code" ? "python" : null,
+    filename: null,
+    roomId: "r1",
+    threadId: null,
+    messageId: "m1",
+    createdBy: { kind: "agent", id: "a1" },
+    updatedBy: { kind: "agent", id: "a1" },
+    currentVersion: 1,
+    size: 10,
+    createdAt: 1000,
+    updatedAt: 1000,
+    archivedAt: null,
+    metadata: {},
+    ...extra,
+  });
+  const reply: Message = {
+    id: "m1",
+    roomId: "r1",
+    author: { kind: "agent", id: "a1" },
+    body: "Here is the plan.",
+    createdAt: 1000,
+    status: "complete",
+    steps: [],
+    error: null,
+    hops: 0,
+    errorAction: null,
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    attachments: [],
+    scheduleId: null,
+    scheduleTitle: null,
+    pinnedAt: null,
+    artifacts: [{ id: "x1", type: "document", title: "Launch plan", description: "The Q4 plan", version: 2 }],
+  };
+
+  function setup(artifacts: Backend["artifacts"]) {
+    useArtifacts.setState({ byRoom: {}, open: null, fullscreen: false, library: {}, changes: {} });
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude")],
+      rooms: [room],
+      messages: [reply],
+      artifacts,
+    });
+    useApp.setState({ selectedRoomId: "r1" });
+    return db;
+  }
+
+  it("opens a reply's artifact card in the panel, rendered and as source", async () => {
+    const db = setup([
+      {
+        artifact: artifact("x1", "document", "Launch plan", { currentVersion: 2 }),
+        versions: ["# Old", "# Launch\n\n**Ship** it"],
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByRole("button", { name: "Open artifact Launch plan" });
+    expect(card.textContent).toMatch(/Document · Version 2 · The Q4 plan/);
+    await user.click(card);
+
+    const panel = await screen.findByRole("complementary", { name: "Artifact: Launch plan" });
+    expect(await within(panel).findByRole("heading", { name: "Launch" })).toBeTruthy();
+    expect(within(panel).getByText("Ship").tagName).toBe("STRONG");
+    expect(within(panel).getByText("v2")).toBeTruthy();
+
+    await user.click(within(panel).getByRole("tab", { name: "Source" }));
+    await waitFor(() => expect(panel.querySelector(".cm-content")?.textContent).toContain("**Ship** it"));
+
+    await user.click(within(panel).getByRole("button", { name: "Download Launch-plan.md" }));
+    const download = db.calls.find((c) => c.cmd === "save_download");
+    expect(download?.args.name).toBe("Launch-plan.md");
+    expect(atob(String(download?.args.data))).toBe("# Launch\n\n**Ship** it");
+
+    await user.click(within(panel).getByRole("button", { name: "Close artifact" }));
+    expect(screen.queryByRole("complementary", { name: /^Artifact/ })).toBeNull();
+  });
+
+  it("runs websites on their own origin in a sandbox without access to Goni", async () => {
+    setup([{ artifact: artifact("x2", "website", "Calculator"), versions: ["<h1>Calc</h1>"] }]);
+    render(<App />);
+    act(() => useArtifacts.getState().openArtifact("x2"));
+    const frame = await waitFor(() => {
+      const found = document.querySelector("iframe");
+      if (!found) throw new Error("no iframe yet");
+      return found;
+    });
+    expect(frame.title).toBe("Calculator");
+    expect(frame.tagName).toBe("IFRAME");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms allow-modals");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(frame.getAttribute("src")).toBe("goni-artifact://localhost/x2/1");
+    expect(frame.getAttribute("srcdoc")).toBeNull();
+  });
+
+  it("draws diagrams as an image and explains errors", async () => {
+    setup([
+      { artifact: artifact("x3", "diagram", "Flow"), versions: ["flowchart LR\n  A --> B"] },
+      { artifact: artifact("x4", "diagram", "Broken"), versions: ["flowchart LR\n  oops"] },
+    ]);
+    render(<App />);
+    act(() => useArtifacts.getState().openArtifact("x3"));
+    const image = (await screen.findByRole("img", { name: "Flow" })) as HTMLImageElement;
+    expect(image.src.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    // Sized from its viewBox, so it draws the same in the panel and in a PNG.
+    expect(atob(image.src.split(",")[1] ?? "")).toContain('width="120" height="40"');
+
+    act(() => useArtifacts.getState().openArtifact("x4"));
+    expect(await screen.findByText("This diagram has an error and cannot be drawn.")).toBeTruthy();
+    expect(screen.getByText(/unexpected oops/)).toBeTruthy();
+  });
+
+  it("saves an edit against the version it started from and keeps it on a conflict", async () => {
+    const db = setup([{ artifact: artifact("x5", "code", "fetch users"), versions: ["print(1)"] }]);
+    render(<App />);
+    act(() => useArtifacts.getState().openArtifact("x5", null, "edit"));
+    const panel = await screen.findByRole("complementary", { name: "Artifact: fetch users" });
+    const save = await within(panel).findByRole("button", { name: "Save version" });
+    expect(save).toHaveProperty("disabled", true);
+
+    // An agent saves version 2 while I edit version 1: my save must not overwrite it.
+    db.artifacts[0]?.versions.push("print(2)");
+    if (db.artifacts[0]) db.artifacts[0].artifact.currentVersion = 2;
+    const editor = panel.querySelector(".cm-content") as HTMLElement;
+    await waitFor(() => expect(editor.textContent).toBe("print(1)"));
+    act(() => {
+      const view = EditorView.findFromDOM(editor);
+      view?.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "print(3)" } });
+    });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    fireEvent.click(save);
+    expect(await within(panel).findByText(/while you were editing/)).toBeTruthy();
+    const update = db.calls.find((c) => c.cmd === "update_artifact");
+    expect(update?.args).toMatchObject({ id: "x5", baseVersion: 1, changes: { content: "print(3)" } });
+    expect(db.artifacts[0]?.versions).toEqual(["print(1)", "print(2)"]);
+  });
+
+  it("lists versions and restores one as a new version", async () => {
+    const db = setup([
+      { artifact: artifact("x6", "document", "Notes", { currentVersion: 2 }), versions: ["first", "second"] },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useArtifacts.getState().openArtifact("x6", null, "history"));
+    const versions = await screen.findByRole("list", { name: "Versions" });
+    await waitFor(() => expect(within(versions).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(versions).getAllByRole("listitem")[0]?.textContent).toMatch(/v2You.*Current/);
+    expect(within(versions).getAllByRole("listitem")[1]?.textContent).toMatch(/v1@claude/);
+
+    await user.click(within(versions).getByRole("button", { name: "Restore version 1" }));
+    await waitFor(() => expect(db.artifacts[0]?.versions).toEqual(["first", "second", "first"]));
+    expect(db.calls.find((c) => c.cmd === "restore_artifact_version")?.args).toEqual({
+      id: "x6",
+      version: 1,
+      baseVersion: 2,
+    });
+    expect(useApp.getState().notice).toBe("Restored version 1 as version 3");
+  });
+
+  it("shows the room's library with search, filters and actions", async () => {
+    const db = setup([
+      { artifact: artifact("x1", "document", "Launch plan", { updatedAt: 3000 }), versions: ["# Plan"] },
+      { artifact: artifact("x2", "code", "fetch users", { updatedAt: 2000 }), versions: ["print(1)"] },
+      { artifact: artifact("x3", "diagram", "Old flow", { archivedAt: 5 }), versions: ["flowchart LR"] },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: "Artifacts 2" }));
+    const list = await screen.findByRole("list", { name: "Artifacts" });
+    const titles = () =>
+      within(list)
+        .queryAllByRole("button", { name: /^Open artifact/ })
+        .map((b) => b.getAttribute("aria-label"));
+    await waitFor(() => expect(titles()).toEqual(["Open artifact Launch plan", "Open artifact fetch users"]));
+    expect(screen.queryByLabelText("Message #launch")).toBeNull();
+
+    await user.type(screen.getByLabelText("Search artifacts"), "fetch");
+    await waitFor(() => expect(titles()).toEqual(["Open artifact fetch users"]));
+    await user.clear(screen.getByLabelText("Search artifacts"));
+    await user.selectOptions(screen.getByLabelText("Type"), "document");
+    await waitFor(() => expect(titles()).toEqual(["Open artifact Launch plan"]));
+    await user.selectOptions(screen.getByLabelText("Type"), "all");
+    await user.selectOptions(screen.getByLabelText("Sort"), "title");
+    await waitFor(() => expect(titles()).toEqual(["Open artifact fetch users", "Open artifact Launch plan"]));
+
+    await user.click(screen.getByRole("button", { name: "Options for fetch users" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Archive/ }));
+    await waitFor(() => expect(db.artifacts[1]?.artifact.archivedAt).not.toBeNull());
+    await waitFor(() => expect(titles()).toEqual(["Open artifact Launch plan"]));
+    await user.click(screen.getByLabelText(/^Archived/));
+    await waitFor(() => expect(titles()).toEqual(["Open artifact fetch users", "Open artifact Old flow"]));
+
+    await user.click(screen.getByRole("tab", { name: "Messages" }));
+    expect(await screen.findByLabelText("Message #launch")).toBeTruthy();
+  });
+
+  it("keeps cards and lists current from artifact events", async () => {
+    setup([{ artifact: artifact("x1", "document", "Launch plan"), versions: ["# Plan"] }]);
+    render(<App />);
+    await screen.findByRole("tab", { name: "Artifacts 1" });
+    await act(() =>
+      emit("artifact-changed", {
+        artifact: artifact("x9", "code", "New script", { updatedAt: 9000 }),
+        change: "created",
+      }),
+    );
+    expect(await screen.findByRole("tab", { name: "Artifacts 2" })).toBeTruthy();
+    expect(useArtifacts.getState().byRoom.r1?.map((a) => a.id)).toEqual(["x9", "x1"]);
   });
 });

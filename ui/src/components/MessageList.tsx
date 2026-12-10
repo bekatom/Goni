@@ -14,6 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { commands } from "@/bindings";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { MessageAttachments } from "@/components/Attachments";
+import { ArtifactCards } from "@/components/artifacts/ArtifactCard";
 import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { Button } from "@/components/ui/button";
@@ -301,6 +302,7 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
           {isAgent && <Steps steps={message.steps} streaming={message.status === "streaming"} />}
           {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
           <MessageAttachments attachments={message.attachments} />
+          <ArtifactCards artifacts={message.artifacts} />
           {isAgent && <PermissionCards messageId={message.id} />}
           {isAgent && <MessageFooter message={message} />}
           {!inThread && message.replyCount > 0 && (

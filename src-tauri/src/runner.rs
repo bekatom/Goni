@@ -91,6 +91,10 @@ struct ActiveRunState {
     /// Mentioned again while running: run once more with the new messages when this one ends,
     /// at these hops (the lowest of the mentions, so my own mention resets the chain).
     again: Option<u32>,
+    /// Artifacts this run made or changed, shown on its reply while it streams.
+    artifacts: Vec<goni_core::ArtifactRef>,
+    /// Artifact creates, updates and restores so far, capped per run.
+    artifact_writes: u32,
 }
 
 impl Runs {
@@ -131,7 +135,10 @@ impl Runs {
             run.jobs.extend(jobs);
             return false;
         }
-        inner.active.insert(key, ActiveRunState { message_id: None, jobs, hops, again: None });
+        inner.active.insert(
+            key,
+            ActiveRunState { message_id: None, jobs, hops, again: None, artifacts: Vec::new(), artifact_writes: 0 },
+        );
         true
     }
 
@@ -169,6 +176,41 @@ impl Runs {
             run.again = None;
             run.jobs.clear();
         }
+    }
+
+    /// Counts an artifact write by the run going in (agent, conversation). False when there is no
+    /// such run or it has used up its writes.
+    pub fn count_artifact_write(&self, agent_id: &str, conv: &Conv) -> bool {
+        let Ok(mut inner) = self.inner.lock() else { return false };
+        let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), conv.clone())) else { return false };
+        if run.artifact_writes >= goni_core::ARTIFACT_WRITES_PER_RUN {
+            return false;
+        }
+        run.artifact_writes += 1;
+        true
+    }
+
+    /// Notes an artifact the run made or changed, one entry per artifact at its latest version.
+    pub fn note_artifact(&self, agent_id: &str, conv: &Conv, artifact: goni_core::ArtifactRef) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), conv.clone()))
+        {
+            match run.artifacts.iter_mut().find(|a| a.id == artifact.id) {
+                Some(existing) => *existing = artifact,
+                None => run.artifacts.push(artifact),
+            }
+        }
+    }
+
+    /// The artifacts the run writing `message_id` made so far.
+    fn artifacts_of_message(&self, message_id: &str) -> Vec<goni_core::ArtifactRef> {
+        let Ok(inner) = self.inner.lock() else { return Vec::new() };
+        inner
+            .active
+            .values()
+            .find(|run| run.message_id.as_deref() == Some(message_id))
+            .map(|run| run.artifacts.clone())
+            .unwrap_or_default()
     }
 
     /// The reply message of the run going in (agent, conversation), if one is.
@@ -313,11 +355,12 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             context.iter().filter(|m| !m.attachments.is_empty()).map(|m| m.id.as_str()).collect();
         let files = s.attachments_of(&with_files)?;
         let schedule = job_db.as_ref().map(|j| (j.schedule_id.as_str(), j.title.as_str()));
+        let artifacts = if agent.tools.artifacts { s.list_artifacts(&room_id_owned, false)? } else { Vec::new() };
         let reply = s.start_agent_message_for(&room_id_owned, &agent_id_owned, thread_id.as_deref(), schedule)?;
-        Ok((agent, account, fallback, room, context, agents, memories, files, reply))
+        Ok((agent, account, fallback, room, context, agents, memories, files, artifacts, reply))
     })
     .await;
-    let Ok((agent, account, fallback, room, context, agents, memories, files, reply)) = loaded else {
+    let Ok((agent, account, fallback, room, context, agents, memories, files, artifacts, reply)) = loaded else {
         tracing::warn!("could not start a run: agent, account or room is gone");
         return;
     };
@@ -325,7 +368,15 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     let _ = MessageChanged(reply.clone()).emit(app);
     emit_runs(app, &state.runs);
 
-    let text = build_prompt(&agent, &room, conv.thread_id.is_some(), &context, &agents, &memories, job.as_ref());
+    let text = build_prompt(
+        &agent,
+        &room,
+        conv.thread_id.is_some(),
+        &context,
+        &agents,
+        Shared { memories: &memories, artifacts: &artifacts },
+        job.as_ref(),
+    );
     let mut prompt = vec![PromptPart::Text(text)];
     prompt.extend(attachment_parts(&files).await);
     let servers: Vec<McpServer> = room_tools_server(&state, agent_id, &agent.tools, conv).into_iter().collect();
@@ -458,6 +509,11 @@ async fn stream_progress(
             }
             _ = emit_tick.tick(), if dirty => {
                 dirty = false;
+                // The artifact tools run beside the stream: their cards go on the reply as it grows.
+                let artifacts = state.runs.artifacts_of_message(&message.id);
+                if !artifacts.is_empty() {
+                    message.artifacts = artifacts;
+                }
                 let _ = MessageChanged(message.clone()).emit(&app);
                 if last_save.elapsed() >= SAVE_EVERY {
                     last_save = tokio::time::Instant::now();
@@ -567,10 +623,14 @@ fn room_tools_server(
             return None;
         }
     };
-    let groups: Vec<&str> = [(tools.handoffs, goni_mcp::ROOM_TOOLS), (tools.memory, goni_mcp::MEMORY_TOOLS)]
-        .into_iter()
-        .filter_map(|(on, group)| on.then_some(group))
-        .collect();
+    let groups: Vec<&str> = [
+        (tools.handoffs, goni_mcp::ROOM_TOOLS),
+        (tools.memory, goni_mcp::MEMORY_TOOLS),
+        (tools.artifacts, goni_mcp::ARTIFACT_TOOLS),
+    ]
+    .into_iter()
+    .filter_map(|(on, group)| on.then_some(group))
+    .collect();
     if groups.is_empty() {
         return None;
     }
@@ -628,6 +688,9 @@ fn system_prompt(agent: &Agent) -> String {
     if agent.tools.memory {
         prompt.push_str(MEMORY_GUIDE);
     }
+    if agent.tools.artifacts {
+        prompt.push_str(ARTIFACT_GUIDE);
+    }
     if !agent.instructions.trim().is_empty() {
         prompt.push_str("\n\nInstructions from the person for you:\n");
         prompt.push_str(agent.instructions.trim());
@@ -649,15 +712,47 @@ const MEMORY_GUIDE: &str = "\n\n\
          Correct or remove outdated memories with memory_update and memory_forget, and use \
          memory_search before asking something they may have said before. Never save secrets.";
 
+/// What the room and Goni know that goes into a prompt besides the messages.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Shared<'a> {
+    pub memories: &'a [goni_core::Memory],
+    pub artifacts: &'a [goni_core::Artifact],
+}
+
+/// The artifacts listed in a prompt, most recently changed first.
+const PROMPT_ARTIFACTS: usize = 30;
+
+const ARTIFACT_GUIDE: &str = "\n\n\
+         You have access to Goni Artifacts, which let you create persistent, reusable and interactive \
+         content in the person's workspace, with the artifact_create, artifact_update, artifact_get and \
+         artifact_list tools (from the goni MCP server). Use an artifact when the person asks for \
+         documents, reports, specifications or other structured writing; complete source files, scripts \
+         or reusable code; interactive websites, dashboards, calculators, prototypes or visual apps; or \
+         architecture diagrams, workflows, flowcharts or other technical diagrams. Choose the type: \
+         document for Markdown, code for source code and scripts, website for interactive HTML, CSS and \
+         JavaScript, diagram for Mermaid. Rules: 1. Use artifact_create instead of returning large \
+         content in chat. 2. Make the content complete, valid and self-contained (websites run in a \
+         sandbox with no network: inline all CSS and JavaScript, no external scripts, fonts or \
+         requests). 3. Give every artifact a meaningful title. 4. Keep your chat reply short. 5. Do not \
+         repeat the artifact's content in chat: it shows as a card under your reply. 6. When the person \
+         asks for changes to an existing artifact, update it with artifact_update (the complete new \
+         content and the version you started from) instead of creating a duplicate. 7. Older versions \
+         are kept for you. 8. Never include credentials, secrets or sensitive authentication \
+         information. 9. Interactive websites must be responsive and work on desktop and mobile. \
+         10. Do not say an artifact was created or updated unless the tool succeeded. 11. Use normal \
+         chat for simple questions, short snippets and casual conversation. 12. Prefer usefulness, \
+         readability and function over visual complexity.";
+
 pub fn build_prompt(
     agent: &Agent,
     room: &Room,
     in_thread: bool,
     context: &[Message],
     agents: &[Agent],
-    memories: &[goni_core::Memory],
+    shared: Shared<'_>,
     job: Option<&JobTask>,
 ) -> String {
+    let Shared { memories, artifacts } = shared;
     let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
     let mut prompt = if room.dm_agent_id.is_some() {
         "Direct messages: a private conversation between you and the person. No other agent is here, \
@@ -690,6 +785,20 @@ pub fn build_prompt(
             prompt.push_str(&format!("\n- [{}] {}", memory.id, memory.text.replace('\n', " ")));
         }
     }
+    if !artifacts.is_empty() {
+        prompt.push_str(
+            "\n\nArtifacts in this room (id, current version; artifact_get reads one, artifact_update changes it):",
+        );
+        for artifact in artifacts.iter().take(PROMPT_ARTIFACTS) {
+            prompt.push_str(&format!(
+                "\n- [{}] \"{}\" ({}, v{})",
+                artifact.id,
+                artifact.title,
+                artifact.kind.as_str(),
+                artifact.current_version
+            ));
+        }
+    }
     if !context.is_empty() || job.is_none() {
         prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
     }
@@ -701,6 +810,15 @@ pub fn build_prompt(
         prompt.push_str(&format!("\n--- {who} ---\n{}\n", message.body.trim()));
         for file in &message.attachments {
             prompt.push_str(&format!("[Attached: {} ({}, {})]\n", file.name, file.mime, human_size(file.size)));
+        }
+        for artifact in &message.artifacts {
+            prompt.push_str(&format!(
+                "[Artifact: \"{}\" ({}, id {}, v{})]\n",
+                artifact.title,
+                artifact.kind.as_str(),
+                artifact.id,
+                artifact.version
+            ));
         }
     }
     match job {
@@ -782,6 +900,7 @@ mod tests {
             schedule_id: None,
             schedule_title: None,
             pinned_at: None,
+            artifacts: vec![],
         }
     }
 
@@ -799,7 +918,15 @@ mod tests {
             archived_at: None,
         };
         let job = JobTask { schedule_id: "s1".into(), title: "PR review".into(), task: "Review open PRs.".into() };
-        let prompt = build_prompt(&claude, &room, false, &[], std::slice::from_ref(&claude), &[], Some(&job));
+        let prompt = build_prompt(
+            &claude,
+            &room,
+            false,
+            &[],
+            std::slice::from_ref(&claude),
+            Shared { memories: &[], ..Shared::default() },
+            Some(&job),
+        );
         assert!(!prompt.contains("New messages"));
         assert!(prompt.contains("Scheduled task \"PR review\""));
         assert!(prompt.ends_with("Review open PRs.\n\nReply as @claude with the result of this task."));
@@ -840,7 +967,8 @@ mod tests {
         ];
         // @writer is not in the room, so it is not offered.
         let agents = [claude.clone(), reviewer, agent("a3", "writer")];
-        let prompt = build_prompt(&claude, &room, false, &context, &agents, &[], None);
+        let prompt =
+            build_prompt(&claude, &room, false, &context, &agents, Shared { memories: &[], ..Shared::default() }, None);
         assert!(prompt.starts_with("Room: #release (v0.2)\nOther agents here: @reviewer\n"));
         assert!(prompt.contains("--- You ---\n@claude draft the notes"));
         assert!(prompt.contains("--- @reviewer ---\nI can check them after"));
@@ -875,11 +1003,27 @@ mod tests {
             updated_at: 0,
         };
         let context = [message(Author::Me, "@claude install deps")];
-        let prompt = build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[memory], None);
+        let prompt = build_prompt(
+            &claude,
+            &room,
+            false,
+            &context,
+            std::slice::from_ref(&claude),
+            Shared { memories: &[memory], ..Shared::default() },
+            None,
+        );
         assert!(prompt.contains("Shared memory (what Goni remembers; id in brackets, memory_search finds more):\n- [m1] Uses pnpm, not npm\n\nNew messages"));
         assert!(
-            !build_prompt(&claude, &room, false, &context, std::slice::from_ref(&claude), &[], None)
-                .contains("Shared memory")
+            !build_prompt(
+                &claude,
+                &room,
+                false,
+                &context,
+                std::slice::from_ref(&claude),
+                Shared { memories: &[], ..Shared::default() },
+                None
+            )
+            .contains("Shared memory")
         );
     }
 
@@ -977,11 +1121,22 @@ mod tests {
             archived_at: None,
         };
         let context = [message(Author::Me, "hi")];
-        let prompt = build_prompt(&claude, &dm, false, &context, &[claude.clone(), agent("a2", "gpt")], &[], None);
+        let prompt = build_prompt(
+            &claude,
+            &dm,
+            false,
+            &context,
+            &[claude.clone(), agent("a2", "gpt")],
+            Shared { memories: &[], ..Shared::default() },
+            None,
+        );
         assert!(prompt.starts_with("Direct messages"));
         assert!(!prompt.contains("@gpt"));
         let room = Room { dm_agent_id: None, name: "dev".into(), ..dm };
-        assert!(build_prompt(&claude, &room, true, &context, &[], &[], None).contains("You are in a thread"));
+        assert!(
+            build_prompt(&claude, &room, true, &context, &[], Shared { memories: &[], ..Shared::default() }, None)
+                .contains("You are in a thread")
+        );
     }
 
     #[test]
@@ -989,10 +1144,91 @@ mod tests {
         let mut a = agent("a1", "claude");
         let full = system_prompt(&a);
         assert!(full.contains("room_post") && full.contains("memory_add"));
-        a.tools = goni_core::AgentTools { handoffs: false, memory: false, run_commands: false, ..a.tools };
+        assert!(full.contains("artifact_create"));
+        a.tools =
+            goni_core::AgentTools { handoffs: false, memory: false, run_commands: false, artifacts: false, ..a.tools };
         let limited = system_prompt(&a);
         assert!(!limited.contains("room_post") && !limited.contains("memory_add"));
+        assert!(!limited.contains("artifact_create"));
         assert!(limited.contains("do not run terminal commands"));
+    }
+
+    #[test]
+    fn prompt_lists_room_artifacts_and_the_ones_in_messages() {
+        let claude = agent("a1", "claude");
+        let room = Room {
+            id: "r".into(),
+            name: "dev".into(),
+            topic: String::new(),
+            created_at: 0,
+            last_activity_at: 0,
+            dm_agent_id: None,
+            agent_ids: vec![],
+            archived_at: None,
+        };
+        let plan = goni_core::Artifact {
+            id: "x1".into(),
+            kind: goni_core::ArtifactKind::Document,
+            format: "markdown".into(),
+            title: "Launch plan".into(),
+            description: String::new(),
+            language: None,
+            filename: None,
+            room_id: "r".into(),
+            thread_id: None,
+            message_id: None,
+            created_by: Author::Me,
+            updated_by: Author::Me,
+            current_version: 3,
+            size: 10,
+            created_at: 0,
+            updated_at: 0,
+            archived_at: None,
+            metadata: Default::default(),
+        };
+        let mut m = message(Author::Agent { id: "a1".into() }, "Done.");
+        m.artifacts = vec![goni_core::ArtifactRef {
+            id: "x1".into(),
+            kind: goni_core::ArtifactKind::Document,
+            title: "Launch plan".into(),
+            description: String::new(),
+            version: 2,
+        }];
+        let artifacts = [plan];
+        let shared = Shared { artifacts: &artifacts, ..Shared::default() };
+        let prompt = build_prompt(&claude, &room, false, &[m], &[], shared, None);
+        assert!(prompt.contains("- [x1] \"Launch plan\" (document, v3)"), "{prompt}");
+        assert!(prompt.contains("[Artifact: \"Launch plan\" (document, id x1, v2)]"), "{prompt}");
+        assert!(
+            !build_prompt(&claude, &room, false, &[], &[], Shared::default(), None).contains("Artifacts in this room")
+        );
+    }
+
+    #[test]
+    fn artifact_writes_are_capped_per_run() {
+        let runs = Runs::default();
+        let conv = Conv::new("r", None);
+        assert!(!runs.count_artifact_write("a1", &conv), "no run, no writes");
+        assert!(runs.claim("a1", &conv, 0, VecDeque::new()));
+        for _ in 0..goni_core::ARTIFACT_WRITES_PER_RUN {
+            assert!(runs.count_artifact_write("a1", &conv));
+        }
+        assert!(!runs.count_artifact_write("a1", &conv));
+        runs.set_message("a1", &conv, "m1");
+        let card = |version| goni_core::ArtifactRef {
+            id: "x1".into(),
+            kind: goni_core::ArtifactKind::Code,
+            title: "t".into(),
+            description: String::new(),
+            version,
+        };
+        runs.note_artifact("a1", &conv, card(1));
+        runs.note_artifact("a1", &conv, card(2));
+        assert_eq!(runs.artifacts_of_message("m1"), vec![card(2)]);
+        // A new run starts with its own allowance.
+        let _ = runs.release("a1", &conv);
+        assert!(runs.claim("a1", &conv, 0, VecDeque::new()));
+        assert!(runs.count_artifact_write("a1", &conv));
     }
 
     #[test]
@@ -1015,7 +1251,8 @@ mod tests {
             mime: "image/png".into(),
             size: 2048,
         }];
-        let prompt = build_prompt(&claude, &room, false, &[m], &[], &[], None);
+        let prompt =
+            build_prompt(&claude, &room, false, &[m], &[], Shared { memories: &[], ..Shared::default() }, None);
         assert!(prompt.contains("[Attached: shot.png (image/png, 2 KB)]"));
         assert_eq!(file_uri(std::path::Path::new("/a b/#1.pdf")), "file:///a%20b/%231.pdf");
     }

@@ -54,6 +54,58 @@ pub struct MemoryForgetArgs {
     pub id: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ArtifactCreateArgs {
+    /// A short, meaningful title, for example "Q4 launch plan".
+    pub title: String,
+    /// One sentence on what it is.
+    pub description: Option<String>,
+    /// "document" (Markdown), "code" (one source file), "website" (a standalone HTML page with its CSS
+    /// and JavaScript) or "diagram" (Mermaid).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Optional; must match the type: markdown, text, html or mermaid.
+    pub format: Option<String>,
+    /// For code: the programming language, for example "python" or "typescript".
+    pub language: Option<String>,
+    /// Optional name to download it as, for example "fetch_users.py".
+    pub filename: Option<String>,
+    /// The complete content. Websites must be self-contained: no external scripts, styles, fonts or requests.
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ArtifactUpdateArgs {
+    /// The artifact's id, from artifact_create, artifact_list or your prompt.
+    pub id: String,
+    /// The version your change is based on (from artifact_get or artifact_list). If someone changed the
+    /// artifact since, the update is refused: read it again and redo your change.
+    pub base_version: u32,
+    /// The complete new content (not a diff); saved as a new version. Leave out to change only details.
+    pub content: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ArtifactGetArgs {
+    /// The artifact's id.
+    pub id: String,
+    /// An older version to read; leave out for the current one.
+    pub version: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ArtifactListArgs {
+    /// Only this type: document, code, website or diagram.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// Only artifacts whose title contains these words.
+    pub query: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomServer {
     addr: String,
@@ -66,8 +118,13 @@ impl RoomServer {
         Self { addr: addr.into(), token: token.into(), tool_router: Self::tool_router() }
     }
 
-    /// Leaves out the room tools or the memory tools.
-    pub fn with_groups(mut self, room: bool, memory: bool) -> Self {
+    /// Leaves out the room tools, the memory tools or the artifact tools.
+    pub fn with_groups(mut self, room: bool, memory: bool, artifacts: bool) -> Self {
+        if !artifacts {
+            for name in ["artifact_create", "artifact_update", "artifact_get", "artifact_list"] {
+                self.tool_router.remove_route(name);
+            }
+        }
         if !room {
             for name in ["room_post", "room_read", "room_members"] {
                 self.tool_router.remove_route(name);
@@ -151,6 +208,44 @@ impl RoomServer {
     ) -> Result<CallToolResult, ErrorData> {
         self.forward(Call::MemoryForget { id }).await
     }
+
+    #[tool(description = "Create a Goni artifact in this room: a Markdown document, a source file, an interactive \
+                       website (standalone HTML/CSS/JS, run in a sandbox with no network) or a Mermaid diagram. \
+                       It appears as a card under your reply that the person opens beside the chat. Use it for \
+                       documents, complete files, apps and diagrams instead of pasting long content into chat.")]
+    async fn artifact_create(
+        &self,
+        Parameters(args): Parameters<ArtifactCreateArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ArtifactCreateArgs { title, description, kind, format, language, filename, content } = args;
+        self.forward(Call::ArtifactCreate { title, description, kind, format, language, filename, content }).await
+    }
+
+    #[tool(description = "Change an existing Goni artifact instead of creating a duplicate. Send the complete new \
+                       content; it becomes a new version and older versions are kept.")]
+    async fn artifact_update(
+        &self,
+        Parameters(args): Parameters<ArtifactUpdateArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ArtifactUpdateArgs { id, base_version, content, title, description, language, filename } = args;
+        self.forward(Call::ArtifactUpdate { id, base_version, title, description, language, filename, content }).await
+    }
+
+    #[tool(description = "Read a Goni artifact in this room: its details and full content.")]
+    async fn artifact_get(
+        &self,
+        Parameters(ArtifactGetArgs { id, version }): Parameters<ArtifactGetArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::ArtifactGet { id, version }).await
+    }
+
+    #[tool(description = "List the Goni artifacts in this room, most recently changed first.")]
+    async fn artifact_list(
+        &self,
+        Parameters(ArtifactListArgs { kind, query }): Parameters<ArtifactListArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::ArtifactList { kind, query }).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -159,8 +254,9 @@ impl ServerHandler for RoomServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(crate::SERVER_NAME, env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Tools for the Goni room you are working in (post to it, read it, see the other agents) and \
-                 for the memory Goni shares between all agents (search, add, update, forget).",
+                "Tools for the Goni room you are working in (post to it, read it, see the other agents), \
+                 for the memory Goni shares between all agents (search, add, update, forget), and for the \
+                 room's artifacts (create, update, read and list documents, code, websites and diagrams).",
             )
     }
 }

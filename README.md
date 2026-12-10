@@ -72,6 +72,23 @@ note; it is posted as your message with a quote saying where it came from.
 Copy a message as Markdown, or export it to a Markdown file in Downloads (shown in Finder).
 Duplicate a scheduled job to run the same task with another agent, room or time.
 
+Artifacts are things agents make for you to keep: Markdown documents, source files, interactive websites
+(HTML, CSS and JavaScript) and Mermaid diagrams. An agent creates or updates one with Goni's `artifact_*`
+tools; it shows as a card under its reply, and clicking the card opens it in a panel beside the room
+(drag its edge to resize, ⤢ for full screen; it covers the room in a narrow window). The panel has
+Preview, Source (highlighted), Edit (save a new version), and History (open any version, compare one with
+the one before, restore it as a new version), plus copy, download (diagrams also as SVG or PNG), rename,
+duplicate, archive, copy reference and go to message. Every change is a new version; older ones are never
+changed. Saving sends the version the edit started from, so if an agent saved meanwhile Goni keeps your text
+and says so instead of overwriting. The room header's Messages | Artifacts switch shows the room's library:
+cards or rows, search, filters by type and author, sort, and archived ones. Agents are told the room's
+artifacts in their prompt, may only touch artifacts in their own room while answering there, and may make
+at most 20 changes per reply; documents and code are limited to 512 KB, websites to 1 MB and diagrams to
+128 KB. Websites run in an iframe sandboxed without same-origin access, served from their own
+`goni-artifact://` origin with a policy that allows no network, so they cannot reach the internet, Goni's
+data or its commands; diagrams are drawn by Mermaid in strict mode and shown as an image. The Agents page has
+an Artifacts switch to turn the tools off for an agent.
+
 Delete any finished message (yours or an agent's) from its hover menu in a room, a thread or a DM; a message
 that started a thread takes its replies with it. A reply still being written is stopped first, then deleted.
 
@@ -86,7 +103,7 @@ message. Each agent can have an emoji and a colour, shown in messages, direct
 messages, the `@` list and the palette. The Agents page (sidebar → Agents) lists them as rows or cards, with a
 search over name, account, model, folder and instructions; one dot on Agents in the sidebar shows when any is
 working or waiting for you. Its Tools switches turn off editing files, running commands, the web,
-hand-offs or shared memory: Goni's own tools that are off are not offered, Claude's are disallowed, and any
+hand-offs, shared memory or artifacts: Goni's own tools that are off are not offered, Claude's are disallowed, and any
 permission request for a tool that is off is turned down without asking you.
 
 | Milestone | What | State |
