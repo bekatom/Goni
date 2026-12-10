@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "delete_schedule",
     "run_schedule_now",
     "list_artifacts",
+    "list_all_artifacts",
     "get_artifact",
     "artifact_content",
     "list_artifact_versions",

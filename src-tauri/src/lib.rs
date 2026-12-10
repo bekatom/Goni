@@ -97,6 +97,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             schedules::delete_schedule,
             schedules::run_schedule_now,
             artifacts::list_artifacts,
+            artifacts::list_all_artifacts,
             artifacts::get_artifact,
             artifacts::artifact_content,
             artifacts::list_artifact_versions,

@@ -131,6 +131,8 @@ export const commands = {
 	 */
 	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Schedule_Serialize>("run_schedule_now", { id }, options),
 	listArtifacts: (roomId: string, includeArchived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize[]>("list_artifacts", { roomId, includeArchived }, options),
+	/**  Every artifact in Goni, for the Artifacts page. */
+	listAllArtifacts: (options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize[]>("list_all_artifacts", undefined, options),
 	getArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("get_artifact", { id }, options),
 	/**  The artifact with the content of a version (the current one when none is given). */
 	artifactContent: (id: string, version: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ArtifactContent_Serialize>("artifact_content", { id, version }, options),

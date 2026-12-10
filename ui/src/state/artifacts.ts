@@ -21,6 +21,8 @@ function loadWidth(): number {
 type ArtifactsState = {
   /** Every artifact per room, archived ones too, most recently changed first; a room is here once loaded. */
   byRoom: Record<string, Artifact[]>;
+  /** Every artifact in Goni, for the Artifacts page; null until loaded. */
+  all: Artifact[] | null;
   open: OpenArtifact | null;
   fullscreen: boolean;
   width: number;
@@ -30,6 +32,7 @@ type ArtifactsState = {
   changes: Record<string, number>;
 
   load: (roomId: string) => Promise<void>;
+  loadAll: () => Promise<void>;
   openArtifact: (id: string, version?: number | null, tab?: PanelTab) => void;
   setTab: (tab: PanelTab) => void;
   close: () => void;
@@ -52,6 +55,7 @@ export function useRoomArtifacts(roomId: string): Artifact[] {
 
 export const useArtifacts = create<ArtifactsState>()((set, get) => ({
   byRoom: {},
+  all: null,
   open: null,
   fullscreen: false,
   width: loadWidth(),
@@ -62,6 +66,15 @@ export const useArtifacts = create<ArtifactsState>()((set, get) => ({
     try {
       const list = await commands.listArtifacts(roomId, true);
       set((s) => ({ byRoom: { ...s.byRoom, [roomId]: list } }));
+    } catch (error) {
+      useApp.getState().setError(errorMessage(error));
+    }
+  },
+
+  async loadAll() {
+    try {
+      const all = await commands.listAllArtifacts();
+      set({ all });
     } catch (error) {
       useApp.getState().setError(errorMessage(error));
     }
@@ -95,18 +108,21 @@ export const useArtifacts = create<ArtifactsState>()((set, get) => ({
   },
 
   apply(artifact, _change) {
+    const put = (list: Artifact[]) =>
+      [artifact, ...list.filter((a) => a.id !== artifact.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1),
+      );
     set((s) => {
       const changes = { ...s.changes, [artifact.id]: (s.changes[artifact.id] ?? 0) + 1 };
+      const all = s.all ? put(s.all) : null;
       const list = s.byRoom[artifact.roomId];
-      if (!list) return { changes };
-      const rest = list.filter((a) => a.id !== artifact.id);
-      const next = [artifact, ...rest].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
-      return { changes, byRoom: { ...s.byRoom, [artifact.roomId]: next } };
+      if (!list) return { changes, all };
+      return { changes, all, byRoom: { ...s.byRoom, [artifact.roomId]: put(list) } };
     });
   },
 
   find(id) {
-    for (const list of Object.values(get().byRoom)) {
+    for (const list of [...Object.values(get().byRoom), get().all ?? []]) {
       const found = list.find((a) => a.id === id);
       if (found) return found;
     }

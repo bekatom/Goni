@@ -3,7 +3,16 @@ import { commands, events } from "@/bindings";
 import type { ActiveRun, Message, PermissionRequest, Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
-export type View = "room" | "archived" | "agents" | "schedule" | "files" | "memory" | "accounts" | "settings";
+export type View =
+  | "room"
+  | "archived"
+  | "agents"
+  | "schedule"
+  | "files"
+  | "artifacts"
+  | "memory"
+  | "accounts"
+  | "settings";
 
 /** Something another screen asked the Agents page to open. */
 export type AgentsRequest = { kind: "new" } | { kind: "edit"; agentId: string };

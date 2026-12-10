@@ -81,7 +81,10 @@ the one before, restore it as a new version), plus copy, download (diagrams also
 duplicate, archive, copy reference and go to message. Every change is a new version; older ones are never
 changed. Saving sends the version the edit started from, so if an agent saved meanwhile Goni keeps your text
 and says so instead of overwriting. The room header's Messages | Artifacts switch shows the room's library:
-cards or rows, search, filters by type and author, sort, and archived ones. Agents are told the room's
+cards or rows, search, filters by type and author, sort, and archived ones. The Artifacts page (sidebar →
+Artifacts, or "Open artifacts" in the palette) lists every artifact in Goni, newest change first, as rows or
+cards: search by title, description or room, filter by type, where and by whom it was made, show archived
+ones, open one in the panel beside the list, download it, or go to the message (or room) it was made in. Agents are told the room's
 artifacts in their prompt, may only touch artifacts in their own room while answering there, and may make
 at most 20 changes per reply; documents and code are limited to 512 KB, websites to 1 MB and diagrams to
 128 KB. Websites run in an iframe sandboxed without same-origin access, served from their own

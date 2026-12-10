@@ -15,6 +15,7 @@
     "allow-delete-schedule",
     "allow-run-schedule-now",
     "allow-list-artifacts",
+    "allow-list-all-artifacts",
     "allow-get-artifact",
     "allow-artifact-content",
     "allow-list-artifact-versions",

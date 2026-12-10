@@ -2,6 +2,7 @@ import {
   Brain,
   Files,
   Hash,
+  Layers,
   MessageCircle,
   MessageSquare,
   Moon,
@@ -148,6 +149,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: "files attachments sent uploads documents images",
         icon: <Files />,
         run: close(() => app.setView("files")),
+      },
+      {
+        id: "artifacts",
+        group: "Actions",
+        label: "Open artifacts",
+        text: "artifacts documents code websites diagrams generated",
+        icon: <Layers />,
+        run: close(() => app.setView("artifacts")),
       },
       {
         id: "memory",

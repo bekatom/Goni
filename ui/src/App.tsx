@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AccountsPage } from "@/components/AccountsPage";
 import { AgentsPage } from "@/components/AgentsPage";
 import { ArchivedRoomsPage } from "@/components/ArchivedRoomsPage";
+import { ArtifactsPage } from "@/components/ArtifactsPage";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FilesPage } from "@/components/FilesPage";
 import { ForwardDialog } from "@/components/ForwardDialog";
@@ -93,6 +94,7 @@ export function App() {
   if (view === "agents") main = <AgentsPage />;
   else if (view === "schedule") main = <SchedulePage />;
   else if (view === "files") main = <FilesPage />;
+  else if (view === "artifacts") main = <ArtifactsPage />;
   else if (view === "archived") main = <ArchivedRoomsPage />;
   else if (view === "memory") main = <MemoryPage />;
   else if (view === "accounts") main = <AccountsPage />;

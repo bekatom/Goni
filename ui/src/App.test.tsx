@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, shortcutKey } from "@/App";
 import type { AgentForm_Deserialize, ScheduleForm_Deserialize } from "@/bindings";
 import { copyName } from "@/components/AgentsPage";
+import { type ArtifactFilters, filterArtifacts } from "@/components/ArtifactsPage";
 import { mentionAt, quoteMarkdown } from "@/components/Composer";
 import { fileKind, filterFiles } from "@/components/FilesPage";
 import { forwardBody } from "@/components/ForwardDialog";
@@ -461,6 +462,8 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
               .map((x) => x.artifact)
               .filter((x) => x.roomId === a.roomId && (a.includeArchived || x.archivedAt === null)),
           );
+        case "list_all_artifacts":
+          return structuredClone(db.artifacts.map((x) => x.artifact));
         case "get_artifact":
           return structuredClone(findArtifact(a.id).artifact);
         case "artifact_content": {
@@ -2374,7 +2377,7 @@ describe("artifacts", () => {
   };
 
   function setup(artifacts: Backend["artifacts"]) {
-    useArtifacts.setState({ byRoom: {}, open: null, fullscreen: false, library: {}, changes: {} });
+    useArtifacts.setState({ byRoom: {}, all: null, open: null, fullscreen: false, library: {}, changes: {} });
     const db = mockBackend({
       accounts: [account],
       agents: [agent("a1", "claude")],
@@ -2532,6 +2535,74 @@ describe("artifacts", () => {
 
     await user.click(screen.getByRole("tab", { name: "Messages" }));
     expect(await screen.findByLabelText("Message #launch")).toBeTruthy();
+  });
+
+  it("filters artifacts by words, type, place, author and archive", () => {
+    const list = [
+      artifact("x1", "document", "Launch plan", { description: "Q4 goals" }),
+      artifact("x2", "code", "fetch users", { roomId: "r2", createdBy: { kind: "me" } }),
+      artifact("x3", "diagram", "Old flow", { archivedAt: 5 }),
+    ];
+    const place = (id: string) => (id === "r1" ? "#launch" : "#data");
+    const none: ArtifactFilters = { query: "", kind: "all", roomId: "all", author: "all", archived: false };
+    const ids = (f: Partial<ArtifactFilters>) =>
+      filterArtifacts(list, { ...none, ...f }, place).map((a) => a.id);
+    expect(ids({})).toEqual(["x1", "x2"]);
+    expect(ids({ query: "q4" })).toEqual(["x1"]);
+    expect(ids({ query: "#data" })).toEqual(["x2"]);
+    expect(ids({ kind: "code" })).toEqual(["x2"]);
+    expect(ids({ roomId: "r1" })).toEqual(["x1"]);
+    expect(ids({ author: "me" })).toEqual(["x2"]);
+    expect(ids({ author: "a1" })).toEqual(["x1"]);
+    expect(ids({ archived: true })).toEqual(["x3"]);
+  });
+
+  it("lists every artifact in Goni on the Artifacts page and opens them there", async () => {
+    const db = setup([
+      { artifact: artifact("x1", "document", "Launch plan", { updatedAt: 3000 }), versions: ["# Plan"] },
+      {
+        artifact: artifact("x2", "code", "fetch users", { roomId: "r2", messageId: null, updatedAt: 2000 }),
+        versions: ["print(1)"],
+      },
+    ]);
+    db.rooms.push({ ...room, id: "r2", name: "data" });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Artifacts" }));
+    const list = await screen.findByRole("list", { name: "Artifacts" });
+    const items = () => within(list).queryAllByRole("listitem");
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(items()[0]?.textContent).toMatch(/Launch plan.*Document · v1.*@claude in #launch/);
+    expect(items()[1]?.textContent).toMatch(/fetch users.*python · v1.*#data/);
+    expect(screen.getByText("2 artifacts")).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Made in"), "r2");
+    await waitFor(() => expect(items()).toHaveLength(1));
+    await user.selectOptions(screen.getByLabelText("Made in"), "all");
+
+    // Opens beside the page; new artifacts appear as they are made.
+    await user.click(within(list).getByRole("button", { name: "Open artifact Launch plan" }));
+    expect(await screen.findByRole("complementary", { name: "Artifact: Launch plan" })).toBeTruthy();
+    await act(() =>
+      emit("artifact-changed", {
+        artifact: artifact("x9", "website", "Calculator", { updatedAt: 9000 }),
+        change: "created",
+      }),
+    );
+    await waitFor(() => expect(items()).toHaveLength(3));
+    expect(items()[0]?.textContent).toMatch(/Calculator/);
+
+    await user.click(within(list).getByRole("button", { name: "Download fetch users" }));
+    await waitFor(() =>
+      expect(db.calls.find((c) => c.cmd === "save_download")?.args.name).toBe("fetch-users.py"),
+    );
+    // With no message to go to, it opens its room's library.
+    await user.click(within(list).getByRole("button", { name: "Go to where fetch users was made" }));
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r2"));
+    expect(useApp.getState().view).toBe("room");
+    expect(useArtifacts.getState().library.r2).toBe(true);
+    expect(useArtifacts.getState().open).toBeNull();
   });
 
   it("keeps cards and lists current from artifact events", async () => {

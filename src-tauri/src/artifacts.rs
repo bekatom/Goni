@@ -304,6 +304,13 @@ pub async fn list_artifacts(
     with_store(&state.store, move |s| s.list_artifacts(&room_id, include_archived)).await
 }
 
+/// Every artifact in Goni, for the Artifacts page.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_all_artifacts(state: State<'_, AppState>) -> Result<Vec<Artifact>, CommandError> {
+    with_store(&state.store, |s| s.list_all_artifacts(true)).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_artifact(state: State<'_, AppState>, id: String) -> Result<Artifact, CommandError> {

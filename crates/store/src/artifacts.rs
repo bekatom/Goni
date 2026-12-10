@@ -160,6 +160,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Artifacts in every room (archived rooms too), most recently changed first.
+    pub fn list_all_artifacts(&self, include_archived: bool) -> Result<Vec<Artifact>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM artifacts a
+             WHERE (?1 OR a.archived_at IS NULL)
+             ORDER BY a.updated_at DESC, a.id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![include_archived, LIST_MAX], from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The artifact with the content of `version` (the current one when `None`).
     pub fn artifact_content(&self, id: &str, version: Option<u32>) -> Result<ArtifactContent> {
         let artifact = self.get_artifact(id)?;
@@ -425,6 +436,12 @@ mod tests {
         store.set_artifact_archived(&first.id, true).unwrap();
         assert_eq!(store.list_artifacts(&room.id, false).unwrap().len(), 1);
         assert_eq!(store.list_artifacts(&room.id, true).unwrap().len(), 2);
+        // Across rooms, newest change first.
+        let all = store.list_all_artifacts(true).unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|a| a.room_id == other.id));
+        assert!(all.windows(2).all(|w| w[0].updated_at >= w[1].updated_at));
+        assert_eq!(store.list_all_artifacts(false).unwrap().len(), 2);
         let changes = ArtifactChanges { content: Some("two".into()), ..Default::default() };
         assert!(store.update_artifact(&first.id, 1, &Author::Me, &changes, None).is_err());
 

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Files,
   Hash,
+  Layers,
   Moon,
   Plus,
   Search,
@@ -204,6 +205,11 @@ export function Sidebar({ onNewRoom }: Props) {
           {workspaceShows("files") && (
             <ViewItem view="files" current={view} setView={setView} icon={<Files />}>
               Files
+            </ViewItem>
+          )}
+          {workspaceShows("artifacts") && (
+            <ViewItem view="artifacts" current={view} setView={setView} icon={<Layers />}>
+              Artifacts
             </ViewItem>
           )}
           {workspaceShows("memory") && (
