@@ -1,12 +1,15 @@
 //! End-to-end check of the room tools with a real adapter and this Mac's own login.
 //!
 //! cargo build -p goni && cargo run -p goni-mcp --example handoff_smoke -- \
-//!     <runtime dir> <working dir> <goni executable> [claude|codex] [model] [handoff|memory]
+//!     <runtime dir> <working dir> <goni executable> [claude|codex|gemini] [model] [handoff|memory|artifact]
 //!
 //! Starts a bridge that only records calls, gives the agent the room MCP server (the Goni
 //! executable in MCP mode) and asks it to hand off with `room_post` (or, with `memory`, tells it
 //! something worth remembering and checks it calls `memory_add` on its own). Permission requests for the
 //! room tools are approved and printed; any other is declined. Uses a little of the plan's usage.
+//! With `artifact`, it asks for a small Markdown artifact (`artifact_create`). For Gemini,
+//! GONI_SMOKE_ACCOUNT and GONI_SMOKE_HOME name a Goni Gemini account (its id and folder): its key
+//! is read from the Keychain and never printed.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -51,13 +54,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let goni = PathBuf::from(args.next().ok_or("missing goni executable")?);
     let provider = Provider::parse(&args.next().unwrap_or_else(|| "claude".into())).ok_or("unknown provider")?;
     let model = args.next().filter(|m| m != "-");
-    let memory_task = args.next().as_deref() == Some("memory");
-    let config = AccountConfig::new("smoke", provider, ConfigDir::Shared);
+    let task = args.next().unwrap_or_else(|| "handoff".into());
+    let config = match (std::env::var("GONI_SMOKE_ACCOUNT"), std::env::var_os("GONI_SMOKE_HOME")) {
+        (Ok(id), Some(home)) => AccountConfig::new(&id, provider, ConfigDir::Dir(PathBuf::from(home))),
+        _ => AccountConfig::new("smoke", provider, ConfigDir::Shared),
+    };
+    let api_key = goni_agents::gemini::prepare(&config, &goni_agents::gemini::Keychain::default()).await?;
     let mut env = config.env();
     // As the app does: Claude Code's own memory off, Goni's shared memory instead.
     env.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()));
     let adapter = adapter::for_provider(provider);
-    let (program, adapter_args) = adapter.command(&runtime_dir).ok_or("adapter not installed")?;
+    let (program, mut adapter_args) = adapter.command(&runtime_dir).ok_or("adapter not installed")?;
+    if let (Provider::Gemini, Some(home)) = (provider, std::env::var_os("GONI_SMOKE_HOME")) {
+        // As the app does: Gemini's own memory off, the folder trusted only without Gemini settings.
+        let home = PathBuf::from(home);
+        goni_agents::gemini::write_settings(&home)?;
+        adapter_args.extend(goni_agents::gemini::policy_args(&home, "smoke", &Default::default())?);
+        let (trust, args) = goni_agents::gemini::trust_args(&cwd, goni_mcp::SERVER_NAME);
+        println!("folder trust: {trust:?}");
+        adapter_args.extend(args);
+    }
     std::fs::create_dir_all(&cwd)?;
 
     let recorder = Arc::new(Recorder::default());
@@ -71,12 +87,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spec = AgentSpec {
         agent_id: "smoke".into(),
         provider,
-        process: ProcessSpec { program, args: adapter_args, env, cwd: cwd.clone(), api_key: None },
+        process: ProcessSpec { program, args: adapter_args, env, cwd: cwd.clone(), api_key },
         cwd,
         system_prompt: "You are @smoke, a test agent in Goni. To hand work to another agent, call the \
                         room_post tool with a message that @mentions it. Goni keeps a memory shared by every \
                         agent: when you learn something lasting about the person, save it with Goni's memory_add \
-                        tool, never in memory files of your own."
+                        tool, never in memory files of your own. To make a document, use Goni's \
+                        artifact_create tool."
             .into(),
         model,
         effort: None,
@@ -88,9 +105,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let runner = {
         let pool = Arc::clone(&pool);
+        let task = task.clone();
         tokio::spawn(async move {
-            let prompt = if memory_task {
+            let prompt = if task == "memory" {
                 "For the future: I always want code examples in Rust, never Python. Reply with one word: ok"
+            } else if task == "artifact" {
+                "Create a Markdown artifact titled \"Smoke test\" whose content is a short checklist of \
+                 three items. Then reply with one word: done"
             } else {
                 "Hand this to @gpt: call room_post once with exactly the text \
                  \"@gpt please review the login page\". Then reply with one word: done"
@@ -110,7 +131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match event {
             RunEvent::Text(t) => text.push_str(&t),
             RunEvent::Permission { id, title, options } => {
-                let room_tool = title.contains("room_") || title.contains("goni");
+                // Only a call of one of Goni's tools: its title starts with the tool's name. A
+                // shell command that merely mentions one (`which room_post`) is turned down.
+                let room_tool = ["mcp__goni__", "room_", "memory_", "artifact_"].iter().any(|p| title.starts_with(p));
                 println!("permission asked: {title:?} → {}", if room_tool { "approving" } else { "declining" });
                 let allow = options.iter().find(|o| o.kind.contains("allow")).map(|o| o.id.clone());
                 pool.respond_permission(&id, if room_tool { allow.as_deref() } else { None });
@@ -125,13 +148,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let calls = recorder.0.lock().map(|c| c.clone()).unwrap_or_default();
     println!("recorded {} room call(s)", calls.len());
     pool.shutdown().await;
-    let passed = if memory_task {
+    let passed = if task == "memory" {
         calls.iter().any(|c| matches!(c, Call::MemoryAdd { text, .. } if text.to_lowercase().contains("rust")))
+    } else if task == "artifact" {
+        calls.iter().any(|c| matches!(c, Call::ArtifactCreate { .. }))
     } else {
         calls.iter().any(|c| matches!(c, Call::Post { text } if text.contains("@gpt")))
     };
     if passed {
-        println!("PASS: the agent used the {} tool", if memory_task { "memory_add" } else { "room_post" });
+        let tool = match task.as_str() {
+            "memory" => "memory_add",
+            "artifact" => "artifact_create",
+            _ => "room_post",
+        };
+        println!("PASS: the agent used the {tool} tool");
         Ok(())
     } else {
         Err("the agent did not use the tool".into())

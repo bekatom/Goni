@@ -174,7 +174,25 @@ fn goni_settings() -> Value {
         "security": { "auth": { "selectedType": AUTH_METHOD } },
         "privacy": { "usageStatisticsEnabled": false },
         "general": { "enableAutoUpdate": false, "enableAutoUpdateNotification": false },
+        // A trusted folder's `.env` (or a parent folder's) would otherwise go into Gemini's
+        // environment, and from there to the commands it runs.
+        "advanced": { "ignoreLocalEnv": true },
+        // Gemini CLI searches the web and reads pages with a model of its own (Gemini 3 Flash),
+        // whatever model the agent uses. Flash Lite costs less and has quota when Flash runs out.
+        "modelConfigs": { "customAliases": {
+            "web-search": web_alias(json!({ "tools": [{ "googleSearch": {} }] })),
+            "web-fetch": web_alias(json!({ "tools": [{ "urlContext": {} }] })),
+            "web-fetch-fallback": web_alias(json!({})),
+        } },
     })
+}
+
+/// The model Goni has Gemini CLI search the web and read pages with.
+pub const WEB_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// One of Gemini CLI's web model aliases, moved to [`WEB_MODEL`].
+fn web_alias(config: Value) -> Value {
+    json!({ "extends": "base", "modelConfig": { "model": WEB_MODEL, "generateContentConfig": config } })
 }
 
 /// Copies `from` into `into`, key by key, objects merged.
@@ -264,9 +282,50 @@ pub fn normalize_usage(usage: &mut crate::usage::ReplyUsage) {
     usage.total_tokens = usage.input_tokens + usage.cached_read_tokens + usage.output_tokens + usage.reasoning_tokens;
 }
 
-/// Gemini CLI's own tools behind each Goni tool switch.
+/// What a Gemini agent may know about its folder and Goni's room tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderTrust {
+    /// Trusted for the session: Goni's room tools work.
+    Trusted,
+    /// The folder has Gemini settings of its own (`.gemini/`), so Goni leaves it untrusted and
+    /// the room tools are off.
+    HasOwnSettings,
+}
+
+/// Whether Goni may trust `cwd` for a Gemini agent. Gemini CLI starts MCP servers (Goni's room
+/// tools among them) only in a folder it trusts, and trusting one also loads what the folder's
+/// `.gemini/` holds: settings with hooks, MCP servers and a tool discovery command (all of which
+/// run commands), policies that can approve tools, skills and agents. Gemini won't let a settings
+/// file of Goni's outrank the folder's (it reads system settings only from an administrator's
+/// folder), so Goni trusts only folders that have no `.gemini/` at all.
+pub fn folder_trust(cwd: &Path) -> FolderTrust {
+    if cwd.join(".gemini").exists() { FolderTrust::HasOwnSettings } else { FolderTrust::Trusted }
+}
+
+/// The arguments for an agent in `cwd`: no MCP server but Goni's own may start, and the folder is
+/// trusted for this session when [`folder_trust`] allows.
+pub fn trust_args(cwd: &Path, mcp_server: &str) -> (FolderTrust, Vec<String>) {
+    let trust = folder_trust(cwd);
+    let mut args = vec!["--allowed-mcp-server-names".to_owned(), mcp_server.to_owned()];
+    if trust == FolderTrust::Trusted {
+        args.insert(0, "--skip-trust".to_owned());
+    }
+    (trust, args)
+}
+
+/// Told to an agent whose folder has Gemini settings of its own.
+pub const NO_ROOM_TOOLS: &str = "Goni's room tools (posting in the room, hand-offs, shared memory and artifacts) \
+    are off for you here: your working folder has Gemini settings of its own (a .gemini folder), so Goni \
+    does not trust it. If someone asks for one of these, say so and suggest a working folder without a \
+    .gemini folder.";
+
+/// Gemini CLI's own tools that are always off: its memory (`save_memory`, kept in a GEMINI.md of
+/// its own) would keep facts where other agents never see them; Goni's shared memory replaces it.
+const ALWAYS_DENIED: &[&str] = &["save_memory"];
+
+/// Gemini CLI's own tools to refuse: those always off, and those behind each Goni tool switch.
 fn denied_tools(tools: &goni_core::AgentTools) -> Vec<&'static str> {
-    let mut denied = Vec::new();
+    let mut denied = ALWAYS_DENIED.to_vec();
     if !tools.edit_files {
         denied.extend(["write_file", "replace"]);
     }
@@ -281,7 +340,8 @@ fn denied_tools(tools: &goni_core::AgentTools) -> Vec<&'static str> {
 
 /// A Gemini CLI policy that refuses the tools switched off for an agent. Gemini runs read-only
 /// commands (`ls`, `cat`) without asking, so turning tools down at the permission prompt is not
-/// enough; a policy refuses them before they run. `None` when every tool is on.
+/// enough; a policy refuses them before they run. Every agent has one: Gemini's own memory is
+/// always off.
 pub fn policy(tools: &goni_core::AgentTools) -> Option<String> {
     let denied = denied_tools(tools);
     if denied.is_empty() {
@@ -294,12 +354,12 @@ pub fn policy(tools: &goni_core::AgentTools) -> Option<String> {
          toolName = [{names}]\n\
          decision = \"deny\"\n\
          priority = 999\n\
-         denyMessage = \"This tool is switched off for this agent in Goni.\"\n"
+         denyMessage = \"This tool is switched off in Goni. For memory, use Goni's memory_add tool.\"\n"
     ))
 }
 
 /// Writes the agent's [`policy`] into the account's folder and returns the arguments that load
-/// it as an admin policy (the tier nothing else overrides). No arguments when every tool is on.
+/// it as an admin policy (the tier nothing else overrides).
 pub fn policy_args(home: &Path, agent_id: &str, tools: &goni_core::AgentTools) -> std::io::Result<Vec<String>> {
     let dir = home.join(".gemini").join("goni-policies");
     let path = dir.join(format!("{agent_id}.toml"));
@@ -447,22 +507,59 @@ mod charge_tests {
 }
 
 #[cfg(test)]
+mod trust_tests {
+    use super::*;
+
+    #[test]
+    fn trusts_only_a_folder_without_gemini_settings_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("goni-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (trust, args) = trust_args(&dir, "goni-room");
+        assert_eq!(trust, FolderTrust::Trusted);
+        assert_eq!(args, ["--skip-trust", "--allowed-mcp-server-names", "goni-room"]);
+
+        std::fs::create_dir_all(dir.join(".gemini")).unwrap();
+        let (trust, args) = trust_args(&dir, "goni-room");
+        assert_eq!(trust, FolderTrust::HasOwnSettings);
+        assert_eq!(args, ["--allowed-mcp-server-names", "goni-room"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_search_and_page_reading_use_flash_lite() {
+        let aliases = &goni_settings()["modelConfigs"]["customAliases"];
+        assert_eq!(aliases["web-search"]["modelConfig"]["model"], WEB_MODEL);
+        assert_eq!(
+            aliases["web-search"]["modelConfig"]["generateContentConfig"]["tools"][0],
+            json!({ "googleSearch": {} })
+        );
+        assert_eq!(aliases["web-fetch"]["modelConfig"]["model"], WEB_MODEL);
+    }
+
+    #[test]
+    fn the_account_never_loads_a_folders_env_file() {
+        assert_eq!(goni_settings()["advanced"]["ignoreLocalEnv"], true);
+    }
+}
+
+#[cfg(test)]
 mod policy_tests {
     use super::*;
 
     #[test]
     fn denies_only_the_tools_switched_off() {
         let all = goni_core::AgentTools::default();
-        assert!(policy(&all).is_none());
+        // Gemini's own memory is off even with every tool on.
+        assert!(policy(&all).unwrap().contains(r#"toolName = ["save_memory"]"#));
         let no_commands = goni_core::AgentTools { run_commands: false, ..Default::default() };
         let text = policy(&no_commands).unwrap();
-        assert!(text.contains(r#"toolName = ["run_shell_command"]"#), "{text}");
+        assert!(text.contains(r#"toolName = ["save_memory", "run_shell_command"]"#), "{text}");
         assert!(text.contains(r#"decision = "deny""#));
         let nothing =
             goni_core::AgentTools { edit_files: false, run_commands: false, web: false, ..Default::default() };
         assert_eq!(
             denied_tools(&nothing),
-            ["write_file", "replace", "run_shell_command", "google_web_search", "web_fetch"]
+            ["save_memory", "write_file", "replace", "run_shell_command", "google_web_search", "web_fetch"]
         );
     }
 
@@ -474,8 +571,10 @@ mod policy_tests {
         assert_eq!(args[0], "--admin-policy");
         let path = PathBuf::from(&args[1]);
         assert!(std::fs::read_to_string(&path).unwrap().contains("web_fetch"));
-        assert!(policy_args(&home, "agent-1", &goni_core::AgentTools::default()).unwrap().is_empty());
-        assert!(!path.exists());
+        // With every tool on, the policy still turns Gemini's own memory off.
+        let all = policy_args(&home, "agent-1", &goni_core::AgentTools::default()).unwrap();
+        assert_eq!(all, args);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("web_fetch"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

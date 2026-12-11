@@ -815,12 +815,18 @@ async fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Accoun
         // shared memory replaces it.
         env.push((DISABLE_CLAUDE_MEMORY.to_owned(), "1".into()));
     }
+    let mut gemini_trust = None;
     if account.provider == goni_core::Provider::Gemini {
         // Gemini runs read-only commands without asking: a policy refuses the tools that are off.
         let policy =
             goni_agents::gemini::policy_args(std::path::Path::new(&account.config_dir), &agent.id, &agent.tools)
                 .map_err(|e| format!("Could not write the agent's Gemini tool policy: {e}"))?;
         args.extend(policy);
+        // Room tools need a trusted folder: Goni trusts it for the session only if it has no
+        // Gemini settings of its own.
+        let (trust, trust_args) = goni_agents::gemini::trust_args(&cwd, goni_mcp::SERVER_NAME);
+        args.extend(trust_args);
+        gemini_trust = Some(trust);
     }
     if account.provider == goni_core::Provider::Codex && agent.tools.restricts_own_tools() {
         // Codex then asks before editing files or using the network, and Goni turns down what is off.
@@ -831,7 +837,12 @@ async fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Accoun
         provider: account.provider,
         process: ProcessSpec { program, args, env, cwd: cwd.clone(), api_key },
         cwd,
-        system_prompt: system_prompt(agent),
+        system_prompt: match gemini_trust {
+            Some(goni_agents::gemini::FolderTrust::HasOwnSettings) => {
+                format!("{}\n\n{}", system_prompt(agent), goni_agents::gemini::NO_ROOM_TOOLS)
+            }
+            _ => system_prompt(agent),
+        },
         model: agent.model.clone(),
         effort: agent.effort.clone(),
         tools: agent.tools,

@@ -192,7 +192,10 @@ permission request for a tool that is off is turned down without asking you.
    per account, and hands it to Gemini CLI only when an agent starts; each account also gets its own
    `GEMINI_CLI_HOME` with Gemini CLI's usage statistics and update checks turned off. **Replace key** and
    **Remove key** are on the account; removing the account deletes its key. A new Gemini agent starts on a
-   Flash model, which costs much less than Pro.
+   Flash model, which costs much less than Pro. A Gemini agent gets Goni's room tools (hand-offs, shared
+   memory, artifacts) only in a working folder without a `.gemini` folder of its own: Gemini CLI loads such a
+   folder's settings, hooks and MCP servers once trusted, so Goni doesn't trust it. Web search runs on Flash
+   Lite and needs Google Search quota on your key.
 3. **Agents → New agent**: a name (`@claude`, `@gpt`), an avatar, an account, a model, a working folder, the
    tools it may use and optional instructions. The model list comes from the account's adapter (what your plan offers); "Account
    default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.

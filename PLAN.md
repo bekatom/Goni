@@ -224,8 +224,17 @@ Flash is the suggested model; 3.1 Pro costs roughly $0.10–0.50 a reply at Goni
    list (Gemini sends the older `models` list and switches with `session/set_model`), leftover processes
    (`GEMINI_CLI_NO_RELAUNCH`), tools switched off (a per-agent `--admin-policy`, since Gemini runs read-only
    commands without asking), and a reply that never starts (given up on after 2 minutes; Google's 3.8 Flash
-   hung like this while overloaded). Folder trust only turns off the folder's own skills and hooks; tools
-   still work. Still to try: web, hand-offs, memory and artifacts in a room.
+   hung like this while overloaded). Hand-offs, shared memory and artifacts work too (each made a real room
+   call). Gemini CLI starts MCP servers only in a folder it trusts, and trusting one also loads the folder's
+   own `.gemini/` (hooks, MCP servers, a tool discovery command: all run commands). Its system settings can't
+   outrank that (they're read only from an administrator's folder), so Goni trusts a folder for the session
+   (`--skip-trust`) only when it has no `.gemini/`, and always allows no MCP server but its own. In a folder
+   with a `.gemini/` the room tools are off and the agent is told why (checked with a folder whose settings
+   would have run commands: none ran). Also: Gemini's own memory (`save_memory`) is always off so Goni's
+   shared memory is used, a trusted folder's `.env` is never loaded, and web search and page reading use
+   Flash Lite (Gemini CLI otherwise uses 3 Flash for them, whatever the agent's model).
+   Still to try: web search. With the test key every Google Search request gets a quota error (free tier),
+   so it fails at once with that error; it needs a key with search quota.
 4. [x] Usage: tokens per reply, and an estimated cost from Google's prices, in Usage and the reply's usage
    button.
 
