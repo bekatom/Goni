@@ -92,7 +92,10 @@ newest things that happened: replies, failed and stopped replies, hand-offs, sch
 (with how many files), artifacts created, changed or restored, and memories suggested or saved. Click one to open
 it where it happened. **See all** (or "activity" in ⌘K) opens the Activity page: everything, newest first, filtered
 by room, agent and kind, 50 at a time with Load more. On any finished reply, the coins button in its toolbar shows
-what it used: running time, tokens and, for Claude, the API-equivalent cost. The Accounts page shows the same limit
+what it used: running time, tokens and, for Claude, the API-equivalent cost (what the tokens would cost on
+Anthropic's API, not money spent). Gemini replies show an **estimated charge** instead, which you do pay: Google's
+price for each model Gemini reports, with thinking billed as output and cache reads at the cache price, at the price
+for prompts up to 200k tokens; your Google Cloud bill has the exact amount. The Accounts page shows the same limit
 bars. **Agents** has a card per agent: its
 status (idle, working, waiting for you, or last reply failed), replies finished today, account and model, and
 where it last worked, with Message and Edit. **Usage** shows today or the last 7 days: replies, tokens,

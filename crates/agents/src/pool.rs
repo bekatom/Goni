@@ -322,8 +322,13 @@ impl AgentPool {
         // An unchanged total is the last reply's, not news from this one.
         let reported_cost = cost_after.is_some() && cost_after != cost_before;
         let cost = cost_of_reply(cost_before, cost_after).filter(|_| reported_cost);
-        if let Some(usage) = prompt_usage(&response).or_else(|| cost.map(|_| ReplyUsage::default())) {
-            let _ = events.send(RunEvent::Usage(ReplyUsage { cost_usd: cost, ..usage }));
+        if let Some(mut usage) = prompt_usage(&response).or_else(|| cost.map(|_| ReplyUsage::default())) {
+            usage.cost_usd = cost;
+            if spec.provider == Provider::Gemini {
+                crate::gemini::normalize_usage(&mut usage);
+                usage.charge_usd = crate::gemini::estimate_charge(&response, now_ms());
+            }
+            let _ = events.send(RunEvent::Usage(usage));
         }
         Ok(match response.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn") {
             "end_turn" => Outcome::Completed,
@@ -815,6 +820,12 @@ fn refusal_for(params: &Value, denied: &[String]) -> Option<Value> {
 
 fn session_id(params: &Value) -> Option<&str> {
     params.get("sessionId").and_then(Value::as_str)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Forwards a turn's events and notes whether any came, for [`GEMINI_FIRST_OUTPUT`].

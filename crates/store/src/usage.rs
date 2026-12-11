@@ -7,7 +7,7 @@ use crate::{Result, Store};
 
 const USAGE_COLUMNS: &str = "message_id, agent_id, account_id, room_id, model, input_tokens, output_tokens, \
                              cached_read_tokens, cached_write_tokens, reasoning_tokens, total_tokens, cost_usd, \
-                             started_at, duration_ms";
+                             started_at, duration_ms, charge_usd";
 
 fn tokens(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
@@ -40,6 +40,7 @@ fn usage_from_row(row: &Row<'_>) -> rusqlite::Result<RunUsage> {
         cost_usd: row.get(11)?,
         started_at: row.get(12)?,
         duration_ms: row.get(13)?,
+        charge_usd: row.get(14)?,
     })
 }
 
@@ -47,7 +48,7 @@ fn usage_from_row(row: &Row<'_>) -> rusqlite::Result<RunUsage> {
 const TOTALS: &str = "SELECT {group} AS key, COUNT(*), COUNT(total_tokens),
         SUM(COALESCE(input_tokens, 0)), SUM(COALESCE(output_tokens, 0)), SUM(COALESCE(cached_read_tokens, 0)),
         SUM(COALESCE(cached_write_tokens, 0)), SUM(COALESCE(reasoning_tokens, 0)), SUM(COALESCE(total_tokens, 0)),
-        SUM(cost_usd), SUM(duration_ms)
+        SUM(cost_usd), SUM(duration_ms), SUM(charge_usd)
     FROM run_usage WHERE started_at >= ?1 AND started_at < ?2 AND {group} IS NOT NULL
     GROUP BY key ORDER BY COUNT(*) DESC, SUM(duration_ms) DESC, key";
 
@@ -66,6 +67,7 @@ fn totals_from_row(row: &Row<'_>) -> rusqlite::Result<UsageTotals> {
         },
         cost_usd: row.get(9)?,
         duration_ms: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
+        charge_usd: row.get(11)?,
     })
 }
 
@@ -97,7 +99,7 @@ impl Store {
         self.conn.execute(
             &format!(
                 "INSERT OR REPLACE INTO run_usage ({USAGE_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 usage.message_id,
@@ -114,6 +116,7 @@ impl Store {
                 usage.cost_usd.filter(|c| c.is_finite() && *c >= 0.0),
                 usage.started_at,
                 usage.duration_ms.max(0),
+                usage.charge_usd.filter(|c| c.is_finite() && *c >= 0.0),
             ],
         )?;
         Ok(())

@@ -673,7 +673,8 @@ async fn save_usage(
             reasoning: u.reasoning_tokens,
             total: u.total_tokens,
         }),
-        cost_usd: usage.and_then(|u| u.cost_usd),
+        cost_usd: usage.as_ref().and_then(|u| u.cost_usd),
+        charge_usd: usage.as_ref().and_then(|u| u.charge_usd),
         started_at,
         duration_ms: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
     };

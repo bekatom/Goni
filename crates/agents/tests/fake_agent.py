@@ -104,6 +104,14 @@ for line in sys.stdin:
                 "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`", "kind": "execute"},
                 "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        elif "bill?" in text:
+            # Like Gemini CLI: input includes the cache reads; the total leaves out the thinking.
+            chunk(session, "billed")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn",
+                "usage": {"inputTokens": 1000000, "outputTokens": 100000, "cachedReadTokens": 400000,
+                          "thoughtTokens": 50000, "totalTokens": 1100000},
+                "_meta": {"quota": {"model_usage": [{"model": "gemini-3.5-flash-lite",
+                    "token_count": {"input_tokens": 1000000, "output_tokens": 100000}}]}}}})
         elif "whoami?" in text:
             leaked = bool(api_key) and (any(api_key in v for v in os.environ.values()) or any(api_key in a for a in sys.argv))
             first = parts[0].get("text", "")[:20]

@@ -189,6 +189,81 @@ fn merge(into: &mut Map<String, Value>, from: &Map<String, Value>) {
     }
 }
 
+/// A model's price per 1M tokens in USD (Google's paid tier, standard, prompts up to 200k tokens).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Price {
+    input: f64,
+    output: f64,
+    cached: f64,
+}
+
+/// 1 January 2027, 00:00 UTC, in Unix milliseconds: when Gemini 3.6 and 3.8 Flash double.
+const JAN_2027_MS: i64 = 1_798_761_600_000;
+
+/// Google's price for a model at a time, from its pricing page (December 2026). Thinking tokens
+/// are billed as output. `None` for a model Goni has no price for.
+fn price(model: &str, at_ms: i64) -> Option<Price> {
+    let p = |input, output, cached| Some(Price { input, output, cached });
+    match model.strip_prefix("models/").unwrap_or(model) {
+        "gemini-3.8-flash" | "gemini-3.6-flash" if at_ms < JAN_2027_MS => p(0.75, 3.75, 0.075),
+        "gemini-3.8-flash" | "gemini-3.6-flash" => p(1.50, 7.50, 0.15),
+        "gemini-3.5-flash-lite" => p(0.30, 2.50, 0.03),
+        "gemini-3.1-pro-preview" | "gemini-3.1-pro-preview-customtools" => p(2.00, 12.00, 0.20),
+        "gemini-3-flash-preview" => p(0.50, 3.00, 0.05),
+        "gemini-3.1-flash-lite" | "gemini-3.1-flash-lite-preview" => p(0.25, 1.50, 0.025),
+        // No longer on the page (closed to new keys); its last listed price.
+        "gemini-2.5-pro" => p(1.25, 10.00, 0.125),
+        "gemini-2.5-flash" => p(0.30, 2.50, 0.03),
+        "gemini-2.5-flash-lite" => p(0.10, 0.40, 0.01),
+        "gemini-4-carbon" => p(4.00, 20.00, 0.20),
+        "gemini-4-neon" => p(3.00, 15.00, 0.15),
+        "gemini-4-hydrogen" => p(1.50, 7.50, 0.075),
+        _ => None,
+    }
+}
+
+fn tokens_at(value: &Value, key: &str) -> f64 {
+    // Token counts stay far below 2^53, so the conversion is exact.
+    value.get(key).and_then(Value::as_u64).map_or(0.0, |n| n as f64)
+}
+
+/// What a Gemini reply should cost, in USD, from its `session/prompt` response at `at_ms`: each
+/// model's input and output (`_meta.quota.model_usage`), with the reply's cache reads and
+/// thinking shared out among the models in proportion. An estimate: it uses the price for
+/// prompts up to 200k tokens. `None` when the response has no usage or names a model Goni has
+/// no price for (a partial sum would understate it).
+pub fn estimate_charge(response: &Value, at_ms: i64) -> Option<f64> {
+    let usage = response.get("usage")?;
+    let models = response.pointer("/_meta/quota/model_usage")?.as_array()?;
+    if models.is_empty() {
+        return None;
+    }
+    let (input, output) = (tokens_at(usage, "inputTokens"), tokens_at(usage, "outputTokens"));
+    let (cached, thought) = (tokens_at(usage, "cachedReadTokens"), tokens_at(usage, "thoughtTokens"));
+    let mut charge = 0.0;
+    for entry in models {
+        let price = price(entry.get("model")?.as_str()?, at_ms)?;
+        let counts = entry.get("token_count")?;
+        let (model_in, model_out) = (tokens_at(counts, "input_tokens"), tokens_at(counts, "output_tokens"));
+        let in_share = if input > 0.0 { model_in / input } else { 0.0 };
+        let out_share = if output > 0.0 { model_out / output } else { in_share };
+        let model_cached = (cached * in_share).min(model_in);
+        let model_thought = thought * out_share;
+        charge += ((model_in - model_cached) * price.input
+            + model_cached * price.cached
+            + (model_out + model_thought) * price.output)
+            / 1_000_000.0;
+    }
+    Some(charge).filter(|c| c.is_finite() && *c >= 0.0)
+}
+
+/// Gemini's token counts as Goni shows them for every provider: its input includes the cache
+/// reads, and its total leaves out the thinking.
+pub fn normalize_usage(usage: &mut crate::usage::ReplyUsage) {
+    usage.input_tokens = usage.input_tokens.saturating_sub(usage.cached_read_tokens);
+    usage.total_tokens = usage.input_tokens + usage.cached_read_tokens + usage.output_tokens + usage.reasoning_tokens;
+}
+
 /// Gemini CLI's own tools behind each Goni tool switch.
 fn denied_tools(tools: &goni_core::AgentTools) -> Vec<&'static str> {
     let mut denied = Vec::new();
@@ -293,6 +368,82 @@ pub(crate) async fn auth_status(config: &AccountConfig, keychain: &Keychain) -> 
 /// Signing out deletes the account's key.
 pub(crate) async fn logout(config: &AccountConfig, keychain: &Keychain) -> Result<(), AuthError> {
     keychain.delete(&config.account_id).await
+}
+
+#[cfg(test)]
+mod charge_tests {
+    use super::*;
+
+    fn reply(models: Value, cached: u64, thought: u64) -> Value {
+        let (input, output) = models.as_array().unwrap().iter().fold((0, 0), |(i, o), m| {
+            (
+                i + m["token_count"]["input_tokens"].as_u64().unwrap(),
+                o + m["token_count"]["output_tokens"].as_u64().unwrap(),
+            )
+        });
+        json!({
+            "stopReason": "end_turn",
+            "usage": { "inputTokens": input, "outputTokens": output, "cachedReadTokens": cached, "thoughtTokens": thought },
+            "_meta": { "quota": { "model_usage": models } }
+        })
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn prices_input_cache_output_and_thinking() {
+        // 1M input of which 400k from the cache, 100k output and 50k thinking on Flash Lite:
+        // 600k × 0.30 + 400k × 0.03 + 150k × 2.50 = 0.18 + 0.012 + 0.375.
+        let one = reply(
+            json!([{ "model": "gemini-3.5-flash-lite", "token_count": { "input_tokens": 1_000_000, "output_tokens": 100_000 } }]),
+            400_000,
+            50_000,
+        );
+        assert!(close(estimate_charge(&one, 0).unwrap(), 0.567));
+    }
+
+    #[test]
+    fn shares_cache_and_thinking_across_models_and_follows_dated_prices() {
+        let two = reply(
+            json!([
+                { "model": "gemini-3-flash-preview", "token_count": { "input_tokens": 750_000, "output_tokens": 0 } },
+                { "model": "gemini-3.8-flash", "token_count": { "input_tokens": 250_000, "output_tokens": 1_000_000 } }
+            ]),
+            0,
+            0,
+        );
+        // 0.75 × 0.50 + 0.25 × 0.75 + 1 × 3.75 in 2026; 3.8 Flash doubles in 2027.
+        assert!(close(estimate_charge(&two, JAN_2027_MS - 1).unwrap(), 0.375 + 0.1875 + 3.75));
+        assert!(close(estimate_charge(&two, JAN_2027_MS).unwrap(), 0.375 + 0.375 + 7.5));
+    }
+
+    #[test]
+    fn no_estimate_without_usage_or_for_an_unknown_model() {
+        let unknown = reply(
+            json!([{ "model": "gemini-9-ultra", "token_count": { "input_tokens": 10, "output_tokens": 1 } }]),
+            0,
+            0,
+        );
+        assert!(estimate_charge(&unknown, 0).is_none());
+        assert!(estimate_charge(&json!({ "stopReason": "end_turn" }), 0).is_none());
+        assert!(estimate_charge(&reply(json!([]), 0, 0), 0).is_none());
+    }
+
+    #[test]
+    fn counts_tokens_like_the_other_providers() {
+        let mut usage = crate::usage::ReplyUsage {
+            input_tokens: 21_466,
+            output_tokens: 202,
+            cached_read_tokens: 16_239,
+            reasoning_tokens: 146,
+            total_tokens: 21_668,
+            ..Default::default()
+        };
+        normalize_usage(&mut usage);
+        assert_eq!((usage.input_tokens, usage.total_tokens), (5_227, 21_814));
+    }
 }
 
 #[cfg(test)]

@@ -73,6 +73,7 @@ const totals = (key: string, extra: Partial<UsageTotals> = {}): UsageTotals => (
   repliesWithTokens: 0,
   tokens: { input: 0, output: 0, cachedRead: 0, cachedWrite: 0, reasoning: 0, total: 0 },
   costUsd: null,
+  chargeUsd: null,
   durationMs: 0,
   ...extra,
 });
@@ -2330,6 +2331,7 @@ describe("usage", () => {
             repliesWithTokens: 3 * n,
             tokens: tokens(30_000 * n),
             costUsd: 0.5 * n,
+            chargeUsd: 0.0123 * n,
             durationMs: 95_000 * n,
           }),
           byAgent: [
@@ -2340,7 +2342,14 @@ describe("usage", () => {
               costUsd: 0.5 * n,
               durationMs: 80_000,
             }),
-            totals("a2", { replies: n, repliesWithTokens: n, tokens: tokens(5_000 * n), durationMs: 15_000 }),
+            // A Gemini agent: no API-equivalent, an estimated charge.
+            totals("a2", {
+              replies: n,
+              repliesWithTokens: n,
+              tokens: tokens(5_000 * n),
+              chargeUsd: 0.0123 * n,
+              durationMs: 15_000,
+            }),
             totals("a-gone", { replies: 1, durationMs: 3_000 }),
           ],
           byAccount: [
@@ -2399,15 +2408,16 @@ describe("usage", () => {
     const panel = await screen.findByRole("region", { name: "Usage" });
     expect(await within(panel).findByText(/3 replies · 30k tokens · 1 min 35 s running/)).toBeTruthy();
     expect(within(panel).getByText(/\$0\.50 API-equivalent/)).toBeTruthy();
+    expect(within(panel).getByText(/\$0\.01 est\. charge/)).toBeTruthy();
     const byAgent = within(panel).getByRole("table", { name: "Agent" });
     const rows = within(byAgent)
       .getAllByRole("row")
       .slice(1)
       .map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent));
     expect(rows).toEqual([
-      ["@claude", "2", "25k", "1 min 20 s", "$0.50"],
-      ["@sol", "1", "5k", "15 s", "—"],
-      ["Deleted agent", "1", "—", "3 s", "—"],
+      ["@claude", "2", "25k", "1 min 20 s", "$0.50", "—"],
+      ["@sol", "1", "5k", "15 s", "—", "$0.01"],
+      ["Deleted agent", "1", "—", "3 s", "—", "—"],
     ]);
     expect(
       within(within(panel).getByRole("table", { name: "Account" })).getByText("Claude Max"),
@@ -2517,6 +2527,7 @@ describe("usage", () => {
       model: null,
       tokens: { input: 12, output: 340, cachedRead: 20_000, cachedWrite: 1500, reasoning: 0, total: 21_852 },
       costUsd: 0.4182,
+      chargeUsd: null,
       startedAt: Date.now() - 10_000,
       durationMs: 9_400,
     };

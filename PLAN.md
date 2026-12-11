@@ -226,7 +226,7 @@ Flash is the suggested model; 3.1 Pro costs roughly $0.10–0.50 a reply at Goni
    commands without asking), and a reply that never starts (given up on after 2 minutes; Google's 3.8 Flash
    hung like this while overloaded). Folder trust only turns off the folder's own skills and hooks; tools
    still work. Still to try: web, hand-offs, memory and artifacts in a room.
-4. [ ] Usage: tokens per reply, and an estimated cost from Google's prices, in Usage and the reply's usage
+4. [x] Usage: tokens per reply, and an estimated cost from Google's prices, in Usage and the reply's usage
    button.
 
 ### Later

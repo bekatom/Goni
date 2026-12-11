@@ -77,6 +77,12 @@ export function formatUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** A small amount in USD with enough digits to see it: "$0.003", "$0.42", "under $0.001". */
+export function formatUsdFine(usd: number): string {
+  if (usd > 0 && usd < 0.0005) return "under $0.001";
+  return usd < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
+}
+
 /** When something ahead happens, briefly: "3:23 PM", "tomorrow 3:23 PM", "Tue 3:23 PM", "15 Dec". */
 export function formatAhead(ms: number, now = Date.now()): string {
   const days = Math.round((startOfDay(ms) - startOfDay(now)) / 86_400_000);

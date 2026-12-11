@@ -40,6 +40,8 @@ pub struct RunUsage {
     pub tokens: Option<TokenCounts>,
     /// What the same tokens would cost on the API, in USD (Claude only). Not money spent.
     pub cost_usd: Option<f64>,
+    /// What the reply is estimated to be charged, in USD, from the provider's prices (Gemini).
+    pub charge_usd: Option<f64>,
     #[specta(type = specta_typescript::Number)]
     pub started_at: TimestampMs,
     /// From sending the prompt to the agent's last word, waits for permission included.
@@ -85,6 +87,8 @@ pub struct UsageTotals {
     pub tokens: TokenCounts,
     /// API-equivalent cost of the replies that have one (Claude's), in USD; `None` when none has.
     pub cost_usd: Option<f64>,
+    /// Estimated charge of the replies that have one (Gemini's), in USD; `None` when none has.
+    pub charge_usd: Option<f64>,
     #[specta(type = specta_typescript::Number)]
     pub duration_ms: i64,
 }

@@ -1,7 +1,7 @@
 import { Coins } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { commands } from "@/bindings";
-import { formatAhead, formatDuration, formatTokens, formatUsd } from "@/lib/format";
+import { formatAhead, formatDuration, formatTokens, formatUsd, formatUsdFine } from "@/lib/format";
 import type { AccountLimit, RunUsage, UsageTotals } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { whenText } from "@/lib/where";
@@ -11,6 +11,10 @@ import { useWorkspace } from "@/state/workspace";
 /** Explains the cost figures wherever they appear. */
 export const COST_NOTE =
   "What the same tokens would cost on Anthropic's API. Your subscription doesn't charge per reply; Claude reports this, ChatGPT doesn't.";
+
+/** Explains the estimated charge (Gemini, billed per token). */
+export const CHARGE_NOTE =
+  "Estimated from Google's prices for the tokens Gemini reported, at the price for prompts up to 200k tokens. Your Google Cloud bill has the exact amount.";
 
 /** A window's name: "5-hour", "7-day", "7-day Opus", … */
 export function windowLabel(window: string): string {
@@ -102,6 +106,9 @@ function TotalsLine({ totals }: { totals: UsageTotals }) {
       {totals.costUsd !== null && (
         <span title={COST_NOTE}> · {formatUsd(totals.costUsd)} API-equivalent</span>
       )}
+      {totals.chargeUsd !== null && (
+        <span title={CHARGE_NOTE}> · {formatUsdFine(totals.chargeUsd)} est. charge</span>
+      )}
     </span>
   );
 }
@@ -116,6 +123,8 @@ function TotalsTable({
   nameOf: (key: string) => string;
 }) {
   if (rows.length === 0) return null;
+  // Only Gemini replies have a charge: the column shows once one does.
+  const charges = rows.some((row) => row.chargeUsd !== null);
   return (
     <table aria-label={label} className="w-full table-fixed text-[12px] tabular-nums">
       <colgroup>
@@ -124,6 +133,7 @@ function TotalsTable({
         <col className="w-20" />
         <col className="w-28" />
         <col className="w-28" />
+        {charges && <col className="w-24" />}
       </colgroup>
       <thead>
         <tr className="text-left text-[11px] text-muted-foreground">
@@ -134,6 +144,11 @@ function TotalsTable({
           <th className="py-1 pl-2 text-right font-medium" title={COST_NOTE}>
             API-equivalent
           </th>
+          {charges && (
+            <th className="py-1 pl-2 text-right font-medium" title={CHARGE_NOTE}>
+              Est. charge
+            </th>
+          )}
         </tr>
       </thead>
       <tbody className="divide-y divide-border">
@@ -149,6 +164,11 @@ function TotalsTable({
             </td>
             <td className="px-2 py-1 text-right">{formatDuration(row.durationMs)}</td>
             <td className="py-1 pl-2 text-right">{row.costUsd === null ? "—" : formatUsd(row.costUsd)}</td>
+            {charges && (
+              <td className="py-1 pl-2 text-right">
+                {row.chargeUsd === null ? "—" : formatUsdFine(row.chargeUsd)}
+              </td>
+            )}
           </tr>
         ))}
       </tbody>
@@ -285,6 +305,11 @@ export function ReplyUsageButton({ messageId }: { messageId: string }) {
               {usage.costUsd !== null && (
                 <span className="block" title={COST_NOTE}>
                   API-equivalent: {formatUsd(usage.costUsd)}
+                </span>
+              )}
+              {usage.chargeUsd !== null && (
+                <span className="block" title={CHARGE_NOTE}>
+                  Estimated charge: {formatUsdFine(usage.chargeUsd)}
                 </span>
               )}
             </span>

@@ -2147,6 +2147,7 @@ mod tests {
                 total: 21_852,
             }),
             cost_usd: Some(0.42),
+            charge_usd: None,
             started_at: 5_000,
             duration_ms: 8_250,
         };
@@ -2165,6 +2166,7 @@ mod tests {
         let second = RunUsage {
             message_id: other.id.clone(),
             cost_usd: None,
+            charge_usd: Some(0.031),
             started_at: 6_000,
             duration_ms: 750,
             ..usage.clone()
@@ -2177,6 +2179,9 @@ mod tests {
             (summary.total.tokens.total, summary.total.cost_usd, summary.total.duration_ms),
             (21_852, None, 1_650)
         );
+        // An estimated charge (Gemini's) is kept apart from the API-equivalent cost.
+        assert_eq!(summary.total.charge_usd, Some(0.031));
+        assert_eq!(store.run_usage(&other.id).unwrap().and_then(|u| u.charge_usd), Some(0.031));
         assert_eq!(summary.by_agent.len(), 1);
         assert_eq!((summary.by_agent[0].key.as_str(), summary.by_agent[0].replies), (agent.id.as_str(), 2));
         assert_eq!(summary.by_account[0].key, account.id);
@@ -2366,6 +2371,7 @@ mod tests {
             model: None,
             tokens: None,
             cost_usd: Some(0.5),
+            charge_usd: None,
             started_at,
             duration_ms: 4000,
         };

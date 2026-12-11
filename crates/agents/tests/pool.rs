@@ -361,6 +361,7 @@ async fn reports_each_replys_usage_and_the_accounts_limits() {
                 reasoning_tokens: 0,
                 total_tokens: 2150,
                 cost_usd: Some(0.25),
+                charge_usd: None,
             }))
         );
     }
@@ -439,6 +440,20 @@ async fn gemini_agents_get_their_key_once_and_instructions_in_each_first_message
     assert_eq!(outcome.unwrap(), Outcome::Cancelled);
     assert_eq!(text_of(&drain(rx).await), "working");
     quick.shutdown().await;
+
+    // A Gemini reply's usage: cache reads out of the input, thinking in the total, and an estimated
+    // charge from Google's prices (1M input of which 400k cached, 100k output, 50k thinking on
+    // Flash Lite: 600k × 0.30 + 400k × 0.03 + 150k × 2.50 per 1M = $0.567).
+    let (tx, rx) = mpsc::unbounded_channel();
+    pool.prompt(&agent, "r1", "bill?".into(), tx).await.unwrap();
+    let usage = drain(rx).await.into_iter().find_map(|e| match e {
+        RunEvent::Usage(u) => Some(u),
+        _ => None,
+    });
+    let usage = usage.unwrap();
+    assert_eq!((usage.input_tokens, usage.cached_read_tokens, usage.total_tokens), (600_000, 400_000, 1_150_000));
+    assert!((usage.charge_usd.unwrap() - 0.567).abs() < 1e-9, "{usage:?}");
+    assert_eq!(usage.cost_usd, None);
 
     // Listing models authenticates first too.
     let models = list_models(&agent.process, Provider::Gemini, &agent.cwd).await.unwrap();

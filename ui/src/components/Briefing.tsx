@@ -18,7 +18,7 @@ import { MyAvatar } from "@/components/MyAvatar";
 import { Page } from "@/components/Page";
 import { windowLabel } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
-import { formatAhead, formatDuration, formatTokens, formatUsd } from "@/lib/format";
+import { formatAhead, formatDuration, formatTokens, formatUsd, formatUsdFine } from "@/lib/format";
 import type {
   Account,
   AccountLimit,
@@ -374,6 +374,7 @@ export function BriefingBody({ briefing }: { briefing: Briefing }) {
             {b.usage.replies === 1 ? "1 reply" : `${b.usage.replies} replies`} ·{" "}
             {formatTokens(b.usage.tokens.total)} tokens · {formatDuration(b.usage.durationMs)} running
             {b.usage.costUsd !== null && ` · ${formatUsd(b.usage.costUsd)} API-equivalent`}
+            {b.usage.chargeUsd !== null && ` · ${formatUsdFine(b.usage.chargeUsd)} est. charge`}
           </p>
         </Part>
       )}

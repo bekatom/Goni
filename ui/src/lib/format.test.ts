@@ -36,7 +36,9 @@ describe("formatElapsed", () => {
 
 describe("usage figures", () => {
   it("formats durations, tokens, dollars and times ahead", async () => {
-    const { formatAhead, formatDuration, formatTokens, formatUsd } = await import("@/lib/format");
+    const { formatAhead, formatDuration, formatTokens, formatUsd, formatUsdFine } = await import(
+      "@/lib/format"
+    );
     expect([
       formatDuration(400),
       formatDuration(42_000),
@@ -50,6 +52,11 @@ describe("usage figures", () => {
       "1.3M",
     ]);
     expect([formatUsd(4.2), formatUsd(0.001), formatUsd(0)]).toEqual(["$4.20", "under $0.01", "$0.00"]);
+    expect([formatUsdFine(0.0034), formatUsdFine(0.0001), formatUsdFine(0.42)]).toEqual([
+      "$0.003",
+      "under $0.001",
+      "$0.42",
+    ]);
     const now = new Date(2026, 11, 11, 13, 0).getTime();
     const at = (d: number, h: number) => new Date(2026, 11, d, h, 30).getTime();
     expect(formatAhead(at(11, 15), now)).toMatch(/^3:30/);

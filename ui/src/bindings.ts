@@ -1311,6 +1311,8 @@ export type RunUsage_Deserialize = {
 	tokens?: TokenCounts | null,
 	/**  What the same tokens would cost on the API, in USD (Claude only). Not money spent. */
 	costUsd?: number | null,
+	/**  What the reply is estimated to be charged, in USD, from the provider's prices (Gemini). */
+	chargeUsd?: number | null,
 	startedAt: number,
 	/**  From sending the prompt to the agent's last word, waits for permission included. */
 	durationMs: number,
@@ -1328,6 +1330,8 @@ export type RunUsage_Serialize = {
 	tokens: TokenCounts | null,
 	/**  What the same tokens would cost on the API, in USD (Claude only). Not money spent. */
 	costUsd: number | null,
+	/**  What the reply is estimated to be charged, in USD, from the provider's prices (Gemini). */
+	chargeUsd: number | null,
 	startedAt: number,
 	/**  From sending the prompt to the agent's last word, waits for permission included. */
 	durationMs: number,
@@ -1555,6 +1559,8 @@ export type UsageTotals_Deserialize = {
 	tokens: TokenCounts,
 	/**  API-equivalent cost of the replies that have one (Claude's), in USD; `None` when none has. */
 	costUsd?: number | null,
+	/**  Estimated charge of the replies that have one (Gemini's), in USD; `None` when none has. */
+	chargeUsd?: number | null,
 	durationMs: number,
 };
 
@@ -1568,6 +1574,8 @@ export type UsageTotals_Serialize = {
 	tokens: TokenCounts,
 	/**  API-equivalent cost of the replies that have one (Claude's), in USD; `None` when none has. */
 	costUsd: number | null,
+	/**  Estimated charge of the replies that have one (Gemini's), in USD; `None` when none has. */
+	chargeUsd: number | null,
 	durationMs: number,
 };
 

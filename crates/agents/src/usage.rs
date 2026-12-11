@@ -19,8 +19,11 @@ pub struct ReplyUsage {
     /// Thinking (Codex reports it; Claude counts it in output).
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
-    /// What the reply would cost on the API, in USD (Claude only).
+    /// What the reply would cost on the API, in USD (Claude only). Not money spent.
     pub cost_usd: Option<f64>,
+    /// What the reply is estimated to be charged, in USD, from the provider's prices (Gemini,
+    /// billed per token).
+    pub charge_usd: Option<f64>,
 }
 
 /// One usage-limit window of an account, as last reported.
@@ -51,6 +54,7 @@ pub fn prompt_usage(response: &Value) -> Option<ReplyUsage> {
         reasoning_tokens: count(usage.get("thoughtTokens")),
         total_tokens: count(usage.get("totalTokens")),
         cost_usd: None,
+        charge_usd: None,
     };
     if reply.total_tokens == 0 {
         reply.total_tokens =
@@ -158,6 +162,7 @@ mod tests {
                 reasoning_tokens: 0,
                 total_tokens: 21852,
                 cost_usd: None,
+                charge_usd: None,
             })
         );
         // codex-acp: thought tokens; cache counters may be missing or null.

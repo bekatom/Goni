@@ -246,6 +246,8 @@ const STEPS: &[&str] = &[
         seen_at      INTEGER NOT NULL,
         PRIMARY KEY (account_id, window)
     );",
+    // Gemini: what a reply is estimated to be charged, from Google's prices.
+    "ALTER TABLE run_usage ADD COLUMN charge_usd REAL;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {
