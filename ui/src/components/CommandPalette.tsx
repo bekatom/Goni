@@ -2,6 +2,7 @@ import {
   Brain,
   Files,
   Hash,
+  History,
   Layers,
   MessageCircle,
   MessageSquare,
@@ -161,6 +162,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         hint: `${mod}⇧M`,
         icon: <Radar />,
         run: close(() => app.setView("mission")),
+      },
+      {
+        id: "activity",
+        group: "Actions",
+        label: "Open activity",
+        text: "activity recent history happened log feed",
+        icon: <History />,
+        run: close(() => app.setView("activity")),
       },
       {
         id: "files",

@@ -83,6 +83,8 @@ export const commands = {
 	 *  milliseconds; a number, since JavaScript has no 64-bit integers).
 	 */
 	agentActivity: (since: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentActivity_Serialize[]>("agent_activity", { since }, options),
+	/**  Recent activity for Mission Control, newest first, filtered and a page at a time. */
+	listActivity: (filter: ActivityFilter_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ActivityItem_Serialize[]>("list_activity", { filter }, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
 	/**
@@ -267,6 +269,101 @@ export type ActiveRun_Serialize = {
 	/**  Hand-offs that led to this run (0 when I started it). */
 	hops: number,
 };
+
+/**  Which activity to list. */
+export type ActivityFilter = ActivityFilter_Serialize | ActivityFilter_Deserialize;
+
+/**  Which activity to list. */
+export type ActivityFilter_Deserialize = {
+	roomId?: string | null,
+	agentId?: string | null,
+	/**  Only these kinds; empty for all. */
+	kinds?: ActivityKind[],
+	/**  Only entries older than this one: the `cursor` of the last entry of the previous page. */
+	before?: string | null,
+	/**  At most this many (1 to [`ACTIVITY_PAGE_MAX`]); 0 for the default. */
+	limit?: number,
+};
+
+/**  Which activity to list. */
+export type ActivityFilter_Serialize = {
+	roomId: string | null,
+	agentId: string | null,
+	/**  Only these kinds; empty for all. */
+	kinds: ActivityKind[],
+	/**  Only entries older than this one: the `cursor` of the last entry of the previous page. */
+	before: string | null,
+	/**  At most this many (1 to [`ACTIVITY_PAGE_MAX`]); 0 for the default. */
+	limit: number,
+};
+
+/**  One thing that happened. */
+export type ActivityItem = ActivityItem_Serialize | ActivityItem_Deserialize;
+
+/**  One thing that happened. */
+export type ActivityItem_Deserialize = {
+	/**  Unique across kinds; also the paging cursor's tie-breaker. */
+	key: string,
+	kind: ActivityKind,
+	at: number,
+	/**  The agent that did it; `None` when I did. */
+	agentId?: string | null,
+	roomId?: string | null,
+	threadId?: string | null,
+	/**  The message it happened in, to open it there. */
+	messageId?: string | null,
+	/**  The artifact or memory it is about. */
+	targetId?: string | null,
+	/**  A short excerpt: the message's text (or the error), the artifact's title, the memory's text. */
+	summary: string,
+	/**
+	 *  More about it: "created", "updated" or "restored" for an artifact; the memory's status;
+	 *  the job's title; how many files I sent with a message.
+	 */
+	detail?: string | null,
+};
+
+/**  One thing that happened. */
+export type ActivityItem_Serialize = {
+	/**  Unique across kinds; also the paging cursor's tie-breaker. */
+	key: string,
+	kind: ActivityKind,
+	at: number,
+	/**  The agent that did it; `None` when I did. */
+	agentId: string | null,
+	roomId: string | null,
+	threadId: string | null,
+	/**  The message it happened in, to open it there. */
+	messageId: string | null,
+	/**  The artifact or memory it is about. */
+	targetId: string | null,
+	/**  A short excerpt: the message's text (or the error), the artifact's title, the memory's text. */
+	summary: string,
+	/**
+	 *  More about it: "created", "updated" or "restored" for an artifact; the memory's status;
+	 *  the job's title; how many files I sent with a message.
+	 */
+	detail: string | null,
+};
+
+/**  What one activity entry is about. */
+export type ActivityKind = 
+/**  An agent finished a reply. */
+"reply" | 
+/**  An agent's reply to a scheduled job. */
+"job" | 
+/**  An agent's reply failed. */
+"failed" | 
+/**  I stopped an agent's reply (or Goni closed before it finished). */
+"stopped" | 
+/**  An agent posted with the room tool, handing work to the agents it mentions. */
+"handoff" | 
+/**  I wrote a message. */
+"message" | 
+/**  An artifact was created, changed or restored. */
+"artifact" | 
+/**  A memory was suggested or saved. */
+"memory";
 
 /**  One provider's adapter. */
 export type AdapterStatus = {

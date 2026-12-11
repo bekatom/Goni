@@ -3,11 +3,13 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+mod activity;
 mod artifact;
 mod attach;
 mod errors;
 mod memory;
 mod schedule;
+pub use activity::*;
 pub use artifact::*;
 pub use attach::*;
 pub use errors::*;

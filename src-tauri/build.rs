@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "list_failed_replies",
     "dismiss_failure",
     "agent_activity",
+    "list_activity",
     "list_accounts",
     "account_status",
     "create_account",

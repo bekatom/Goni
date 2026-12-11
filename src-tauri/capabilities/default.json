@@ -57,6 +57,7 @@
     "allow-list-failed-replies",
     "allow-dismiss-failure",
     "allow-agent-activity",
+    "allow-list-activity",
     "allow-list-accounts",
     "allow-account-status",
     "allow-create-account",

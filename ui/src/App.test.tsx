@@ -16,6 +16,7 @@ import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
   Account,
   ActiveRun,
+  ActivityItem,
   Agent,
   AgentActivity,
   Artifact,
@@ -70,6 +71,8 @@ type Backend = {
   failures: Message[];
   /** What agent_activity returns. */
   activity: AgentActivity[];
+  /** What list_activity pages through, newest first. */
+  feed: ActivityItem[];
   memories: Memory[];
   limited: string[];
   /** When the limits in `limited` end; null when the provider didn't say. */
@@ -119,6 +122,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     myAvatar: null,
     failures: [],
     activity: [],
+    feed: [],
     memories: [],
     limited: [],
     limitedUntil: null,
@@ -456,6 +460,27 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "start_login":
           return null;
+        case "list_activity": {
+          const f = a.filter as {
+            roomId?: string | null;
+            agentId?: string | null;
+            kinds?: string[];
+            before?: string | null;
+            limit?: number;
+          };
+          const after = f.before ? db.feed.findIndex((i) => `${i.at}|${i.key}` === f.before) + 1 : 0;
+          return structuredClone(
+            db.feed
+              .slice(after)
+              .filter(
+                (i) =>
+                  (!f.roomId || i.roomId === f.roomId) &&
+                  (!f.agentId || i.agentId === f.agentId) &&
+                  (!f.kinds?.length || f.kinds.includes(i.kind)),
+              )
+              .slice(0, f.limit || 50),
+          );
+        }
         case "agent_activity":
           return structuredClone(db.activity);
         case "list_failed_replies":
@@ -1997,6 +2022,190 @@ describe("mission control", () => {
 
     await act(() => emit("runs-changed", { active: [] }));
     expect(await within(live).findByText("No agent is working right now.")).toBeTruthy();
+  });
+});
+
+describe("recent activity", () => {
+  const room = (id: string, name: string): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+    agentIds: ["a1", "a2"],
+    archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
+  });
+  const entry = (n: number, extra: Partial<ActivityItem>): ActivityItem => ({
+    key: `m:id-${String(n).padStart(4, "0")}`,
+    kind: "reply",
+    at: Date.now() - n * 60_000,
+    agentId: "a1",
+    roomId: "r-dev",
+    threadId: null,
+    messageId: `id-${String(n).padStart(4, "0")}`,
+    targetId: null,
+    summary: `Entry ${n}`,
+    detail: null,
+    ...extra,
+  });
+  const seed = () =>
+    mockBackend({
+      rooms: [room("r-dev", "dev"), room("r-ops", "ops")],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+      feed: [
+        entry(1, { kind: "message", agentId: null, summary: "@claude plan the launch", detail: "1 file" }),
+        entry(2, { summary: "Here is the plan" }),
+        entry(3, { kind: "handoff", summary: "@reviewer check it" }),
+        entry(4, {
+          kind: "failed",
+          agentId: "a2",
+          roomId: "r-ops",
+          threadId: "id-0001",
+          summary: "Usage limit",
+        }),
+        entry(5, {
+          kind: "artifact",
+          key: "a:art-1:2",
+          messageId: null,
+          targetId: "art-1",
+          summary: "Launch plan",
+          detail: "updated",
+        }),
+        entry(6, {
+          kind: "memory",
+          key: "mem:m1",
+          agentId: "a2",
+          messageId: null,
+          targetId: "m1",
+          summary: "Ships on Fridays",
+          detail: "approved",
+        }),
+        entry(7, { kind: "job", summary: "Morning news", detail: "Morning brief" }),
+        entry(8, { agentId: "a-gone", summary: "Old reply" }),
+      ],
+    });
+
+  it("shows the newest entries in Mission Control and opens the full page", async () => {
+    seed();
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const list = await screen.findByRole("list", { name: "Recent activity" });
+    const labels = within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "You wrote",
+      "@claude replied",
+      "@claude handed work on",
+      "@reviewer couldn't finish a reply",
+      '@claude updated "Launch plan"',
+      "@reviewer saved a memory",
+      '@claude did the job "Morning brief"',
+      "Deleted agent replied",
+    ]);
+    const mine = within(list).getByRole("listitem", { name: "You wrote" });
+    expect(mine.textContent).toContain("in #dev · 1 file");
+    expect(mine.textContent).toContain("@claude plan the launch");
+    const failed = within(list).getByRole("listitem", { name: "@reviewer couldn't finish a reply" });
+    expect(failed.textContent).toContain("in a thread in #ops");
+    expect(failed.textContent).toContain("Usage limit");
+
+    await user.click(screen.getByRole("button", { name: /See all/ }));
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
+    expect(await screen.findByRole("list", { name: "Activity" })).toBeTruthy();
+  });
+
+  it("filters by room, agent and kind, and loads more", async () => {
+    const db = seed();
+    for (let n = 9; n <= 60; n++) db.feed.push(entry(n, { summary: `Filler ${n}` }));
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "activity" }));
+    const list = await screen.findByRole("list", { name: "Activity" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(50));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(60));
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+
+    const lastCall = () => db.calls.filter((c) => c.cmd === "list_activity").at(-1)?.args.filter;
+    await user.selectOptions(screen.getByRole("combobox", { name: "Room" }), "r-ops");
+    await waitFor(() => expect(lastCall()).toMatchObject({ roomId: "r-ops", agentId: null, kinds: [] }));
+    expect(
+      await within(screen.getByRole("list", { name: "Activity" })).findAllByRole("listitem"),
+    ).toHaveLength(1);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Room" }), "all");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "a2");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "memory");
+    await waitFor(() => expect(lastCall()).toMatchObject({ roomId: null, agentId: "a2", kinds: ["memory"] }));
+    const only = await screen.findByRole("listitem", { name: "@reviewer saved a memory" });
+    expect(only).toBeTruthy();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "stopped");
+    expect(await screen.findByText("Nothing matches")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(lastCall()).toMatchObject({ roomId: null, agentId: null, kinds: [] }));
+  });
+
+  it("opens an entry where it happened and reloads when something new happens", async () => {
+    const db = seed();
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "activity" }));
+    const list = await screen.findByRole("list", { name: "Activity" });
+
+    await user.click(within(list).getByRole("button", { name: /Launch plan/ }));
+    expect(useApp.getState().view).toBe("artifacts");
+    expect(useArtifacts.getState().open).toMatchObject({ id: "art-1", version: 2 });
+
+    act(() => useApp.setState({ view: "activity" }));
+    await user.click(await screen.findByRole("button", { name: /saved a memory/ }));
+    expect(useApp.getState().view).toBe("memory");
+
+    act(() => useApp.setState({ view: "activity" }));
+    await user.click(await screen.findByRole("button", { name: /couldn't finish a reply/ }));
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r-ops"));
+    expect(useApp.getState().openThreadId).toBe("id-0001");
+
+    // A finished reply reloads the list; a reply still being written doesn't.
+    act(() => useApp.setState({ view: "activity" }));
+    await screen.findByRole("list", { name: "Activity" });
+    const calls = () => db.calls.filter((c) => c.cmd === "list_activity").length;
+    await waitFor(() => expect(calls()).toBeGreaterThan(0));
+    const before = calls();
+    db.feed.unshift(entry(0, { summary: "Brand new reply" }));
+    const message: Message = {
+      id: "id-0000",
+      roomId: "r-dev",
+      author: { kind: "agent", id: "a1" },
+      body: "Brand new reply",
+      createdAt: Date.now(),
+      status: "complete",
+      steps: [],
+      error: null,
+      hops: 0,
+      errorAction: null,
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
+      attachments: [],
+      scheduleId: null,
+      scheduleTitle: null,
+      pinnedAt: null,
+      effort: null,
+      artifacts: [],
+    };
+    await act(() => emit("message-changed", { ...message, status: "streaming" }));
+    await new Promise((r) => setTimeout(r, 500));
+    expect(calls()).toBe(before);
+    await act(() => emit("message-changed", message));
+    expect(await screen.findByText("Brand new reply")).toBeTruthy();
   });
 });
 

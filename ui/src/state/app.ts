@@ -6,6 +6,7 @@ import { errorMessage } from "@/lib/utils";
 export type View =
   | "room"
   | "mission"
+  | "activity"
   | "archived"
   | "agents"
   | "schedule"

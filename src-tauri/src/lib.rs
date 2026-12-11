@@ -68,6 +68,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::list_failed_replies,
             commands::dismiss_failure,
             commands::agent_activity,
+            commands::list_activity,
             accounts::list_accounts,
             accounts::account_status,
             accounts::create_account,

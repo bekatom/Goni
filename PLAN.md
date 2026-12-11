@@ -80,8 +80,71 @@ with `error`), memory suggestions (`list_memories` by status), the error card's 
    Claude → ChatGPT hand-off. Not yet tried in the app: Stop from Live now, and a real failure in Needs you
    (both covered by UI tests).
 
+## Next: Mission Control, part 2 (recent activity and usage)
+
+### A. Recent activity
+
+A feed of what happened, newest first, in a new Mission Control panel and on its own full page (Activity).
+Filters: room, agent, kind. Each entry links to where it happened (message, thread, artifact, memory).
+
+Built only from what Goni already stores, so it needs no new recording:
+- replies finished, failed or stopped (`messages`, agents), with their running time once it is stored (see B)
+- my messages and @mentions
+- hand-offs (`messages.hops > 0`): "@news-opus handed work to @chatgpt-sol"
+- artifacts created, updated or restored (`artifact_versions`, with the message that did it)
+- memories suggested, saved or approved (`memories`, `source_agent_id`)
+- scheduled job replies (`messages.schedule_title`)
+- files I sent (`attachments`), as "+ 2 files" on my message's entry rather than entries of their own
+
+One store query (`list_activity(before, limit, filters)`) unions these into `ActivityItem {kind, at, agent_id,
+room_id, thread_id, message_id, target_id, summary}`, paged by time.
+
+Steps:
+1. [x] Store query, command and Rust tests (each kind, filters, paging, deleted rooms and agents).
+2. [x] Recent activity panel (last 10) in Mission Control and an Activity page with filters and "Load more";
+   live through the events Goni already sends. UI tests.
+   - [x] Checked in the app: the panel, the Activity page, filters and opening entries.
+   - [ ] Not yet seen in the app: a new entry arriving live (covered by a UI test).
+
+### B. Usage
+
+What the adapters really report, checked in their code on 11 Dec 2026:
+
+| | Claude (claude-agent-acp 0.115) | ChatGPT (codex-acp 2.13) |
+| --- | --- | --- |
+| Tokens per reply (input, output, cached, reasoning) | yes, in the prompt response | yes, in the prompt response |
+| Cost | yes, `usage_update.cost` in USD: what the same tokens would cost on the API, **not** money spent on a subscription | no |
+| Subscription limits | yes, `_claude/rateLimit`: 5-hour and 7-day windows, % used, reset time, overage state | not sent over ACP; Codex writes them (5-hour and weekly % used, reset time, plan) to its own session files in `CODEX_HOME/sessions` |
+| Running time | Goni measures it (start to end of each reply) | same |
+
+So Goni can show tokens and running time for both, an **API-equivalent cost** for Claude (labelled as such,
+never as spending), and subscription limits for both. Real API spending does not exist here: Goni only uses
+subscriptions, never API keys.
+
+What to build:
+- Record per reply, in a new `run_usage` table (migration 19): message, agent, account, room, model, tokens
+  by kind, API-equivalent cost (Claude, the difference in the session's cumulative cost over the reply),
+  running time. Kept with the message; deleted with it.
+- Record each account's latest limits in `account_limits`: window (5-hour, 7-day, weekly…), % used,
+  resets at, plan, when Goni saw it. Claude: from `usage_update`. ChatGPT: read the last `token_count`
+  entry of the newest session file after each reply; an undocumented format, so a file Goni can't read
+  just leaves the last known values, marked with how old they are.
+- Usage panel in Mission Control: today and the last 7 days by agent and by account (tokens, replies,
+  running time, API-equivalent cost), and a bar per limit window with % used and when it resets.
+  Accounts panel gains the same bars. Optional warning in Needs you at 80% of a window.
+- Usage numbers on each reply's footer on hover (tokens, time, cost).
+
+Steps:
+3. [ ] Agents crate: read `usage` from the prompt response and `usage_update` (tokens, cost, limits);
+   tests with the fake adapter.
+4. [ ] Migration 19, `run_usage` and `account_limits`; runner records them; Codex limits from its session
+   file; Rust tests.
+5. [ ] Commands `usage_summary(since)` and `account_limits`; Usage panel, limit bars on Accounts, numbers on
+   replies; UI tests; check in the app with both providers.
+
+Order: A first (all its data exists), then B.
+
 ### Later
 
-Activity timeline per agent (including files and artifacts it changed), hand-off chain view, usage over time
-(depends on what the Claude and Codex adapters report), notifications or a menu-bar badge when something needs
-me, and then missions.
+Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and
+then missions.

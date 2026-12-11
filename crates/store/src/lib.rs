@@ -9,6 +9,7 @@ use goni_core::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+mod activity;
 mod artifacts;
 mod memory;
 mod migrations;
@@ -1313,6 +1314,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use goni_core::ActivityItem;
+
     use super::*;
 
     #[test]
@@ -1931,6 +1936,179 @@ mod tests {
             }
         );
         assert_eq!(store.agent_activity(now_ms() + 1).unwrap().iter().map(|a| a.replies_today).sum::<u32>(), 0);
+    }
+
+    #[test]
+    fn activity_lists_what_happened_newest_first() {
+        use goni_core::{ActivityFilter, ActivityKind as K, ArtifactChanges, ArtifactInput, ArtifactKind};
+        let store = Store::open_in_memory().unwrap();
+        let (account, claude) = account_and_agent(&store);
+        let reviewer = store.create_agent(&AgentInput::new("reviewer", &account.id, "", "/tmp/w")).unwrap();
+        let dev = store.create_room("dev", "").unwrap();
+        let ops = store.create_room("ops", "").unwrap();
+        // Each step gets its own time, so the order is certain.
+        let at = std::cell::Cell::new(1_000);
+        let stamp = |table: &str, column: &str, id: &str| {
+            at.set(at.get() + 10);
+            store
+                .conn
+                .execute(&format!("UPDATE {table} SET created_at = ?1 WHERE {column} = ?2"), params![at.get(), id])
+                .unwrap();
+        };
+        let reply = |room: &str, agent: &str, thread: Option<&str>, status: MessageStatus, error: Option<&str>| {
+            let m = store.start_agent_message(room, agent, thread).unwrap();
+            store.save_agent_progress(&m.id, "Here is the plan", &[]).unwrap();
+            let m = store.finish_agent_message(&m.id, status, error).unwrap();
+            stamp("messages", "id", &m.id);
+            m
+        };
+
+        let dir = Path::new("/tmp/goni-activity");
+        let file = store.stage_attachment("notes.md", "text/markdown", 4, dir).unwrap();
+        let mine = store
+            .post_message_with(
+                &dev.id,
+                &Author::Me,
+                "@claude plan it",
+                None,
+                std::slice::from_ref(&file.attachment.id),
+                None,
+            )
+            .unwrap();
+        stamp("messages", "id", &mine.id);
+        let done = reply(&dev.id, &claude.id, None, MessageStatus::Complete, None);
+        let failed = reply(&dev.id, &reviewer.id, Some(&mine.id), MessageStatus::Failed, Some("Usage limit"));
+        reply(&ops.id, &claude.id, None, MessageStatus::Cancelled, None);
+        let handoff = store.post_handoff(&dev.id, &claude.id, "@reviewer check it", 1, None, None).unwrap();
+        stamp("messages", "id", &handoff.id);
+        // A job's reply keeps the job's title even once the job itself is deleted.
+        let job = reply(&ops.id, &reviewer.id, None, MessageStatus::Complete, None);
+        store.conn.execute("UPDATE messages SET schedule_title = 'Morning brief' WHERE id = ?1", [&job.id]).unwrap();
+        let streaming = store.start_agent_message(&dev.id, &reviewer.id, None).unwrap();
+
+        let place = ArtifactPlace { room_id: &dev.id, thread_id: None, message_id: Some(&done.id) };
+        let input = ArtifactInput {
+            kind: ArtifactKind::Document,
+            title: "Launch plan".into(),
+            description: String::new(),
+            language: None,
+            filename: None,
+            content: "# v1".into(),
+        };
+        let by = Author::Agent { id: claude.id.clone() };
+        let doc = store.create_artifact(&place, &by, &input, BTreeMap::new()).unwrap();
+        let changes = ArtifactChanges { content: Some("# v2".into()), ..Default::default() };
+        store.update_artifact(&doc.id, 1, &Author::Me, &changes, None).unwrap();
+        store.restore_artifact_version(&doc.id, 1, 2, &by, Some(&done.id)).unwrap();
+        for version in 1..=3 {
+            at.set(at.get() + 10);
+            store
+                .conn
+                .execute(
+                    "UPDATE artifact_versions SET created_at = ?1 WHERE artifact_id = ?2 AND version = ?3",
+                    params![at.get(), doc.id, version],
+                )
+                .unwrap();
+        }
+        let memory = store
+            .add_memory(
+                &MemoryInput {
+                    text: "Ships on Fridays".into(),
+                    scope: None,
+                    tags: vec![],
+                    source_agent_id: Some(reviewer.id.clone()),
+                    source_message_id: Some(failed.id.clone()),
+                    pinned: false,
+                },
+                goni_core::MemoryStatus::Suggested,
+            )
+            .unwrap();
+        stamp("memories", "id", &memory.id);
+
+        let all = store.list_activity(&ActivityFilter::default()).unwrap();
+        let kinds: Vec<K> = all.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                K::Memory,
+                K::Artifact,
+                K::Artifact,
+                K::Artifact,
+                K::Job,
+                K::Handoff,
+                K::Stopped,
+                K::Failed,
+                K::Reply,
+                K::Message
+            ]
+        );
+        assert!(all.iter().all(|a| a.message_id.as_deref() != Some(streaming.id.as_str())));
+        let by_key = |key: String| all.iter().find(|a| a.key == key).unwrap().clone();
+
+        let me = by_key(format!("m:{}", mine.id));
+        assert_eq!((me.agent_id, me.summary.as_str(), me.detail.as_deref()), (None, "@claude plan it", Some("1 file")));
+        let fail = by_key(format!("m:{}", failed.id));
+        assert_eq!((fail.summary.as_str(), fail.thread_id.as_deref()), ("Usage limit", Some(mine.id.as_str())));
+        assert_eq!(by_key(format!("m:{}", job.id)).detail.as_deref(), Some("Morning brief"));
+        let details: Vec<_> = all.iter().filter(|a| a.kind == K::Artifact).map(|a| a.detail.clone().unwrap()).collect();
+        assert_eq!(details, ["restored", "updated", "created"]);
+        let created = by_key(format!("a:{}:1", doc.id));
+        assert_eq!(created.agent_id.as_deref(), Some(claude.id.as_str()));
+        assert_eq!((created.summary.as_str(), created.target_id.as_deref()), ("Launch plan", Some(doc.id.as_str())));
+        assert_eq!(by_key(format!("a:{}:2", doc.id)).agent_id, None);
+        let mem = by_key(format!("mem:{}", memory.id));
+        assert_eq!((mem.room_id.as_deref(), mem.thread_id.as_deref()), (Some(dev.id.as_str()), Some(mine.id.as_str())));
+        assert_eq!(mem.detail.as_deref(), Some("suggested"));
+
+        // Filters: room, agent, kinds; and all three together.
+        let keys = |f: ActivityFilter| store.list_activity(&f).unwrap().into_iter().map(|a| a.kind).collect::<Vec<_>>();
+        assert_eq!(keys(ActivityFilter { room_id: Some(ops.id.clone()), ..Default::default() }), [K::Job, K::Stopped]);
+        assert_eq!(
+            keys(ActivityFilter { agent_id: Some(reviewer.id.clone()), ..Default::default() }),
+            [K::Memory, K::Job, K::Failed]
+        );
+        assert_eq!(
+            keys(ActivityFilter { kinds: vec![K::Failed, K::Stopped], ..Default::default() }),
+            [K::Stopped, K::Failed]
+        );
+        assert_eq!(
+            keys(ActivityFilter {
+                room_id: Some(dev.id.clone()),
+                agent_id: Some(claude.id.clone()),
+                kinds: vec![K::Reply, K::Handoff],
+                ..Default::default()
+            }),
+            [K::Handoff, K::Reply]
+        );
+
+        // Pages of 3 cover everything once, in order.
+        let mut paged = Vec::new();
+        let mut before = None;
+        loop {
+            let page = store
+                .list_activity(&ActivityFilter { before: before.clone(), limit: 3, ..Default::default() })
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            before = page.last().map(ActivityItem::cursor);
+            paged.extend(page);
+        }
+        assert_eq!(paged, all);
+        assert!(store.list_activity(&ActivityFilter { before: Some("junk".into()), ..Default::default() }).is_err());
+
+        // A deleted agent's entries stay; a deleted room takes its own with it.
+        store.delete_agent(&reviewer.id).unwrap();
+        assert!(
+            store
+                .list_activity(&ActivityFilter::default())
+                .unwrap()
+                .iter()
+                .any(|a| a.key == format!("m:{}", failed.id))
+        );
+        store.delete_room(&ops.id).unwrap();
+        let left = store.list_activity(&ActivityFilter::default()).unwrap();
+        assert!(left.iter().all(|a| a.room_id.as_deref() != Some(ops.id.as_str())));
     }
 
     #[test]

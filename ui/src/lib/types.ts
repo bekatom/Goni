@@ -6,6 +6,8 @@ export type {
   AccountState,
   AccountStatus_Serialize as AccountStatus,
   ActiveRun,
+  ActivityItem_Serialize as ActivityItem,
+  ActivityKind,
   AdapterStatus,
   Agent_Serialize as Agent,
   AgentActivity_Serialize as AgentActivity,

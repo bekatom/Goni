@@ -10,15 +10,17 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { statusView } from "@/components/AccountsPage";
+import { RecentActivity } from "@/components/ActivityFeed";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ErrorCard, PermissionCard } from "@/components/MessageParts";
 import { Page } from "@/components/Page";
 import { describeRun } from "@/components/SchedulePage";
 import { type DotTone, StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
-import { formatDay, formatElapsed, formatTime, isSameDay, usageLimitText } from "@/lib/format";
-import type { ActiveRun, Agent, Room } from "@/lib/types";
+import { formatElapsed, usageLimitText } from "@/lib/format";
+import type { ActiveRun, Agent } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { whenText as when, whereText } from "@/lib/where";
 import { agentStatus, useApp } from "@/state/app";
 import { useMission } from "@/state/mission";
 import { useNeedsYou } from "@/state/needsYou";
@@ -42,6 +44,17 @@ export function MissionControlPage() {
       <div className="max-w-3xl space-y-8 px-5 py-6">
         <NeedsYou />
         <LiveNow />
+        <Section
+          title="Recent activity"
+          count={0}
+          actions={
+            <Button size="sm" variant="ghost" onClick={() => useApp.getState().setView("activity")}>
+              See all <ArrowUpRight />
+            </Button>
+          }
+        >
+          <RecentActivity />
+        </Section>
         <AgentsPanel />
         <div className="grid gap-8 md:grid-cols-2">
           <ComingUp />
@@ -50,19 +63,6 @@ export function MissionControlPage() {
       </div>
     </Page>
   );
-}
-
-/** "#general", "a thread in #general" or "your DM with @vault". */
-export function whereText(room: Room | undefined, threadId: string | null, agents: Agent[]): string {
-  if (!room) return "a deleted room";
-  const place = room.dmAgentId
-    ? `your DM with @${agents.find((a) => a.id === room.dmAgentId)?.name ?? "agent"}`
-    : `#${room.name}`;
-  return threadId ? `a thread in ${place}` : place;
-}
-
-function when(ms: number, now = Date.now()): string {
-  return isSameDay(ms, now) ? formatTime(ms) : `${formatDay(ms, now)}, ${formatTime(ms)}`;
 }
 
 function Section({

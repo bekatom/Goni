@@ -80,7 +80,11 @@ replies from the last 7 days (Try again, the fix, or Dismiss to hide one without
 agent has since answered drops off), accounts at their usage limit with agents that have no fallback, scheduled
 jobs that could not start, and memory suggestions waiting for approval. **Live now** lists every reply being
 written: the agent, its room or thread, how long it has run, its current tool step (or that it waits for your
-permission), its hand-off number, Open and Stop, with Stop all at the top. **Agents** has a card per agent: its
+permission), its hand-off number, Open and Stop, with Stop all at the top. **Recent activity** lists the 10
+newest things that happened: replies, failed and stopped replies, hand-offs, scheduled job replies, your messages
+(with how many files), artifacts created, changed or restored, and memories suggested or saved. Click one to open
+it where it happened. **See all** (or "activity" in ⌘K) opens the Activity page: everything, newest first, filtered
+by room, agent and kind, 50 at a time with Load more. **Agents** has a card per agent: its
 status (idle, working, waiting for you, or last reply failed), replies finished today, account and model, and
 where it last worked, with Message and Edit. **Coming up** lists the next 5 scheduled jobs and how many are
 paused; **Accounts** shows each account's sign-in state, usage limit and agents, and which fallback answers for

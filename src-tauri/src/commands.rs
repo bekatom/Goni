@@ -1,7 +1,10 @@
 //! Typed commands for rooms, messages and runs. Each command is also listed in `build.rs` and
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
-use goni_core::{AgentActivity, Author, Message, MessageStatus, PermissionRequest, Room, SearchHit, Settings};
+use goni_core::{
+    ActivityFilter, ActivityItem, AgentActivity, Author, Message, MessageStatus, PermissionRequest, Room, SearchHit,
+    Settings,
+};
 use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -368,6 +371,16 @@ pub async fn agent_activity(state: State<'_, AppState>, since: f64) -> Result<Ve
     // `as` saturates, and NaN becomes 0.
     let since = since as goni_core::TimestampMs;
     with_store(&state.store, move |s| s.agent_activity(since)).await
+}
+
+/// Recent activity for Mission Control, newest first, filtered and a page at a time.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_activity(
+    state: State<'_, AppState>,
+    filter: ActivityFilter,
+) -> Result<Vec<ActivityItem>, CommandError> {
+    with_store(&state.store, move |s| s.list_activity(&filter)).await
 }
 
 /// My avatar as a `data:` URL, or `None`.

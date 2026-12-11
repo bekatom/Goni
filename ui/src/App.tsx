@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AccountsPage } from "@/components/AccountsPage";
+import { ActivityPage } from "@/components/ActivityFeed";
 import { AgentsPage } from "@/components/AgentsPage";
 import { ArchivedRoomsPage } from "@/components/ArchivedRoomsPage";
 import { ArtifactsPage } from "@/components/ArtifactsPage";
@@ -15,6 +16,7 @@ import { SchedulePage } from "@/components/SchedulePage";
 import { Sidebar } from "@/components/Sidebar";
 import { Toast } from "@/components/Toast";
 import { isMac } from "@/lib/utils";
+import { subscribeToActivity } from "@/state/activity";
 import { subscribeToBackend, useApp } from "@/state/app";
 import { subscribeToArtifacts } from "@/state/artifacts";
 import { subscribeToMemory } from "@/state/memory";
@@ -57,6 +59,7 @@ export function App() {
       subscribeToPins(),
       subscribeToArtifacts(),
       subscribeToMission(),
+      subscribeToActivity(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
@@ -98,6 +101,7 @@ export function App() {
 
   let main: React.ReactNode = null;
   if (view === "mission") main = <MissionControlPage />;
+  else if (view === "activity") main = <ActivityPage />;
   else if (view === "agents") main = <AgentsPage />;
   else if (view === "schedule") main = <SchedulePage />;
   else if (view === "files") main = <FilesPage />;

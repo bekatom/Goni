@@ -186,7 +186,12 @@ export function Sidebar({ onNewRoom }: Props) {
         </SectionHeader>
         <ul id="sidebar-workspace" className="space-y-px">
           {workspaceShows("mission") && (
-            <ViewItem view="mission" current={view} setView={setView} icon={<Radar />}>
+            <ViewItem
+              view="mission"
+              current={view === "activity" ? "mission" : view}
+              setView={setView}
+              icon={<Radar />}
+            >
               <span className="flex items-center gap-2">
                 Mission Control
                 <NeedsYouBadge count={needsYou} />
