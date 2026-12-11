@@ -44,7 +44,7 @@ Rooms have members: choose which agents to invite when you create a room, and ch
 the room's header (or Edit room). Only members answer in a room, and only members can be handed work by other
 agents. The `@` list offers only the room's agents; typing another agent's full @name still invites it. Rooms from before this change start with every
 agent.
-A room can also have **instructions for agents** (up to 8,000 characters, with a count as you type) and a
+A room can also have **instructions for agents** (up to 32,000 characters, with a count as you type) and a
 **working folder**, both in New room / Edit room. Every agent gets the room's instructions with each message there,
 on top of its own; where they disagree, the room's win. In a room with a folder, agents read and edit files there
 instead of in their own folder (created if missing; changing it starts their conversation there afresh). The

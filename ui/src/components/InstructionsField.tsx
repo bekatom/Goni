@@ -2,7 +2,7 @@ import { Label, Textarea } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 /** Longest instructions an agent or room may have, as goni-core allows. */
-export const INSTRUCTIONS_MAX = 8000;
+export const INSTRUCTIONS_MAX = 32_000;
 
 /** A textarea for instructions, capped at {@link INSTRUCTIONS_MAX} characters, with a count. */
 export function InstructionsField({

@@ -292,7 +292,7 @@ pub const ACCOUNT_LABEL_MAX: usize = 60;
 /// Agent handles: 2–32 characters.
 pub const AGENT_NAME_MAX: usize = 32;
 /// Longest agent instructions, in characters.
-pub const AGENT_INSTRUCTIONS_MAX: usize = 8_000;
+pub const AGENT_INSTRUCTIONS_MAX: usize = 32_000;
 /// Longest model id, in characters.
 pub const AGENT_MODEL_MAX: usize = 100;
 
@@ -318,7 +318,7 @@ pub fn room_topic(value: &str) -> Result<String, ValidationError> {
 }
 
 /// Longest room instructions, in characters (as for an agent's).
-pub const ROOM_INSTRUCTIONS_MAX: usize = 8_000;
+pub const ROOM_INSTRUCTIONS_MAX: usize = 32_000;
 /// Longest working folder path, in characters.
 pub const WORKING_DIR_MAX: usize = 1_000;
 

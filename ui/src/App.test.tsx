@@ -791,10 +791,10 @@ describe("rooms and messages", () => {
     const instructions = within(dialog).getByLabelText(
       "Instructions for agents (optional)",
     ) as HTMLTextAreaElement;
-    expect(within(dialog).getByText("0 / 8,000")).toBeTruthy();
-    expect(instructions.maxLength).toBe(8000);
+    expect(within(dialog).getByText("0 / 32,000")).toBeTruthy();
+    expect(instructions.maxLength).toBe(32_000);
     await user.type(instructions, "Run the tests first.");
-    expect(within(dialog).getByText("20 / 8,000")).toBeTruthy();
+    expect(within(dialog).getByText("20 / 32,000")).toBeTruthy();
     await user.type(within(dialog).getByLabelText("Working folder (optional)"), "~/Code/api");
     await user.click(within(dialog).getByRole("button", { name: "Create room" }));
     await screen.findByLabelText("Message #backend");
