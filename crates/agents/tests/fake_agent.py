@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """A tiny ACP agent for tests. Prompt text picks the behaviour:
 hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
-slow -> streams, then waits for session/cancel; crash -> exits with an error on stderr;
-model -> says the session's model; effort? -> says its effort; cwd? -> says its folder; mcp? -> names the session's MCP servers.
+slow -> streams, then waits for session/cancel; silent -> sends nothing until session/cancel (like an
+overloaded Gemini model); crash -> exits with an error on stderr;
+model -> says the session's model; effort? -> says its effort; cwd? -> says its folder; mcp? -> names the session's MCP servers;
+whoami? -> how it was authenticated and what the prompt held (like Gemini CLI: `authenticate` with an API key
+in _meta; with FAKE_REQUIRES_AUTH set, sessions need it first, and a key starting "AIzaBad" is refused).
 Sessions offer the models "default" and "fast", and an effort option (like Codex's reasoning_effort):
 "default" offers low and high, "fast" only low."""
-import json, sys
+import json, os, sys
 
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
@@ -27,6 +30,8 @@ EFFORTS = {"default": ["low", "high"], "fast": ["low"]}
 efforts = {}  # session -> effort
 servers = {}  # session -> names of its MCP servers
 cwds = {}  # session -> its folder
+api_key = None  # the key `authenticate` gave
+auth_calls = 0
 
 def model_options(session):
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": models[session],
@@ -38,6 +43,17 @@ def model_options(session):
 for line in sys.stdin:
     msg = json.loads(line)
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if method == "authenticate":
+        key = (params.get("_meta") or {}).get("api-key")
+        if params.get("methodId") != "gemini-api-key" or not key or key.startswith("AIzaBad"):
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "API key not valid. Please pass a valid API key."}})
+        else:
+            api_key = key; auth_calls += 1
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        continue
+    if method == "session/new" and os.environ.get("FAKE_REQUIRES_AUTH") and not api_key:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
+        continue
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}})
     elif method == "session/new":
@@ -48,7 +64,20 @@ for line in sys.stdin:
         efforts[session] = "default"
         cwds[session] = params.get("cwd", "")
         servers[session] = ",".join(s["name"] for s in params.get("mcpServers") or [])
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
+        if os.environ.get("FAKE_MODEL_LIST"):
+            # Like Gemini CLI: the older model list instead of a model config option.
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "models": {
+                "currentModelId": "default",
+                "availableModels": [{"modelId": m, "name": m.title()} for m in MODELS]}}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
+    elif method == "session/set_model":
+        session, value = params["sessionId"], params["modelId"]
+        if value not in MODELS:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown model {value}"}})
+        else:
+            models[session] = value
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/set_config_option":
         session, value = params["sessionId"], params["value"]
         if params["configId"] == "reasoning_effort" and value in ["default"] + EFFORTS[models[session]]:
@@ -62,7 +91,9 @@ for line in sys.stdin:
                 efforts[session] = "default"
             send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": model_options(session)}})
     elif method == "session/prompt":
-        session = params["sessionId"]; text = params["prompt"][0]["text"]
+        session = params["sessionId"]
+        parts = params["prompt"]
+        text = " ".join(p.get("text", "") for p in parts)
         if "crash" in text:
             sys.stderr.write("fatal: pretend crash\n"); sys.stderr.flush(); sys.exit(3)
         if "auth" in text:
@@ -73,6 +104,11 @@ for line in sys.stdin:
                 "sessionId": session, "toolCall": {"toolCallId": "t9", "title": "Run `rm -rf build`", "kind": "execute"},
                 "options": [{"optionId": "ok", "name": "Allow", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        elif "whoami?" in text:
+            leaked = bool(api_key) and (any(api_key in v for v in os.environ.values()) or any(api_key in a for a in sys.argv))
+            first = parts[0].get("text", "")[:20]
+            chunk(session, f"auth={auth_calls} key={api_key[-4:] if api_key else 'none'} parts={len(parts)} first={first} leaked={leaked} model={models[session]}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif "mcp?" in text:
             chunk(session, servers[session] or "none")
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
@@ -97,6 +133,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {
                 "inputTokens": 100, "outputTokens": 50, "cachedReadTokens": 2000, "cachedWriteTokens": 0,
                 "totalTokens": 2150}}})
+        elif "silent" in text:
+            cancellable[session] = mid
         elif "slow" in text:
             chunk(session, "working")
             cancellable[session] = mid

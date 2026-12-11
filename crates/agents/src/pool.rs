@@ -13,9 +13,17 @@ use tokio::sync::mpsc;
 use crate::acp::{AcpError, AcpProcess, Inbound, ProcessSpec};
 use crate::usage::{LimitWindow, ReplyUsage, claude_limits, cost_of_reply, prompt_usage, session_cost};
 
+/// Heads the system prompt in a Gemini conversation's first message.
+const INSTRUCTIONS_INTRO: &str = "Your instructions for this whole conversation (from Goni, the app you run in; they \
+     apply to every later message too):";
+
 /// ACP protocol version Goni speaks.
 const PROTOCOL_VERSION: u64 = 1;
 const START_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a Gemini reply may go without any output before Goni gives up on it. Gemini streams
+/// its thinking within seconds; silence this long means Google's model is not answering (an
+/// overloaded model's stream can hang without sending a byte).
+const GEMINI_FIRST_OUTPUT: Duration = Duration::from_secs(120);
 
 /// How to run one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +164,11 @@ pub enum PoolError {
     Spawn(String),
     #[error("the agent did not start in time")]
     StartTimeout,
+    #[error(
+        "Gemini sent nothing for {} seconds, so Goni stopped waiting. Google's model may be overloaded: try again later, or pick another model for this agent (Gemini 3 Flash, for example).",
+        .0.as_secs()
+    )]
+    NoOutput(Duration),
     #[error("could not switch to the model \"{model}\": {detail}")]
     Model { model: String, detail: String },
     #[error(transparent)]
@@ -201,6 +214,9 @@ struct Session {
     id: String,
     /// The folder it was opened in.
     cwd: std::path::PathBuf,
+    /// The system prompt still to send with the first message, for adapters without a field
+    /// for it (Gemini).
+    instructions: Option<String>,
     /// Its effort option, if the model has one.
     effort: Option<EffortState>,
 }
@@ -222,11 +238,19 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<Conn>>>>;
 pub struct AgentPool {
     conns: tokio::sync::Mutex<HashMap<String, Slot>>,
     permissions: Permissions,
+    /// Replaces [`GEMINI_FIRST_OUTPUT`] (for tests).
+    first_output_wait: Option<Duration>,
 }
 
 impl AgentPool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A pool that gives up on a silent Gemini reply after `wait` instead of two minutes.
+    pub fn with_first_output_wait(mut self, wait: Duration) -> Self {
+        self.first_output_wait = Some(wait);
+        self
     }
 
     /// Sends `text` to the agent in the room's session and streams what happens to `events`
@@ -253,21 +277,45 @@ impl AgentPool {
     ) -> Result<Outcome, PoolError> {
         let conn = self.conn_for(spec).await?;
         let session_id = conn.session_for(room_id, options).await?;
-        let cost_before = conn.cost(&session_id);
-        if let Ok(mut runs) = conn.runs.lock() {
-            runs.insert(session_id.clone(), events.clone());
+        let mut parts = parts;
+        if let Some(instructions) = conn.take_instructions(room_id).await {
+            parts.insert(0, PromptPart::Text(format!("{INSTRUCTIONS_INTRO}\n\n{instructions}\n\n---")));
         }
-        let result = conn
-            .process
-            .request(
-                "session/prompt",
-                json!({ "sessionId": session_id, "prompt": parts.iter().map(PromptPart::to_acp).collect::<Vec<_>>() }),
-            )
-            .await;
+        let cost_before = conn.cost(&session_id);
+        // Gemini: the turn's updates pass through a forwarder that notes the first one, so a
+        // reply that never starts can be given up on.
+        let watch = (spec.provider == Provider::Gemini).then(|| FirstOutput::start(events.clone()));
+        let run_sender = watch.as_ref().map_or_else(|| events.clone(), |w| w.sender.clone());
+        if let Ok(mut runs) = conn.runs.lock() {
+            runs.insert(session_id.clone(), run_sender);
+        }
+        let request = conn.process.request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": parts.iter().map(PromptPart::to_acp).collect::<Vec<_>>() }),
+        );
+        let result = match &watch {
+            None => request.await.map_err(PoolError::from),
+            Some(watch) => {
+                let wait = self.first_output_wait.unwrap_or(GEMINI_FIRST_OUTPUT);
+                tokio::pin!(request);
+                tokio::select! {
+                    result = &mut request => result.map_err(PoolError::from),
+                    () = watch.silent_for(wait) => {
+                        conn.process.notify("session/cancel", json!({ "sessionId": session_id }));
+                        // Let the cancelled turn end, so the session is free for the next message.
+                        let _ = tokio::time::timeout(Duration::from_secs(10), &mut request).await;
+                        Err(PoolError::NoOutput(wait))
+                    }
+                }
+            }
+        };
         if let Ok(mut runs) = conn.runs.lock() {
             runs.remove(&session_id);
         }
         self.withdraw_permissions(&session_id);
+        if let Some(watch) = watch {
+            watch.finish().await;
+        }
         let response = result?;
         // Every update of the turn came in before its response, so the cost is up to date.
         let cost_after = conn.cost(&session_id);
@@ -378,6 +426,7 @@ impl AgentPool {
             spec.tools.denied_kinds(),
         ));
         initialize(&process).await?;
+        authenticate(&process, &spec.process).await?;
         tracing::info!(agent = %spec.agent_id, "agent process started");
         Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs, costs }))
     }
@@ -401,7 +450,25 @@ async fn initialize(process: &AcpProcess) -> Result<(), PoolError> {
     }
 }
 
-/// `session/new` parameters, with the extra system prompt where each adapter reads it.
+/// Hands a Gemini agent its API key, when it has one. The key travels only in this request on
+/// the agent's stdin; errors carry the agent's message, never the request.
+async fn authenticate(process: &AcpProcess, spec: &ProcessSpec) -> Result<(), PoolError> {
+    let Some(key) = &spec.api_key else { return Ok(()) };
+    let request = process.request(
+        "authenticate",
+        json!({ "methodId": crate::gemini::AUTH_METHOD, "_meta": { "api-key": key.expose() } }),
+    );
+    match tokio::time::timeout(START_TIMEOUT, request).await {
+        Ok(result) => result.map(|_| ()).map_err(PoolError::from),
+        Err(_) => {
+            process.kill();
+            Err(PoolError::StartTimeout)
+        }
+    }
+}
+
+/// `session/new` parameters, with the extra system prompt where each adapter reads it. Gemini CLI
+/// has no such field: its agents get the prompt in each conversation's first message instead.
 fn new_session_params(
     provider: Provider,
     cwd: &std::path::Path,
@@ -424,6 +491,7 @@ fn new_session_params(
                 params["systemPrompt"] =
                     json!({ "mode": "append", "content": [{ "type": "text", "text": system_prompt }] });
             }
+            Provider::Gemini => {}
         }
     }
     params
@@ -441,11 +509,43 @@ fn new_session_id(response: &Value) -> Result<String, AcpError> {
 /// model and the choices, when the adapter offers one.
 pub fn model_option(response: &Value) -> Option<(Option<String>, Vec<ModelChoice>)> {
     let option = response
-        .get("configOptions")?
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| options.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION)));
+    match option {
+        Some(option) => Some(select_option(option)),
+        None => model_list(response),
+    }
+}
+
+/// The older ACP model list, `models: { availableModels, currentModelId }`, which Gemini CLI
+/// sends instead of a model config option. Set with `session/set_model`.
+fn model_list(response: &Value) -> Option<(Option<String>, Vec<ModelChoice>)> {
+    let models = response.get("models")?;
+    let current = models.get("currentModelId").and_then(Value::as_str).map(str::to_owned);
+    let choices = models
+        .get("availableModels")?
         .as_array()?
         .iter()
-        .find(|o| o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION))?;
-    Some(select_option(option))
+        .filter_map(|m| {
+            let id = m.get("modelId")?.as_str()?.to_owned();
+            Some(ModelChoice {
+                name: m.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned(),
+                description: m.get("description").and_then(Value::as_str).map(str::to_owned),
+                id,
+            })
+        })
+        .collect();
+    Some((current, choices))
+}
+
+/// Whether a `session/new` response offers its models as a config option (rather than the older
+/// model list).
+fn has_model_config_option(response: &Value) -> bool {
+    response
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .is_some_and(|options| options.iter().any(|o| o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION)))
 }
 
 /// The effort option of a response: its id (Claude's adapter says `effort`, Codex's
@@ -498,11 +598,13 @@ pub async fn list_models(
     provider: Provider,
     cwd: &std::path::Path,
 ) -> Result<ModelOptions, PoolError> {
+    let spec_for_models = process;
     let (process, inbound) = AcpProcess::spawn(process).map_err(|e| PoolError::Spawn(e.to_string()))?;
     let permissions: Permissions = Arc::default();
     tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), Arc::default(), permissions, Vec::new()));
     let result = async {
         initialize(&process).await?;
+        authenticate(&process, spec_for_models).await?;
         let response = tokio::time::timeout(
             START_TIMEOUT,
             process.request("session/new", new_session_params(provider, cwd, "", &[], &AgentTools::default())),
@@ -523,6 +625,11 @@ impl Conn {
     /// The session's running API-equivalent cost, as last reported.
     fn cost(&self, session_id: &str) -> Option<f64> {
         self.costs.lock().ok()?.get(session_id).copied()
+    }
+
+    /// The system prompt to put before this room's first message, once.
+    async fn take_instructions(&self, room_id: &str) -> Option<String> {
+        self.sessions.lock().await.get_mut(room_id)?.instructions.take()
     }
 
     /// The room's session, created the first time, set to the effort this prompt asks for (or the
@@ -558,14 +665,25 @@ impl Conn {
         if let Some(model) = &self.spec.model {
             let current = model_option(&options).and_then(|(current, _)| current);
             if current.as_deref() != Some(model.as_str()) {
-                options = self
-                    .process
-                    .request(
-                        "session/set_config_option",
-                        json!({ "sessionId": id, "configId": MODEL_OPTION, "value": model }),
-                    )
-                    .await
-                    .map_err(|e| PoolError::Model { model: model.clone(), detail: e.to_string() })?;
+                let model_error =
+                    |e: crate::acp::AcpError| PoolError::Model { model: model.clone(), detail: e.to_string() };
+                if has_model_config_option(&options) || model_list(&options).is_none() {
+                    options = self
+                        .process
+                        .request(
+                            "session/set_config_option",
+                            json!({ "sessionId": id, "configId": MODEL_OPTION, "value": model }),
+                        )
+                        .await
+                        .map_err(model_error)?;
+                } else {
+                    // Gemini CLI: the older model list. Its answer carries no options, so the
+                    // session's other options stay as `session/new` gave them.
+                    self.process
+                        .request("session/set_model", json!({ "sessionId": id, "modelId": model }))
+                        .await
+                        .map_err(model_error)?;
+                }
             }
         }
         let effort = effort_option(&options).map(|(config_id, current, levels)| EffortState {
@@ -574,7 +692,9 @@ impl Conn {
             initial: current.clone(),
             current,
         });
-        Ok(Session { id, cwd: cwd.to_owned(), effort })
+        let instructions = (self.spec.provider == Provider::Gemini && !self.spec.system_prompt.trim().is_empty())
+            .then(|| self.spec.system_prompt.clone());
+        Ok(Session { id, cwd: cwd.to_owned(), instructions, effort })
     }
 
     /// Switches the session to the first offered of: the prompt's effort, the agent's, the
@@ -695,6 +815,47 @@ fn refusal_for(params: &Value, denied: &[String]) -> Option<Value> {
 
 fn session_id(params: &Value) -> Option<&str> {
     params.get("sessionId").and_then(Value::as_str)
+}
+
+/// Forwards a turn's events and notes whether any came, for [`GEMINI_FIRST_OUTPUT`].
+struct FirstOutput {
+    sender: mpsc::UnboundedSender<RunEvent>,
+    started: Arc<tokio::sync::Notify>,
+    forwarder: tokio::task::JoinHandle<()>,
+}
+
+impl FirstOutput {
+    fn start(events: mpsc::UnboundedSender<RunEvent>) -> Self {
+        let (sender, mut inbox) = mpsc::unbounded_channel::<RunEvent>();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::clone(&started);
+        let forwarder = tokio::spawn(async move {
+            let mut first = true;
+            while let Some(event) = inbox.recv().await {
+                if first {
+                    // notify_one keeps the signal even if nobody is waiting yet.
+                    notify.notify_one();
+                    first = false;
+                }
+                let _ = events.send(event);
+            }
+        });
+        Self { sender, started, forwarder }
+    }
+
+    /// Resolves only if no event arrives within `wait`.
+    async fn silent_for(&self, wait: Duration) {
+        if tokio::time::timeout(wait, self.started.notified()).await.is_ok() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Waits until every forwarded event is in the turn's channel. The run's other senders are
+    /// gone by now (removed from the runs, permissions withdrawn), so the forwarder ends.
+    async fn finish(self) {
+        drop(self.sender);
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.forwarder).await;
+    }
 }
 
 fn run_for(runs: &Runs, params: &Value) -> Option<mpsc::UnboundedSender<RunEvent>> {
@@ -826,6 +987,29 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_older_model_list() {
+        let response = json!({
+            "sessionId": "s1",
+            "models": {
+                "currentModelId": "auto-gemini-3",
+                "availableModels": [
+                    { "modelId": "auto-gemini-3", "name": "Auto (Gemini 3)", "description": "Picks for you" },
+                    { "modelId": "gemini-3-flash-preview", "name": "gemini-3-flash-preview" },
+                    { "name": "no id" }
+                ]
+            }
+        });
+        let (current, choices) = model_option(&response).unwrap();
+        assert_eq!(current.as_deref(), Some("auto-gemini-3"));
+        assert_eq!(
+            choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["auto-gemini-3", "gemini-3-flash-preview"]
+        );
+        assert_eq!(choices[0].description.as_deref(), Some("Picks for you"));
+        assert!(!has_model_config_option(&response));
+    }
+
+    #[test]
     fn puts_the_system_prompt_where_each_adapter_reads_it() {
         let cwd = std::path::Path::new("/tmp");
         let claude = new_session_params(Provider::Claude, cwd, "Be brief.", &[], &AgentTools::default());
@@ -835,6 +1019,9 @@ mod tests {
         assert!(
             new_session_params(Provider::Codex, cwd, " ", &[], &AgentTools::default()).get("systemPrompt").is_none()
         );
+        // Gemini CLI has no field for it: the first message carries it instead.
+        let gemini = new_session_params(Provider::Gemini, cwd, "Be brief.", &[], &AgentTools::default());
+        assert!(gemini.get("systemPrompt").is_none() && gemini.get("_meta").is_none());
     }
 
     #[test]

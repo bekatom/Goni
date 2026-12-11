@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provider = Provider::parse(&args.next().unwrap_or_else(|| "claude".into())).ok_or("unknown provider")?;
     let model = args.next().filter(|m| m != "-");
     let memory_task = args.next().as_deref() == Some("memory");
-    let config = AccountConfig { provider, dir: ConfigDir::Shared };
+    let config = AccountConfig::new("smoke", provider, ConfigDir::Shared);
     let mut env = config.env();
     // As the app does: Claude Code's own memory off, Goni's shared memory instead.
     env.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()));
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spec = AgentSpec {
         agent_id: "smoke".into(),
         provider,
-        process: ProcessSpec { program, args: adapter_args, env, cwd: cwd.clone() },
+        process: ProcessSpec { program, args: adapter_args, env, cwd: cwd.clone(), api_key: None },
         cwd,
         system_prompt: "You are @smoke, a test agent in Goni. To hand work to another agent, call the \
                         room_post tool with a message that @mentions it. Goni keeps a memory shared by every \

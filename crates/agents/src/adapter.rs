@@ -1,5 +1,6 @@
 //! The official ACP adapters: `@agentclientprotocol/claude-agent-acp` runs Claude Code, and
-//! `@agentclientprotocol/codex-acp` runs OpenAI Codex (it bundles the `codex` CLI). Goni installs
+//! `@agentclientprotocol/codex-acp` runs OpenAI Codex (it bundles the `codex` CLI), and Google's
+//! `@google/gemini-cli` speaks ACP itself with `--acp`. Goni installs
 //! pinned copies into its own data folder with npm, so it never depends on what else is
 //! installed globally.
 
@@ -23,6 +24,8 @@ pub struct Adapter {
     dir: &'static str,
     /// Entry script, relative to that folder.
     entry: &'static str,
+    /// Arguments after the entry script.
+    args: &'static [&'static str],
 }
 
 pub const CLAUDE: Adapter = Adapter {
@@ -31,6 +34,7 @@ pub const CLAUDE: Adapter = Adapter {
     version: "0.115.1",
     dir: "claude-agent-acp",
     entry: "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+    args: &[],
 };
 
 pub const CODEX: Adapter = Adapter {
@@ -39,6 +43,16 @@ pub const CODEX: Adapter = Adapter {
     version: "2.13.0",
     dir: "codex-acp",
     entry: "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+    args: &[],
+};
+
+pub const GEMINI: Adapter = Adapter {
+    name: "Gemini",
+    package: "@google/gemini-cli",
+    version: "0.73.0",
+    dir: "gemini-cli",
+    entry: "node_modules/@google/gemini-cli/bundle/gemini.js",
+    args: &["--acp"],
 };
 
 /// The `codex` CLI that the Codex adapter bundles, relative to its folder.
@@ -51,6 +65,7 @@ pub fn for_provider(provider: Provider) -> &'static Adapter {
     match provider {
         Provider::Claude => &CLAUDE,
         Provider::Codex => &CODEX,
+        Provider::Gemini => &GEMINI,
     }
 }
 
@@ -78,11 +93,13 @@ impl Adapter {
         entry.is_file().then_some(entry)
     }
 
-    /// How to start the adapter: `node <entry>`.
+    /// How to start the adapter: `node <entry> <args>`.
     pub fn command(&self, runtime_dir: &Path) -> Option<(PathBuf, Vec<String>)> {
         let entry = self.installed_entry(runtime_dir)?;
         let node = env::find_program("node")?;
-        Some((node, vec![entry.to_string_lossy().into_owned()]))
+        let mut args = vec![entry.to_string_lossy().into_owned()];
+        args.extend(self.args.iter().map(|a| (*a).to_owned()));
+        Some((node, args))
     }
 }
 
@@ -174,5 +191,23 @@ pub async fn install(
         let last = last_line.lock().map(|l| l.clone()).unwrap_or_default();
         let detail = if last.is_empty() { format!("npm exited with {status}") } else { last };
         Err(AdapterError::Install { name: adapter.name, detail })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_cli_runs_in_acp_mode() {
+        let dir = std::env::temp_dir().join(format!("goni-adapter-{}", std::process::id()));
+        let entry = GEMINI.install_dir(&dir).join(GEMINI.entry);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        if let Some((_, args)) = GEMINI.command(&dir) {
+            assert_eq!(args, [entry.to_string_lossy().into_owned(), "--acp".to_owned()]);
+        }
+        assert_eq!(for_provider(Provider::Gemini).package, "@google/gemini-cli");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

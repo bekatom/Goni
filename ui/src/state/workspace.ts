@@ -12,11 +12,15 @@ type Install = { lines: string[]; running: boolean; error: string | null };
 /** An account's models and effort levels, as its adapter lists them. */
 export type Models = { list: ModelChoice[]; efforts: ModelChoice[]; loading: boolean; error: string | null };
 
-export const PROVIDERS: Provider[] = ["claude", "codex"];
+export const PROVIDERS: Provider[] = ["claude", "codex", "gemini"];
+
+/** Where to get a Gemini API key. */
+export const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
 
 /** What I call each provider: the subscription, not the tool behind it. */
 export function providerName(provider: Provider): string {
-  return provider === "codex" ? "ChatGPT" : "Claude";
+  if (provider === "codex") return "ChatGPT";
+  return provider === "gemini" ? "Gemini" : "Claude";
 }
 
 const idleInstall: Install = { lines: [], running: false, error: null };
@@ -44,6 +48,8 @@ type WorkspaceState = {
   sendLoginInput: (id: string, text: string) => Promise<void>;
   cancelLogin: (id: string) => Promise<void>;
   signOut: (id: string) => Promise<void>;
+  /** Saves a Gemini account's API key (kept in the Keychain, never sent back). */
+  setApiKey: (id: string, key: string) => Promise<void>;
   installAdapter: (provider: Provider) => Promise<void>;
   loadModels: (accountId: string, refresh?: boolean) => Promise<void>;
   saveAgent: (id: string | null, fields: AgentForm_Deserialize) => Promise<Agent>;
@@ -66,7 +72,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   statuses: {},
   logins: {},
   runtime: null,
-  install: { claude: idleInstall, codex: idleInstall },
+  install: { claude: idleInstall, codex: idleInstall, gemini: idleInstall },
   models: {},
   myAvatar: null,
 
@@ -173,6 +179,15 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
 
   async signOut(id) {
     await commands.signOutAccount(id);
+    set((s) => {
+      const { [id]: _stale, ...models } = s.models;
+      return { models };
+    });
+    await get().refreshStatus(id);
+  },
+
+  async setApiKey(id, key) {
+    await commands.setApiKey(id, key);
     set((s) => {
       const { [id]: _stale, ...models } = s.models;
       return { models };

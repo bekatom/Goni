@@ -186,6 +186,49 @@ Every item opens where it happened, like Recent activity.
 4. [ ] Optional, later: "Write it up" asks an agent I pick to turn the briefing into a short note in my DM
    with it (uses that account's usage), and can run daily as a scheduled job.
 
+## Next: Gemini accounts
+
+A third kind of account next to Claude and ChatGPT, for light work (translation, summaries, second opinions).
+Google AI Pro and Ultra stopped working in Gemini CLI on 18 June 2026, so a Gemini account runs on a **Gemini API
+key** from Google AI Studio: every reply costs real money (AI Pro includes about $10 a month of Cloud credit).
+Flash is the suggested model; 3.1 Pro costs roughly $0.10–0.50 a reply at Goni's usual sizes.
+
+### How it works
+
+- **Adapter:** Google's own Gemini CLI speaks ACP (`gemini --acp`). Goni installs a pinned copy
+  (`@google/gemini-cli` 0.73.0) into its data folder, like the other two adapters.
+- **Each account has its own folder** (`GEMINI_CLI_HOME`), with a `settings.json` Goni writes: API-key sign-in,
+  and Gemini CLI's usage statistics to Google turned off.
+- **The key** lives in the macOS Keychain, one entry per Goni account (Gemini CLI's own Keychain slot is shared,
+  so two accounts would overwrite each other). Goni reads it when an agent starts and hands it over through
+  ACP `authenticate` on the agent's stdin: never in the database, logs, settings files, environment or command
+  line. Replace key and Remove key on the account; removing the account deletes its key.
+- **Instructions:** Gemini CLI ignores a system prompt in `session/new`, so Goni puts the agent's instructions
+  at the start of each new conversation's first message.
+- **Usage:** Gemini reports tokens per reply in the usual fields; Goni shows them. Cost is worked out from
+  Google's price list (marked as an estimate) since this one is real money. No limit bars: Gemini doesn't send
+  them.
+
+### Steps
+
+1. [x] Core and agents: the Gemini provider, its adapter, the account folder and its settings, the Keychain
+   key (save, check, delete), `authenticate` with the key, and instructions in the first message; Rust tests
+   with the fake agent (the key is sent once, never logged; no key means a clear "Add an API key" error).
+   The Keychain calls were checked once against the real `security` tool (save, replace, read, delete).
+2. [x] App and UI: Add account → Gemini with an API key field (shown once, never read back), Replace key and
+   Remove key, Gemini in the agent form (Flash suggested), the install of the adapter; UI tests; README.
+3. [ ] Try it for real with your key: a reply in a room, then each tool (files, commands, web, hand-offs,
+   memory, artifacts), and fix what Gemini does differently (watch Gemini CLI's folder trust: in a folder it
+   doesn't trust it may turn tools off).
+   Done so far: replies, models and file and command permissions work with a real key. Fixed: the model
+   list (Gemini sends the older `models` list and switches with `session/set_model`), leftover processes
+   (`GEMINI_CLI_NO_RELAUNCH`), tools switched off (a per-agent `--admin-policy`, since Gemini runs read-only
+   commands without asking), and a reply that never starts (given up on after 2 minutes; Google's 3.8 Flash
+   hung like this while overloaded). Folder trust only turns off the folder's own skills and hooks; tools
+   still work. Still to try: web, hand-offs, memory and artifacts in a room.
+4. [ ] Usage: tokens per reply, and an estimated cost from Google's prices, in Usage and the reply's usage
+   button.
+
 ### Later
 
 Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and

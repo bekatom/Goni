@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, shortcutKey } from "@/App";
 import type { AgentForm_Deserialize, ScheduleForm_Deserialize } from "@/bindings";
-import { copyName } from "@/components/AgentsPage";
+import { copyName, flashModel } from "@/components/AgentsPage";
 import { type ArtifactFilters, filterArtifacts } from "@/components/ArtifactsPage";
 import { mentionAt, quoteMarkdown } from "@/components/Composer";
 import { fileKind, filterFiles } from "@/components/FilesPage";
@@ -84,6 +84,9 @@ type Backend = {
   agents: Agent[];
   /** Whether the ChatGPT adapter is installed. */
   codexAdapter: boolean;
+  geminiAdapter: boolean;
+  /** Gemini accounts that have a key in the (pretend) Keychain. */
+  geminiKeys: string[];
   maxHandoffs: number;
   autoApprove: boolean;
   myAvatar: string | null;
@@ -144,6 +147,8 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     accounts: [],
     agents: [],
     codexAdapter: true,
+    geminiAdapter: true,
+    geminiKeys: [],
     maxHandoffs: 6,
     autoApprove: false,
     myAvatar: null,
@@ -373,6 +378,18 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         case "list_agents":
           return structuredClone(db.agents);
         case "account_status":
+          if (db.accounts.find((x) => x.id === a.id)?.provider === "gemini") {
+            const ready = db.geminiKeys.includes(String(a.id));
+            return {
+              accountId: a.id,
+              state: ready ? "ready" : "signedOut",
+              email: null,
+              plan: null,
+              method: "API key",
+              detail: null,
+              limitedUntil: null,
+            };
+          }
           return db.limited.includes(String(a.id))
             ? {
                 accountId: a.id,
@@ -417,9 +434,32 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             adapters: [
               { provider: "claude", installed: true, version: "0.115.1", installing: false },
               { provider: "codex", installed: db.codexAdapter, version: "2.13.0", installing: false },
+              { provider: "gemini", installed: db.geminiAdapter, version: "0.73.0", installing: false },
             ],
           };
+        case "set_api_key":
+          if (String(a.key).trim().length < 20) {
+            throw {
+              kind: "invalid",
+              message: "Paste a Gemini API key: it's about 40 letters, numbers, dashes and underscores.",
+            };
+          }
+          if (!db.geminiKeys.includes(String(a.id))) db.geminiKeys.push(String(a.id));
+          return null;
+        case "sign_out_account":
+          db.geminiKeys = db.geminiKeys.filter((k) => k !== a.id);
+          return null;
         case "list_models":
+          if (db.accounts.find((x) => x.id === a.accountId)?.provider === "gemini") {
+            return {
+              models: [
+                { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro", description: null },
+                { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", description: null },
+                { id: "gemini-3.5-flash", name: "Gemini 3.5 Flash", description: null },
+              ],
+              efforts: [],
+            };
+          }
           return db.accounts.find((x) => x.id === a.accountId)?.provider === "codex"
             ? {
                 models: [
@@ -1403,6 +1443,103 @@ describe("accounts", () => {
       (within(dialog).getByRole("button", { name: "Add and sign in" }) as HTMLButtonElement).disabled,
     ).toBe(true);
     expect(db.calls.some((c) => c.cmd === "create_account")).toBe(false);
+  });
+});
+
+describe("gemini accounts", () => {
+  const KEY = "AIzaSyFakeKeyForTests-0123456789abcdef";
+
+  it("adds a Gemini account with an API key and never shows the key again", async () => {
+    const db = mockBackend({ geminiAdapter: false });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    // No Gemini account yet: its adapter isn't listed as missing.
+    await screen.findByText("Your accounts");
+    expect(screen.queryByRole("button", { name: "Install the Gemini adapter" })).toBeNull();
+
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /Gemini/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Gemini");
+    // An API key, not a browser sign-in or this Mac's login.
+    expect(within(dialog).queryByText(/existing/)).toBeNull();
+    expect(within(dialog).getByText(/Install it now or later/)).toBeTruthy();
+    const keyField = within(dialog).getByLabelText("Gemini API key") as HTMLInputElement;
+    expect(keyField.type).toBe("password");
+    const add = within(dialog).getByRole("button", { name: "Add account" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    await user.type(keyField, KEY);
+    await user.click(add);
+
+    await waitFor(() => expect(db.calls.some((c) => c.cmd === "set_api_key")).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "create_account")?.args).toMatchObject({
+      provider: "gemini",
+      shared: false,
+    });
+    expect(db.calls.find((c) => c.cmd === "set_api_key")?.args.key).toBe(KEY);
+    expect(db.calls.some((c) => c.cmd === "start_login")).toBe(false);
+    const card = (await screen.findByText("API key saved · paid per reply")).closest(
+      "article",
+    ) as HTMLElement;
+    expect(card.textContent).not.toContain(KEY);
+    expect(within(card).getByRole("button", { name: "Replace key" })).toBeTruthy();
+    // Now there is a Gemini account, its adapter shows up to install.
+    expect(await screen.findByRole("button", { name: "Install the Gemini adapter" })).toBeTruthy();
+  });
+
+  it("adds, replaces and removes a key on the account", async () => {
+    const gemini: Account = { ...account, id: "acc-g", provider: "gemini", label: "Gemini" };
+    const db = mockBackend({ accounts: [gemini] });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const card = (await screen.findByText(/No API key yet/)).closest("article") as HTMLElement;
+
+    await user.click(within(card).getByRole("button", { name: "Add API key" }));
+    await user.type(within(card).getByLabelText("Gemini API key"), "too short");
+    await user.click(within(card).getByRole("button", { name: "Save key" }));
+    expect((await within(card).findByRole("alert")).textContent).toContain("Paste a Gemini API key");
+    await user.clear(within(card).getByLabelText("Gemini API key"));
+    await user.type(within(card).getByLabelText("Gemini API key"), KEY);
+    await user.click(within(card).getByRole("button", { name: "Save key" }));
+    expect(await within(card).findByText(/API key saved/)).toBeTruthy();
+    expect(within(card).queryByLabelText("Gemini API key")).toBeNull();
+
+    await user.click(within(card).getByRole("button", { name: "Replace key" }));
+    await user.type(within(card).getByLabelText("Gemini API key"), KEY.replace("Fake", "Next"));
+    await user.click(within(card).getAllByRole("button", { name: "Replace key" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(db.calls.filter((c) => c.cmd === "set_api_key")).toHaveLength(3));
+
+    await user.click(within(card).getByRole("button", { name: "Remove key" }));
+    expect(await within(card).findByText(/No API key yet/)).toBeTruthy();
+    expect(db.geminiKeys).toEqual([]);
+  });
+
+  it("starts a new Gemini agent on a Flash model, and Account default sticks", async () => {
+    const gemini: Account = { ...account, id: "acc-g", provider: "gemini", label: "Gemini" };
+    mockBackend({ accounts: [gemini], geminiKeys: ["acc-g"] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Agents" }));
+    await user.click(await screen.findByRole("button", { name: "New agent" }));
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("gemini");
+    const model = within(dialog).getByLabelText("Model") as HTMLSelectElement;
+    await waitFor(() => expect(model.value).toBe("gemini-3.5-flash"));
+    expect(dialog.textContent).toContain("Flash costs much less than Pro");
+    await user.selectOptions(model, "");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(model.value).toBe("");
+  });
+
+  it("picks the full Flash model before Flash Lite", () => {
+    expect(flashModel(["gemini-3.1-pro", "gemini-3.5-flash-lite", "gemini-3.5-flash"])).toBe(
+      "gemini-3.5-flash",
+    );
+    expect(flashModel(["gemini-3.5-flash-lite"])).toBe("gemini-3.5-flash-lite");
+    expect(flashModel(["gemini-3.1-pro"])).toBeUndefined();
   });
 });
 

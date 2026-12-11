@@ -1,12 +1,14 @@
 //! End-to-end check against a real adapter, with this Mac's own login (`~/.claude` or `~/.codex`).
 //!
-//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir> [claude|codex] [model]
+//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir> [claude|codex|gemini] [model]
 //!
 //! Installs the adapter into <runtime dir> if needed, lists the account's models, then asks for a
 //! one-word reply. Uses a little of the signed-in plan's usage. Any permission request is declined.
 //!
 //! Optional environment: GONI_SMOKE_PROMPT replaces the prompt, GONI_SMOKE_IMAGE attaches a PNG,
-//! and GONI_SMOKE_NO_COMMANDS=1 turns the agent's terminal off.
+//! and GONI_SMOKE_NO_COMMANDS=1 turns the agent's terminal off. For Gemini, GONI_SMOKE_ACCOUNT and
+//! GONI_SMOKE_HOME name a Goni Gemini account (its id and folder): its key is read from the Keychain
+//! and never printed. Gemini replies are billed per token.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cwd = PathBuf::from(args.next().ok_or("missing working dir")?);
     let provider = Provider::parse(&args.next().unwrap_or_else(|| "claude".into())).ok_or("unknown provider")?;
     let model = args.next();
-    let config = AccountConfig { provider, dir: ConfigDir::Shared };
+    let config = match (std::env::var("GONI_SMOKE_ACCOUNT"), std::env::var_os("GONI_SMOKE_HOME")) {
+        (Ok(id), Some(home)) => AccountConfig::new(&id, provider, ConfigDir::Dir(PathBuf::from(home))),
+        _ => AccountConfig::new("smoke", provider, ConfigDir::Shared),
+    };
+    let api_key = goni_agents::gemini::prepare(&config, &goni_agents::gemini::Keychain::default()).await?;
     let adapter = adapter::for_provider(provider);
 
     if adapter.installed_entry(&runtime_dir).is_none() {
@@ -35,9 +41,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = account::auth_status(&config, &runtime_dir).await?;
     println!("signed in: {} ({:?}, plan {:?})", status.logged_in, status.method, status.plan);
 
-    let (program, args) = adapter.command(&runtime_dir).ok_or("adapter not runnable")?;
+    let tools = goni_core::AgentTools {
+        run_commands: std::env::var_os("GONI_SMOKE_NO_COMMANDS").is_none(),
+        ..Default::default()
+    };
+    let (program, mut args) = adapter.command(&runtime_dir).ok_or("adapter not runnable")?;
+    if let (Provider::Gemini, Some(home)) = (provider, std::env::var_os("GONI_SMOKE_HOME")) {
+        args.extend(goni_agents::gemini::policy_args(&PathBuf::from(home), "smoke", &tools)?);
+    }
     std::fs::create_dir_all(&cwd)?;
-    let process = ProcessSpec { program, args, env: config.env(), cwd: cwd.clone() };
+    let process = ProcessSpec { program, args, env: config.env(), cwd: cwd.clone(), api_key };
     let models = list_models(&process, provider, &cwd).await?;
     println!("models: {:?}", models.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     println!("efforts: {:?}", models.efforts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
@@ -53,10 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         model,
         effort: None,
-        tools: goni_core::AgentTools {
-            run_commands: std::env::var_os("GONI_SMOKE_NO_COMMANDS").is_none(),
-            ..Default::default()
-        },
+        tools,
     };
 
     let pool = Arc::new(AgentPool::new());

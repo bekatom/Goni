@@ -1,4 +1,14 @@
-import { CheckCircle2, ExternalLink, LogIn, LogOut, Plus, RefreshCw, Trash2, Wrench } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  LogIn,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Wrench,
+} from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { commands } from "@/bindings";
@@ -13,7 +23,14 @@ import { usageLimitText } from "@/lib/format";
 import type { Account, AccountStatus, AdapterStatus, Provider } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
-import { asksForCode, findLink, PROVIDERS, providerName, useWorkspace } from "@/state/workspace";
+import {
+  asksForCode,
+  findLink,
+  GEMINI_KEY_URL,
+  PROVIDERS,
+  providerName,
+  useWorkspace,
+} from "@/state/workspace";
 
 export function AccountsPage() {
   const accounts = useWorkspace((s) => s.accounts);
@@ -33,8 +50,8 @@ export function AccountsPage() {
         <section>
           <h2 className="text-[13px] font-semibold">Your accounts</h2>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
-            Each account is one sign-in to a Claude or ChatGPT plan. Agents on different accounts run side by
-            side.
+            Each account is one sign-in to a Claude or ChatGPT plan, or a Gemini API key. Agents on different
+            accounts run side by side.
           </p>
           <div className="mt-3 space-y-2">
             {accounts.map((account) => (
@@ -64,14 +81,19 @@ function RuntimeCard() {
   const runtime = useWorkspace((s) => s.runtime);
   const install = useWorkspace((s) => s.install);
   const refreshRuntime = useWorkspace((s) => s.refreshRuntime);
+  const hasGemini = useWorkspace((s) => s.accounts.some((a) => a.provider === "gemini"));
 
   if (!runtime) return null;
+  // Gemini is optional: its adapter is listed once there is a Gemini account (or it is installed).
+  const adapters = runtime.adapters.filter((a) => a.provider !== "gemini" || a.installed || hasGemini);
   const busy = PROVIDERS.some((p) => install[p].running || install[p].lines.length > 0 || install[p].error);
-  const ready = runtime.claudeCli && !runtime.nodeProblem && runtime.adapters.every((a) => a.installed);
+  const ready = runtime.claudeCli && !runtime.nodeProblem && adapters.every((a) => a.installed);
   if (ready && !busy) {
+    const names = adapters.map((a) => providerName(a.provider));
+    const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
     return (
       <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground">
-        <CheckCircle2 className="size-4 text-emerald-500" /> Claude and ChatGPT agents are ready to run.
+        <CheckCircle2 className="size-4 text-emerald-500" /> {list} agents are ready to run.
       </div>
     );
   }
@@ -95,7 +117,7 @@ function RuntimeCard() {
           Install it in Terminal:{" "}
           <code className="font-mono text-[12px]">curl -fsSL https://claude.ai/install.sh | bash</code>
         </Requirement>
-        {runtime.adapters.map((adapter) => (
+        {adapters.map((adapter) => (
           <AdapterRequirement key={adapter.provider} adapter={adapter} nodeProblem={!!runtime.nodeProblem} />
         ))}
       </ul>
@@ -116,7 +138,9 @@ function AdapterRequirement({ adapter, nodeProblem }: { adapter: AdapterStatus; 
     >
       {adapter.provider === "codex"
         ? "Runs OpenAI Codex with your ChatGPT plan. Goni installs its own copy with npm."
-        : "Goni installs its own copy with npm."}
+        : adapter.provider === "gemini"
+          ? "Google's Gemini CLI, for Gemini accounts. Goni installs its own copy with npm."
+          : "Goni installs its own copy with npm."}
       <Button
         size="sm"
         className="ml-2"
@@ -191,7 +215,10 @@ function AccountCard({ account }: { account: Account }) {
   const agents = useWorkspace(useShallow((s) => s.agents.filter((a) => a.accountId === account.id)));
   const { startLogin, signOut, deleteAccount, refreshStatus } = useWorkspace.getState();
   const setError = useApp((s) => s.setError);
-  const view = statusView(status, !!login?.running);
+  const gemini = account.provider === "gemini";
+  const [editingKey, setEditingKey] = useState(false);
+  const view = gemini ? geminiView(status) : statusView(status, !!login?.running);
+  const hasKey = status?.state === "ready" || status?.state === "limited";
 
   async function run(action: () => Promise<void>) {
     try {
@@ -218,7 +245,24 @@ function AccountCard({ account }: { account: Account }) {
           </p>
         </div>
         <div className="flex items-center gap-1">
-          {status?.state === "ready" || status?.state === "limited" ? (
+          {gemini ? (
+            editingKey ? null : hasKey ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => setEditingKey(true)}>
+                  <KeyRound /> Replace key
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => void run(() => signOut(account.id))}>
+                  Remove key
+                </Button>
+              </>
+            ) : (
+              status && (
+                <Button size="sm" onClick={() => setEditingKey(true)}>
+                  <KeyRound /> Add API key
+                </Button>
+              )
+            )
+          ) : status?.state === "ready" || status?.state === "limited" ? (
             !account.sharedConfig && (
               <Button variant="ghost" size="sm" onClick={() => void run(() => signOut(account.id))}>
                 <LogOut /> Sign out
@@ -258,7 +302,111 @@ function AccountCard({ account }: { account: Account }) {
         <LimitBars accountId={account.id} />
       </div>
       {login && <LoginPanel accountId={account.id} provider={account.provider} />}
+      {editingKey && (
+        <KeyPanel accountId={account.id} replacing={hasKey} onDone={() => setEditingKey(false)} />
+      )}
     </article>
+  );
+}
+
+/** A Gemini account's state: whether it has a key, and that its replies cost money. */
+function geminiView(status: AccountStatus | undefined): { tone: DotTone; text: string } {
+  if (!status) return { tone: "idle", text: "Checking…" };
+  if (status.state === "ready" || status.state === "limited") {
+    return { tone: "ok", text: "API key saved · paid per reply" };
+  }
+  if (status.state === "signedOut") return { tone: "warn", text: "No API key yet" };
+  return { tone: "error", text: status.detail ?? "Could not check" };
+}
+
+/** Where to get a Gemini key, as a link that opens in the browser. */
+function KeyLink() {
+  const setError = useApp((s) => s.setError);
+  return (
+    <button
+      type="button"
+      className="text-primary hover:underline"
+      onClick={() => commands.openLink(GEMINI_KEY_URL).catch((e: unknown) => setError(errorMessage(e)))}
+    >
+      Google AI Studio
+    </button>
+  );
+}
+
+/** The API key field: a password field, so the key isn't shown; it is never read back. */
+function ApiKeyField({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  onChange: (key: string) => void;
+}) {
+  return (
+    <div>
+      <Label htmlFor={id}>Gemini API key</Label>
+      <Input
+        id={id}
+        type="password"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Paste your key"
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <p className="mt-1 text-[12px] text-muted-foreground">
+        Create one in <KeyLink />. Goni keeps it in your Mac's Keychain. Each reply is billed to your Google
+        Cloud account; Flash models cost much less than Pro.
+      </p>
+    </div>
+  );
+}
+
+function KeyPanel({
+  accountId,
+  replacing,
+  onDone,
+}: {
+  accountId: string;
+  replacing: boolean;
+  onDone: () => void;
+}) {
+  const setApiKey = useWorkspace((s) => s.setApiKey);
+  const [key, setKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await setApiKey(accountId, key);
+      onDone();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="mt-3 space-y-2 border-t border-border pt-3">
+      <ApiKeyField id={`key-${accountId}`} value={key} onChange={setKey} />
+      {error && (
+        <p role="alert" className="text-[13px] text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={saving || !key.trim()}>
+          {replacing ? "Replace key" : "Save key"}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -337,6 +485,8 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const runtime = useWorkspace((s) => s.runtime);
   const createAccount = useWorkspace((s) => s.createAccount);
   const startLogin = useWorkspace((s) => s.startLogin);
+  const setApiKey = useWorkspace((s) => s.setApiKey);
+  const [key, setKey] = useState("");
   const installAdapter = useWorkspace((s) => s.installAdapter);
   const install = useWorkspace((s) => s.install);
   const [provider, setProvider] = useState<Provider>("claude");
@@ -352,6 +502,9 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const adapter = runtime?.adapters.find((a) => a.provider === provider);
   // ChatGPT sign-in uses the Codex CLI that comes with its adapter.
   const needsAdapter = provider === "codex" && adapter !== undefined && !adapter.installed;
+  const gemini = provider === "gemini";
+  // Gemini runs on its own adapter: suggested here, not needed to add the account.
+  const suggestAdapter = gemini && adapter !== undefined && !adapter.installed;
   const defaultLabel = sameProvider.length === 0 ? name : `${name} ${sameProvider.length + 1}`;
 
   useEffect(() => {
@@ -359,6 +512,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       setProvider("claude");
       setLabelTouched(false);
       setShared(false);
+      setKey("");
       setError(null);
     }
   }, [open]);
@@ -377,7 +531,13 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     event.preventDefault();
     setSaving(true);
     try {
-      const account = await createAccount(provider, label, shared);
+      const account = await createAccount(provider, label, shared && !gemini);
+      if (gemini) {
+        // The account stays if the key is refused; its card offers Add API key.
+        await setApiKey(account.id, key);
+        onOpenChange(false);
+        return;
+      }
       onOpenChange(false);
       if (!shared) await startLogin(account.id);
     } catch (e) {
@@ -392,12 +552,12 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       open={open}
       onOpenChange={onOpenChange}
       title="Add an account"
-      description="Goni never sees your password or tokens; the provider's own tool keeps them."
+      description="Goni never sees your password or tokens; the provider's own tool keeps them. A Gemini API key stays in your Mac's Keychain."
     >
       <form onSubmit={submit} className="space-y-3.5">
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium">Provider</legend>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             {PROVIDERS.map((p) => (
               <label
                 key={p}
@@ -415,7 +575,11 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
                 />
                 <span className="block font-medium">{providerName(p)}</span>
                 <span className="block text-[12px] text-muted-foreground">
-                  {p === "codex" ? "Plus, Pro or Team plan" : "Pro or Max plan"}
+                  {p === "codex"
+                    ? "Plus, Pro or Team plan"
+                    : p === "gemini"
+                      ? "API key, paid per reply"
+                      : "Pro or Max plan"}
                 </span>
               </label>
             ))}
@@ -435,7 +599,8 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             autoFocus
           />
         </div>
-        {!sharedTaken && (
+        {gemini && <ApiKeyField id="account-key" value={key} onChange={setKey} />}
+        {!sharedTaken && !gemini && (
           <label className="flex items-start gap-2 text-[13px]">
             <input
               type="checkbox"
@@ -465,6 +630,18 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             </Button>
           </div>
         )}
+        {suggestAdapter && (
+          <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px]">
+            <span className="flex-1">Gemini agents run on Google's Gemini CLI. Install it now or later.</span>
+            <Button
+              size="sm"
+              disabled={install.gemini.running || !!runtime?.nodeProblem}
+              onClick={() => void installAdapter("gemini")}
+            >
+              {install.gemini.running ? "Installing…" : "Install"}
+            </Button>
+          </div>
+        )}
         {error && (
           <p role="alert" className="text-[13px] text-destructive">
             {error}
@@ -474,8 +651,8 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" disabled={saving || !label.trim() || needsAdapter}>
-            {shared ? "Add account" : "Add and sign in"}
+          <Button type="submit" disabled={saving || !label.trim() || needsAdapter || (gemini && !key.trim())}>
+            {shared || gemini ? "Add account" : "Add and sign in"}
           </Button>
         </div>
       </form>

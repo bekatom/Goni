@@ -172,16 +172,24 @@ permission request for a tool that is off is turned down without asking you.
 - macOS 12+ (Windows and Linux later)
 - For Claude agents: [Claude Code](https://claude.ai/install.sh) and a Claude Pro or Max plan
 - For ChatGPT agents: a ChatGPT Plus, Pro or Team plan (the Codex CLI comes with Goni's adapter)
+- For Gemini agents (optional): a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
+  Each reply is billed to your Google Cloud account; Google AI Pro and Ultra plans no longer work in Gemini CLI.
 
 ## Using agents
 
 1. **Accounts → Install** sets up each provider's official ACP adapter, pinned, in Goni's data folder:
-   `@agentclientprotocol/claude-agent-acp` for Claude and `@agentclientprotocol/codex-acp` (OpenAI Codex)
-   for ChatGPT.
+   `@agentclientprotocol/claude-agent-acp` for Claude, `@agentclientprotocol/codex-acp` (OpenAI Codex)
+   for ChatGPT, and Google's `@google/gemini-cli` (run with `--acp`) for Gemini, listed once you add a Gemini
+   account.
 2. **Add account**: choose Claude or ChatGPT, then sign in in the browser. Claude runs
    `claude auth login` with its own `CLAUDE_CONFIG_DIR`; ChatGPT runs `codex login` with its own
    `CODEX_HOME`. Or tick "Use this Mac's existing … login" to reuse `~/.claude` or `~/.codex`.
-   Add more accounts to run agents on several plans at once.
+   Add more accounts to run agents on several plans at once. **Gemini** asks for an API key instead of a
+   browser sign-in: paste it once (it's never shown again). Goni keeps it in the macOS Keychain, one entry
+   per account, and hands it to Gemini CLI only when an agent starts; each account also gets its own
+   `GEMINI_CLI_HOME` with Gemini CLI's usage statistics and update checks turned off. **Replace key** and
+   **Remove key** are on the account; removing the account deletes its key. A new Gemini agent starts on a
+   Flash model, which costs much less than Pro.
 3. **Agents → New agent**: a name (`@claude`, `@gpt`), an avatar, an account, a model, a working folder, the
    tools it may use and optional instructions. The model list comes from the account's adapter (what your plan offers); "Account
    default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.
@@ -196,7 +204,8 @@ permission request for a tool that is off is turned down without asking you.
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop
    button, or ⌘.
 
-Goni never reads or stores your credentials: the `claude` and `codex` CLIs keep them per account folder.
+Goni never reads or stores your Claude or ChatGPT credentials: the `claude` and `codex` CLIs keep them per
+account folder. A Gemini API key is kept only in the macOS Keychain.
 
 ## Run
 

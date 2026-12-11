@@ -1,6 +1,7 @@
 //! Provider accounts: where each one's config lives, and signing in and out through the
 //! provider's own CLI (`claude` for Claude, the `codex` CLI bundled with the Codex adapter for
-//! ChatGPT). The CLIs keep the credentials; Goni never reads or stores them.
+//! ChatGPT). The CLIs keep those credentials; Goni never reads or stores them. Gemini accounts use
+//! an API key instead, kept in the macOS Keychain (see [`crate::gemini`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use goni_core::Provider;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 
-use crate::{claude, codex, env};
+use crate::{claude, codex, env, gemini};
 
 /// Where an account's config lives. `Shared` is the CLI's own default (`~/.claude` or
 /// `~/.codex`), used by the provider's apps on this Mac; `Dir` is a folder Goni made for the
@@ -26,11 +27,17 @@ pub enum ConfigDir {
 /// One account as the CLIs and adapters need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountConfig {
+    /// Goni's id for the account; a Gemini account's key is kept under it.
+    pub account_id: String,
     pub provider: Provider,
     pub dir: ConfigDir,
 }
 
 impl AccountConfig {
+    pub fn new(account_id: &str, provider: Provider, dir: ConfigDir) -> Self {
+        Self { account_id: account_id.to_owned(), provider, dir }
+    }
+
     /// Environment to give every CLI or adapter process of this account.
     pub fn env(&self) -> Vec<(String, OsString)> {
         let mut vars = vec![("PATH".to_owned(), env::search_path().clone())];
@@ -38,8 +45,14 @@ impl AccountConfig {
             let key = match self.provider {
                 Provider::Claude => "CLAUDE_CONFIG_DIR",
                 Provider::Codex => "CODEX_HOME",
+                Provider::Gemini => "GEMINI_CLI_HOME",
             };
             vars.push((key.to_owned(), dir.clone().into_os_string()));
+        }
+        if self.provider == Provider::Gemini {
+            // Gemini CLI otherwise starts itself again as a child process (for a bigger heap),
+            // and that child outlives the agent when Goni stops it.
+            vars.push(("GEMINI_CLI_NO_RELAUNCH".to_owned(), "true".into()));
         }
         vars
     }
@@ -60,6 +73,8 @@ pub struct AuthStatus {
 pub enum AuthError {
     #[error("{0}")]
     MissingCli(&'static str),
+    #[error("Gemini accounts sign in with an API key, not in the browser: add one on the account.")]
+    UsesApiKey,
     #[error("`{0}` took too long")]
     Timeout(&'static str),
     #[error("`{command}` failed: {detail}")]
@@ -88,6 +103,7 @@ pub async fn auth_status(config: &AccountConfig, runtime_dir: &Path) -> Result<A
     match config.provider {
         Provider::Claude => claude::auth_status(config).await,
         Provider::Codex => codex::auth_status(config, runtime_dir).await,
+        Provider::Gemini => gemini::auth_status(config, &gemini::Keychain::default()).await,
     }
 }
 
@@ -95,6 +111,7 @@ pub async fn logout(config: &AccountConfig, runtime_dir: &Path) -> Result<(), Au
     match config.provider {
         Provider::Claude => claude::logout(config).await,
         Provider::Codex => codex::logout(config, runtime_dir).await,
+        Provider::Gemini => gemini::logout(config, &gemini::Keychain::default()).await,
     }
 }
 
@@ -107,6 +124,7 @@ pub fn start_login(
     let command = match config.provider {
         Provider::Claude => claude::login_command(config)?,
         Provider::Codex => codex::login_command(config, runtime_dir)?,
+        Provider::Gemini => return Err(AuthError::UsesApiKey),
     };
     LoginSession::start(command, on_event)
 }
@@ -248,11 +266,24 @@ mod tests {
 
     #[test]
     fn each_provider_gets_its_own_config_variable() {
-        let claude = AccountConfig { provider: Provider::Claude, dir: ConfigDir::Dir("/tmp/a".into()) };
+        let claude = AccountConfig::new("a", Provider::Claude, ConfigDir::Dir("/tmp/a".into()));
         assert!(claude.env().iter().any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/tmp/a"));
-        let codex = AccountConfig { provider: Provider::Codex, dir: ConfigDir::Dir("/tmp/b".into()) };
+        let codex = AccountConfig::new("b", Provider::Codex, ConfigDir::Dir("/tmp/b".into()));
         assert!(codex.env().iter().any(|(k, v)| k == "CODEX_HOME" && v == "/tmp/b"));
-        let shared = AccountConfig { provider: Provider::Codex, dir: ConfigDir::Shared };
+        let gemini = AccountConfig::new("c", Provider::Gemini, ConfigDir::Dir("/tmp/c".into()));
+        assert!(gemini.env().iter().any(|(k, v)| k == "GEMINI_CLI_HOME" && v == "/tmp/c"));
+        assert!(gemini.env().iter().any(|(k, v)| k == "GEMINI_CLI_NO_RELAUNCH" && v == "true"));
+        assert!(!codex.env().iter().any(|(k, _)| k == "GEMINI_CLI_NO_RELAUNCH"));
+        // A Gemini key never goes into the environment.
+        assert!(!gemini.env().iter().any(|(k, _)| k.contains("API_KEY")));
+        let shared = AccountConfig::new("d", Provider::Codex, ConfigDir::Shared);
         assert!(!shared.env().iter().any(|(k, _)| k == "CODEX_HOME" || k == "CLAUDE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn gemini_accounts_have_no_browser_sign_in() {
+        let gemini = AccountConfig::new("c", Provider::Gemini, ConfigDir::Dir("/tmp/c".into()));
+        let started = start_login(&gemini, std::path::Path::new("/tmp"), |_| {});
+        assert!(matches!(started, Err(AuthError::UsesApiKey)));
     }
 }

@@ -68,6 +68,7 @@ const COMMANDS: &[&str] = &[
     "send_login_input",
     "cancel_login",
     "sign_out_account",
+    "set_api_key",
     "runtime_status",
     "install_adapter",
     "list_models",

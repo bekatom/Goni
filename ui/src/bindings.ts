@@ -122,6 +122,11 @@ export const commands = {
 	sendLoginInput: (id: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("send_login_input", { id, text }, options),
 	cancelLogin: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_login", { id }, options),
 	signOutAccount: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sign_out_account", { id }, options),
+	/**
+	 *  Saves (or replaces) a Gemini account's API key in the macOS Keychain. The key is checked,
+	 *  kept only there, and never sent back to the UI.
+	 */
+	setApiKey: (id: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_api_key", { id, key }, options),
 	runtimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RuntimeStatus_Serialize>("runtime_status", undefined, options),
 	/**  Installs a provider's pinned adapter with npm. Output arrives as `InstallProgress` events. */
 	installAdapter: (provider: Provider, options?: InvokeOptions) => __TAURI_INVOKE<null>("install_adapter", { provider }, options),
@@ -1209,12 +1214,14 @@ export type PermissionRequest = {
 
 export type PermissionRequested = PermissionRequest;
 
-/**  Which subscription an account signs in to. */
+/**  Which provider an account uses: a subscription (Claude, ChatGPT) or an API key (Gemini). */
 export type Provider = 
 /**  A Claude subscription, through Claude Code. */
 "claude" | 
 /**  A ChatGPT subscription, through OpenAI Codex. */
-"codex";
+"codex" | 
+/**  A Gemini API key, through Google's Gemini CLI. Paid per token. */
+"gemini";
 
 export type Repeat = 
 /**  On one date. */

@@ -431,7 +431,7 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     }
     let accounts = account_order(&state.limits, account, fallback, goni_store::now_ms());
     for (i, account) in accounts.iter().enumerate() {
-        let spec = match agent_spec(&state, &agent, account) {
+        let spec = match agent_spec(&state, &agent, account).await {
             Ok(spec) => spec,
             Err(error) => {
                 finish(app, &reply.id, String::new(), Vec::new(), MessageStatus::Failed, Some(error)).await;
@@ -800,17 +800,26 @@ fn room_tools_server(
     Some(McpServer { name: goni_mcp::SERVER_NAME.to_owned(), command, args: vec![crate::MCP_FLAG.to_owned()], env })
 }
 
-fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
+async fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> Result<AgentSpec, String> {
     let adapter = goni_agents::adapter::for_provider(account.provider);
-    let (program, args) = adapter.command(&state.runtime_dir()).ok_or_else(|| {
+    let (program, mut args) = adapter.command(&state.runtime_dir()).ok_or_else(|| {
         format!("The {} adapter is not installed. Open Accounts and choose Install to set it up.", adapter.name)
     })?;
+    let api_key =
+        goni_agents::gemini::prepare(&account_config(account), &goni_agents::gemini::Keychain::default()).await?;
     let cwd = expand_home(&agent.working_dir);
     let mut env = account_config(account).env();
     if account.provider == goni_core::Provider::Claude {
         // Claude Code's own memory would keep facts where ChatGPT agents never see them; Goni's
         // shared memory replaces it.
         env.push((DISABLE_CLAUDE_MEMORY.to_owned(), "1".into()));
+    }
+    if account.provider == goni_core::Provider::Gemini {
+        // Gemini runs read-only commands without asking: a policy refuses the tools that are off.
+        let policy =
+            goni_agents::gemini::policy_args(std::path::Path::new(&account.config_dir), &agent.id, &agent.tools)
+                .map_err(|e| format!("Could not write the agent's Gemini tool policy: {e}"))?;
+        args.extend(policy);
     }
     if account.provider == goni_core::Provider::Codex && agent.tools.restricts_own_tools() {
         // Codex then asks before editing files or using the network, and Goni turns down what is off.
@@ -819,7 +828,7 @@ fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Account) -> 
     Ok(AgentSpec {
         agent_id: agent.id.clone(),
         provider: account.provider,
-        process: ProcessSpec { program, args, env, cwd: cwd.clone() },
+        process: ProcessSpec { program, args, env, cwd: cwd.clone(), api_key },
         cwd,
         system_prompt: system_prompt(agent),
         model: agent.model.clone(),

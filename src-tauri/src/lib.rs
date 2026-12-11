@@ -84,6 +84,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             accounts::send_login_input,
             accounts::cancel_login,
             accounts::sign_out_account,
+            accounts::set_api_key,
             accounts::runtime_status,
             accounts::install_adapter,
             accounts::list_models,

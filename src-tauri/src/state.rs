@@ -118,7 +118,7 @@ where
 pub fn account_config(account: &Account) -> AccountConfig {
     let dir =
         if account.shared_config { ConfigDir::Shared } else { ConfigDir::Dir(PathBuf::from(&account.config_dir)) };
-    AccountConfig { provider: account.provider, dir }
+    AccountConfig::new(&account.id, account.provider, dir)
 }
 
 /// `~/x` → `$HOME/x`.

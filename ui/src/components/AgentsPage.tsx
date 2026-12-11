@@ -1,5 +1,5 @@
 import { Bot, Copy, MessageCircle, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
 import { AgentAvatar, AVATAR_COLORS, AVATAR_EMOJI, AVATAR_EMOJI_GROUPS } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
@@ -309,7 +309,8 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
       setEffort(editing.effort ?? "");
     } else {
       const first = accounts[0];
-      const suggested = first?.provider === "codex" ? "gpt" : "claude";
+      const suggested =
+        first?.provider === "codex" ? "gpt" : first?.provider === "gemini" ? "gemini" : "claude";
       setName(agents.some((a) => a.name === suggested) ? "" : suggested);
       setAccountId(first?.id ?? "");
       setInstructions("");
@@ -397,7 +398,14 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
           </Select>
         </div>
         <AvatarField avatar={avatar} color={color} onAvatar={setAvatar} onColor={setColor} />
-        {accountId && <ModelField accountId={accountId} value={model} onChange={setModel} />}
+        {accountId && (
+          <ModelField
+            accountId={accountId}
+            value={model}
+            onChange={setModel}
+            suggestFlash={!editing && accounts.find((a) => a.id === accountId)?.provider === "gemini"}
+          />
+        )}
         {accountId && <EffortField accountId={accountId} value={effort} onChange={setEffort} />}
         <FallbackField accountId={accountId} value={fallbackAccountId} onChange={setFallbackAccountId} />
         <div>
@@ -667,17 +675,26 @@ function FallbackField({
 }
 
 /** The models the account offers, from its adapter, plus "Account default". */
+/** The first Flash model offered, the cheap choice for a Gemini agent. */
+export function flashModel(ids: string[]): string | undefined {
+  return ids.find((id) => /flash/i.test(id) && !/lite/i.test(id)) ?? ids.find((id) => /flash/i.test(id));
+}
+
 function ModelField({
   accountId,
   value,
   onChange,
+  suggestFlash = false,
 }: {
   accountId: string;
   value: string;
   onChange: (model: string) => void;
+  /** A new Gemini agent: start on a Flash model rather than Gemini's own default. */
+  suggestFlash?: boolean;
 }) {
   const models = useWorkspace((s) => s.models[accountId]);
   const loadModels = useWorkspace((s) => s.loadModels);
+  const gemini = useWorkspace((s) => s.accounts.find((a) => a.id === accountId)?.provider === "gemini");
 
   useEffect(() => {
     void loadModels(accountId);
@@ -686,6 +703,14 @@ function ModelField({
   const list = models?.list ?? [];
   // The account's own "default" entry is what a blank model already means.
   const choices = list.filter((m) => m.id !== "default");
+  const flash = suggestFlash ? flashModel(choices.map((m) => m.id)) : undefined;
+  // Once per account: choosing "Account default" afterwards sticks.
+  const suggestedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!flash || suggestedFor.current === accountId) return;
+    suggestedFor.current = accountId;
+    if (!value) onChange(flash);
+  }, [flash, accountId, value, onChange]);
   const defaultInfo = list.find((m) => m.id === "default");
   const unlisted = value && !choices.some((m) => m.id === value);
   const loading = !models || models.loading;
@@ -740,7 +765,9 @@ function ModelField({
             {unlisted && <option value={value}>{value} (not offered now)</option>}
           </Select>
           <p className="mt-1 text-[12px] text-muted-foreground">
-            The models this account's plan offers. Changing it restarts the agent on its next reply.
+            {gemini
+              ? "Each reply is billed to your Google Cloud account: Flash costs much less than Pro. Changing it restarts the agent on its next reply."
+              : "The models this account's plan offers. Changing it restarts the agent on its next reply."}
           </p>
         </>
       )}

@@ -73,6 +73,7 @@
     "allow-send-login-input",
     "allow-cancel-login",
     "allow-sign-out-account",
+    "allow-set-api-key",
     "allow-runtime-status",
     "allow-install-adapter",
     "allow-list-models",

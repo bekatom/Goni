@@ -187,7 +187,7 @@ pub struct PermissionOption {
 // ---------------------------------------------------------------------------------------------
 // Accounts and agents
 
-/// Which subscription an account signs in to.
+/// Which provider an account uses: a subscription (Claude, ChatGPT) or an API key (Gemini).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
@@ -195,6 +195,8 @@ pub enum Provider {
     Claude,
     /// A ChatGPT subscription, through OpenAI Codex.
     Codex,
+    /// A Gemini API key, through Google's Gemini CLI. Paid per token.
+    Gemini,
 }
 
 impl Provider {
@@ -202,6 +204,7 @@ impl Provider {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -209,6 +212,7 @@ impl Provider {
         match value {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "gemini" => Some(Self::Gemini),
             _ => None,
         }
     }

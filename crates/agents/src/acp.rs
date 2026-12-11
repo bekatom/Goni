@@ -30,6 +30,9 @@ pub struct ProcessSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, OsString)>,
     pub cwd: PathBuf,
+    /// A Gemini API key, sent through ACP `authenticate` once the agent starts: never in its
+    /// environment or arguments.
+    pub api_key: Option<crate::gemini::ApiKey>,
 }
 
 /// Everything the agent sends, in the order it sent it. The consumer must pass every

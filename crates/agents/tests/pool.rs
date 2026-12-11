@@ -18,6 +18,7 @@ fn spec(agent_id: &str, system_prompt: &str) -> AgentSpec {
             args: vec![dir.join("fake_agent.py").to_string_lossy().into_owned()],
             env: vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())],
             cwd: dir.clone(),
+            api_key: None,
         },
         cwd: dir,
         system_prompt: system_prompt.into(),
@@ -367,5 +368,80 @@ async fn reports_each_replys_usage_and_the_accounts_limits() {
     let (tx, rx) = mpsc::unbounded_channel();
     pool.prompt(&spec, "room-1", "hello".into(), tx).await.unwrap();
     assert!(!drain(rx).await.iter().any(|e| matches!(e, RunEvent::Usage(_) | RunEvent::Limits(_))));
+    pool.shutdown().await;
+}
+
+const GEMINI_KEY: &str = "AIzaSyFakeKeyForTests-0123456789abcdef";
+
+fn gemini_spec(agent_id: &str, key: &str) -> AgentSpec {
+    let mut spec = spec(agent_id, "Be kind.");
+    spec.provider = Provider::Gemini;
+    spec.process.env.push(("FAKE_REQUIRES_AUTH".into(), "1".into()));
+    spec.process.env.push(("FAKE_MODEL_LIST".into(), "1".into()));
+    spec.process.api_key = goni_agents::gemini::ApiKey::parse(key).ok();
+    spec
+}
+
+async fn ask_in(pool: &AgentPool, spec: &AgentSpec, room: &str, text: &str) -> Result<String, PoolError> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    pool.prompt(spec, room, text.into(), tx).await?;
+    Ok(text_of(&drain(rx).await))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_agents_get_their_key_once_and_instructions_in_each_first_message() {
+    let pool = AgentPool::new();
+    let agent = gemini_spec("gem", GEMINI_KEY);
+    // The key arrives through `authenticate`, never in the environment or arguments; the
+    // instructions come first in the room's first message only.
+    let first = ask_in(&pool, &agent, "r1", "whoami?").await.unwrap();
+    assert_eq!(first, "auth=1 key=cdef parts=2 first=Your instructions fo leaked=False model=default");
+    let again = ask_in(&pool, &agent, "r1", "whoami?").await.unwrap();
+    assert_eq!(again, "auth=1 key=cdef parts=1 first=whoami? leaked=False model=default");
+    let other_room = ask_in(&pool, &agent, "r2", "whoami?").await.unwrap();
+    assert_eq!(other_room, "auth=1 key=cdef parts=2 first=Your instructions fo leaked=False model=default");
+
+    // Gemini CLI lists its models the older way, and switches with `session/set_model`.
+    let mut fast = gemini_spec("gem-fast", GEMINI_KEY);
+    fast.model = Some("fast".into());
+    let reply = ask_in(&pool, &fast, "r1", "whoami?").await.unwrap();
+    assert!(reply.ends_with("model=fast"), "{reply}");
+    let mut unknown = gemini_spec("gem-x", GEMINI_KEY);
+    unknown.model = Some("gone".into());
+    let error = ask_in(&pool, &unknown, "r1", "whoami?").await.unwrap_err().to_string();
+    assert!(error.contains("gone"), "{error}");
+
+    // A refused key is the agent's message, without the key.
+    let bad_key = "AIzaBadKeyForTests-0123456789abcdefgh";
+    let error = ask_in(&pool, &gemini_spec("gem-bad", bad_key), "r1", "whoami?").await.unwrap_err().to_string();
+    assert!(error.contains("API key not valid"), "{error}");
+    assert!(!error.contains(bad_key));
+
+    // A reply that sends nothing is given up on (the pool here waits a moment, not two minutes),
+    // and the session still answers the next message.
+    let quick = AgentPool::new().with_first_output_wait(std::time::Duration::from_millis(300));
+    let error = ask_in(&quick, &agent, "r1", "silent").await.unwrap_err();
+    assert!(matches!(error, PoolError::NoOutput(_)), "{error}");
+    assert!(error.to_string().contains("try again later"), "{error}");
+    assert!(ask_in(&quick, &agent, "r1", "hello").await.unwrap().starts_with("Hello"));
+    // Output that starts in time is never cut off, however long the turn then runs.
+    let (tx, rx) = mpsc::unbounded_channel();
+    let slow = {
+        let agent = agent.clone();
+        let quick = &quick;
+        async move { quick.prompt(&agent, "r1", "slow".into(), tx).await }
+    };
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        quick.cancel(&agent.agent_id, "r1").await;
+    };
+    let (outcome, ()) = tokio::join!(slow, cancel);
+    assert_eq!(outcome.unwrap(), Outcome::Cancelled);
+    assert_eq!(text_of(&drain(rx).await), "working");
+    quick.shutdown().await;
+
+    // Listing models authenticates first too.
+    let models = list_models(&agent.process, Provider::Gemini, &agent.cwd).await.unwrap();
+    assert_eq!(models.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["default", "fast"]);
     pool.shutdown().await;
 }

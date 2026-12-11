@@ -65,18 +65,28 @@ pub struct RuntimeStatus {
     pub adapters: Vec<AdapterStatus>,
 }
 
-const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+const PROVIDERS: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Gemini];
 
 /// The provider CLI's own config folder, used by an account that shares this Mac's login.
 fn shared_dir(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "~/.claude",
         Provider::Codex => "~/.codex",
+        // Not offered: a Gemini account always gets its own folder.
+        Provider::Gemini => "~/.gemini",
     }
 }
 
 fn provider_name(provider: Provider) -> &'static str {
     adapter::for_provider(provider).name
+}
+
+/// Stops the running agents of an account, so they start again with its new sign-in or key.
+async fn stop_agents_of(state: &AppState, account_id: &str) {
+    let agents = with_store(&state.store, |s| s.list_agents()).await.unwrap_or_default();
+    for agent in agents.iter().filter(|a| a.account_id == account_id) {
+        state.pool.stop_agent(&agent.id).await;
+    }
 }
 
 async fn load_account(state: &AppState, id: String) -> Result<Account, CommandError> {
@@ -133,6 +143,9 @@ pub async fn create_account(
     label: String,
     shared: bool,
 ) -> Result<Account, CommandError> {
+    if shared && provider == Provider::Gemini {
+        return Err(CommandError::invalid("A Gemini account uses an API key; it can't share this Mac's login."));
+    }
     if shared {
         let accounts = with_store(&state.store, |s| s.list_accounts()).await?;
         if accounts.iter().any(|a| a.shared_config && a.provider == provider) {
@@ -147,6 +160,12 @@ pub async fn create_account(
     let dir = state.account_dir(&uuid::Uuid::now_v7().to_string());
     std::fs::create_dir_all(&dir)
         .map_err(|e| CommandError::internal(format!("could not create the account folder: {e}")))?;
+    if provider == Provider::Gemini
+        && let Err(e) = goni_agents::gemini::write_settings(&dir)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(CommandError::internal(format!("could not write the account's settings: {e}")));
+    }
     let dir_text = dir.to_string_lossy().into_owned();
     let created = with_store(&state.store, move |s| s.create_account(provider, &label, &dir_text, false)).await;
     if created.is_err() {
@@ -238,6 +257,28 @@ pub async fn cancel_login(state: State<'_, AppState>, id: String) -> Result<(), 
     Ok(())
 }
 
+/// Saves (or replaces) a Gemini account's API key in the macOS Keychain. The key is checked,
+/// kept only there, and never sent back to the UI.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_api_key(state: State<'_, AppState>, id: String, key: String) -> Result<(), CommandError> {
+    let account = load_account(&state, id).await?;
+    if account.provider != Provider::Gemini {
+        return Err(CommandError::invalid("Only Gemini accounts use an API key."));
+    }
+    let key = goni_agents::gemini::ApiKey::parse(&key).map_err(|e| CommandError::invalid(e.to_string()))?;
+    goni_agents::gemini::Keychain::default()
+        .save(&account.id, &key)
+        .await
+        .map_err(|e| CommandError::invalid(format!("Could not save the key in the Keychain: {e}")))?;
+    // Agents of this account pick up the new key when they next start.
+    stop_agents_of(&state, &account.id).await;
+    if let Ok(mut models) = state.models.lock() {
+        models.remove(&account.id);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sign_out_account(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
@@ -247,7 +288,12 @@ pub async fn sign_out_account(state: State<'_, AppState>, id: String) -> Result<
     }
     account::logout(&account_config(&account), &state.runtime_dir())
         .await
-        .map_err(|e| CommandError::invalid(e.to_string()))
+        .map_err(|e| CommandError::invalid(e.to_string()))?;
+    // A Gemini agent keeps its key in memory until it stops.
+    if account.provider == Provider::Gemini {
+        stop_agents_of(&state, &account.id).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -326,8 +372,11 @@ pub async fn list_models(
     let cwd = state.data_dir.join("probe");
     std::fs::create_dir_all(&cwd)
         .map_err(|e| CommandError::internal(format!("could not create {}: {e}", cwd.display())))?;
-    let process =
-        goni_agents::acp::ProcessSpec { program, args, env: account_config(&account).env(), cwd: cwd.clone() };
+    let config = account_config(&account);
+    let api_key = goni_agents::gemini::prepare(&config, &goni_agents::gemini::Keychain::default())
+        .await
+        .map_err(CommandError::invalid)?;
+    let process = goni_agents::acp::ProcessSpec { program, args, env: config.env(), cwd: cwd.clone(), api_key };
     let models = goni_agents::pool::list_models(&process, account.provider, &cwd)
         .await
         .map_err(|e| CommandError::invalid(format!("Could not list this account's models: {e}")))?;
@@ -346,6 +395,7 @@ const OPENABLE_HOSTS: &[&str] = &[
     "docs.claude.com",
     "auth.openai.com",
     "chatgpt.com",
+    "aistudio.google.com",
     "nodejs.org",
 ];
 

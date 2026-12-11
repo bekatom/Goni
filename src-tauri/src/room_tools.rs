@@ -165,6 +165,7 @@ async fn members(app: &AppHandle, session: &Session) -> Result<String, String> {
                 accounts.iter().find(|acc| acc.id == agent.account_id).map_or("unknown", |acc| match acc.provider {
                     Provider::Claude => "Claude",
                     Provider::Codex => "ChatGPT",
+                    Provider::Gemini => "Gemini",
                 });
             let model = agent.model.as_deref().unwrap_or("default model");
             let about = agent.instructions.lines().next().unwrap_or("").trim();
