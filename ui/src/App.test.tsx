@@ -12,6 +12,7 @@ import { mentionAt, quoteMarkdown } from "@/components/Composer";
 import { fileKind, filterFiles } from "@/components/FilesPage";
 import { forwardBody } from "@/components/ForwardDialog";
 import { CharacterCount, charCount } from "@/components/MarkdownEditor";
+import { useMissionLayout } from "@/components/MissionControlPage";
 import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
   Account,
@@ -731,6 +732,8 @@ beforeEach(() => {
   useFavorites.getState().reload();
   useUsage.setState({ range: "today", summary: null, limits: {} });
   useBriefing.setState({ readAt: null, readLoaded: false, unread: null });
+  localStorage.removeItem("goni.missionHidden");
+  useMissionLayout.getState().reload();
   useApp.setState({
     rooms: [],
     roomsLoaded: false,
@@ -1930,6 +1933,81 @@ describe("mission control", () => {
 
     await user.click(within(reviewer).getByRole("button", { name: "Edit @reviewer" }));
     expect(await screen.findByRole("dialog", { name: "Edit @reviewer" })).toBeTruthy();
+  });
+
+  it("hides and shows sections, and remembers which", async () => {
+    mockBackend({
+      rooms: [roomFor("r-dev", "dev")],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+    });
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const agents = await screen.findByRole("region", { name: "Agents" });
+    const toggle = within(agents).getByRole("button", { name: "Agents" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await within(agents).findByRole("listitem", { name: "@claude" });
+
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(agents).queryByRole("listitem")).toBeNull();
+    // The count stays; the search goes with the list.
+    expect(agents.textContent).toContain("2");
+    expect(within(agents).queryByRole("searchbox")).toBeNull();
+    const activity = screen.getByRole("region", { name: "Recent activity" });
+    await user.click(within(activity).getByRole("button", { name: "Recent activity" }));
+    expect(within(activity).queryByRole("button", { name: /See all/ })).toBeNull();
+    expect(JSON.parse(localStorage.getItem("goni.missionHidden") ?? "[]")).toEqual([
+      "Agents",
+      "Recent activity",
+    ]);
+
+    // Still hidden after a restart, until shown again.
+    unmount();
+    useMissionLayout.getState().reload();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const again = await screen.findByRole("region", { name: "Agents" });
+    expect(within(again).getByRole("button", { name: "Agents" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(again).getByRole("button", { name: "Agents" }));
+    expect(await within(again).findByRole("listitem", { name: "@reviewer" })).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem("goni.missionHidden") ?? "[]")).toEqual(["Recent activity"]);
+  });
+
+  it("searches agents by name, account, model and status", async () => {
+    const spare: Account = { ...account, id: "acc-2", label: "ChatGPT Plus", provider: "codex" };
+    mockBackend({
+      rooms: [roomFor("r-dev", "dev")],
+      accounts: [account, spare],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer"), { ...agent("a3", "sol"), accountId: "acc-2" }],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const agents = await screen.findByRole("region", { name: "Agents" });
+    const names = () =>
+      within(agents)
+        .queryAllByRole("listitem")
+        .map((li) => li.getAttribute("aria-label"));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    const search = within(agents).getByRole("searchbox", { name: "Search agents" });
+
+    await user.type(search, "rev");
+    expect(names()).toEqual(["@reviewer"]);
+    await user.clear(search);
+    await user.type(search, "chatgpt");
+    expect(names()).toEqual(["@sol"]);
+    await user.clear(search);
+    await user.type(search, "idle claude max");
+    expect(names()).toEqual(["@claude", "@reviewer"]);
+    await user.clear(search);
+    await user.type(search, "nobody");
+    expect(within(agents).getByText(/No agents match "nobody"/)).toBeTruthy();
+    await user.click(within(agents).getByRole("button", { name: "Clear search" }));
+    expect(names()).toHaveLength(3);
+    await user.type(search, "sol{Escape}");
+    expect((search as HTMLInputElement).value).toBe("");
   });
 
   it("counts what needs me in the sidebar and keeps the count current", async () => {

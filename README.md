@@ -75,7 +75,8 @@ Direct messages into Favorites (a starred agent with no conversation yet opens o
 them back. Favorites are kept on this Mac.
 
 Mission Control (Workspace → Mission Control, ⌘⇧M, or "mission" in ⌘K) shows what every agent is doing, in every
-room, and what is waiting on you. **Briefing**, at the top, sums up what happened since you last marked it read
+room, and what is waiting on you. Click a section's heading to hide or show it; Goni remembers which are hidden.
+The Agents section has a search box (name, account, model or status). **Briefing**, at the top, sums up what happened since you last marked it read
 (or the last 24 hours) and how many decisions and problems wait for you, with Mark as read and Open briefing. The
 Briefing page (or "briefing" in ⌘K) shows that, today, yesterday or the last 7 days in parts: Needs your decision
 (questions agents ended a reply with that you haven't answered in the last 7 days, permission requests, memory

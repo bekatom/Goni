@@ -2,13 +2,16 @@ import {
   ArrowUpRight,
   Brain,
   CalendarClock,
+  ChevronRight,
   CircleCheck,
   Gauge,
   MessageSquare,
   Pencil,
+  Search,
   Square,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { create } from "zustand";
 import { statusView } from "@/components/AccountsPage";
 import { RecentActivity } from "@/components/ActivityFeed";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -73,6 +76,40 @@ export function MissionControlPage() {
   );
 }
 
+const HIDDEN_KEY = "goni.missionHidden";
+
+function loadHidden(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Mission Control sections I've hidden, by title; remembered on this Mac. */
+export const useMissionLayout = create<{
+  hidden: string[];
+  toggle: (title: string) => void;
+  reload: () => void;
+}>()((set, get) => ({
+  hidden: loadHidden(),
+  toggle(title) {
+    const current = get().hidden;
+    const hidden = current.includes(title) ? current.filter((t) => t !== title) : [...current, title];
+    set({ hidden });
+    try {
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
+    } catch {
+      // Not remembered after a restart; it still applies now.
+    }
+  },
+  reload() {
+    set({ hidden: loadHidden() });
+  },
+}));
+
+/** A section whose heading shows or hides it; `actions` show only while it's open. */
 function Section({
   title,
   count,
@@ -84,18 +121,36 @@ function Section({
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const open = useMissionLayout((s) => !s.hidden.includes(title));
+  const id = `mission-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`;
   return (
     <section aria-label={title}>
-      <div className="mb-2 flex h-7 items-center gap-2">
-        <h2 className="text-[13px] font-semibold">{title}</h2>
+      <div className={cn("flex h-7 items-center gap-2", open && "mb-2")}>
+        <h2 className="text-[13px] font-semibold">
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => useMissionLayout.getState().toggle(title)}
+            className="-ml-1 flex items-center gap-1 rounded px-1 py-0.5 hover:bg-hover"
+          >
+            <ChevronRight
+              aria-hidden
+              className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")}
+            />
+            {title}
+          </button>
+        </h2>
         {count > 0 && (
           <span className="rounded-full bg-muted px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums">
             {count}
           </span>
         )}
-        {actions && <div className="ml-auto">{actions}</div>}
+        {open && actions && <div className="ml-auto flex items-center gap-1">{actions}</div>}
       </div>
-      {children}
+      <div id={id} hidden={!open}>
+        {open && children}
+      </div>
     </section>
   );
 }
@@ -421,9 +476,56 @@ function AgentsPanel() {
   const { openDm, requestAgents } = useApp.getState();
   const activity = useMission((s) => s.activity);
   const failures = useMission((s) => s.failures);
+  const [query, setQuery] = useState("");
+
+  const cards = agents.map((agent) => {
+    const status = agentStatus(agent.id, activeRuns, permissions);
+    const failed =
+      status.state === "idle" && failures.some((m) => m.author.kind === "agent" && m.author.id === agent.id);
+    const state = failed ? { state: "failed", label: "Its last reply failed" } : status;
+    const account = accounts.find((a) => a.id === agent.accountId);
+    const model = agent.model
+      ? (models[agent.accountId]?.list.find((m) => m.id === agent.model)?.name ?? agent.model)
+      : "Default model";
+    return { agent, state, account, model };
+  });
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = cards.filter(({ agent, state, account, model }) => {
+    const text = [agent.name, `@${agent.name}`, state.label, account?.label ?? "", model]
+      .join(" ")
+      .toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
 
   return (
-    <Section title="Agents" count={agents.length}>
+    <Section
+      title="Agents"
+      count={agents.length}
+      actions={
+        agents.length > 1 && (
+          <label className="relative flex items-center">
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
+            />
+            <input
+              type="search"
+              aria-label="Search agents"
+              placeholder="Search agents"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              className="h-7 w-48 rounded-md border border-border bg-background pr-2 pl-7 text-[12px] outline-none placeholder:text-muted-foreground focus:border-primary"
+            />
+          </label>
+        )
+      }
+    >
       {agents.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
           No agents yet.{" "}
@@ -435,18 +537,16 @@ function AgentsPanel() {
             Create one
           </button>
         </p>
+      ) : shown.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
+          No agents match "{query.trim()}".{" "}
+          <button type="button" className="text-primary hover:underline" onClick={() => setQuery("")}>
+            Clear search
+          </button>
+        </p>
       ) : (
         <ul className="grid gap-2 sm:grid-cols-2">
-          {agents.map((agent) => {
-            const status = agentStatus(agent.id, activeRuns, permissions);
-            const failed =
-              status.state === "idle" &&
-              failures.some((m) => m.author.kind === "agent" && m.author.id === agent.id);
-            const state = failed ? { state: "failed", label: "Its last reply failed" } : status;
-            const account = accounts.find((a) => a.id === agent.accountId);
-            const model = agent.model
-              ? (models[agent.accountId]?.list.find((m) => m.id === agent.model)?.name ?? agent.model)
-              : "Default model";
+          {shown.map(({ agent, state, account, model }) => {
             const seen = activity[agent.id];
             const lastRoom = rooms.find((r) => r.id === seen?.lastRoomId);
             const today = seen?.repliesToday ?? 0;
