@@ -17,6 +17,7 @@ import type {
   Account,
   ActiveRun,
   Agent,
+  AgentActivity,
   Artifact,
   Attachment,
   Memory,
@@ -67,8 +68,12 @@ type Backend = {
   myAvatar: string | null;
   /** Failed replies Mission Control lists (dismissed ones are removed). */
   failures: Message[];
+  /** What agent_activity returns. */
+  activity: AgentActivity[];
   memories: Memory[];
   limited: string[];
+  /** When the limits in `limited` end; null when the provider didn't say. */
+  limitedUntil: number | null;
   calls: { cmd: string; args: Record<string, unknown> }[];
   /** Files attached in the composer (sent or not). */
   staged: Attachment[];
@@ -113,8 +118,10 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     autoApprove: false,
     myAvatar: null,
     failures: [],
+    activity: [],
     memories: [],
     limited: [],
+    limitedUntil: null,
     calls: [],
     staged: [],
     schedules: [],
@@ -338,7 +345,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
                 plan: "max",
                 method: null,
                 detail: null,
-                limitedUntil: null,
+                limitedUntil: db.limitedUntil,
               }
             : {
                 accountId: a.id,
@@ -449,6 +456,8 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "start_login":
           return null;
+        case "agent_activity":
+          return structuredClone(db.activity);
         case "list_failed_replies":
           return structuredClone(db.failures);
         case "dismiss_failure":
@@ -1761,6 +1770,186 @@ describe("mission control", () => {
 
     await user.click(within(needs).getByRole("button", { name: "Review" }));
     expect(useApp.getState().view).toBe("memory");
+  });
+
+  it("shows each agent, the next jobs and every account", async () => {
+    const dev = roomFor("r-dev", "dev");
+    const spare: Account = { ...account, id: "acc-2", label: "Claude Pro — personal" };
+    const job = (id: string, title: string, nextRunAt: number | null, enabled = true): Schedule => ({
+      id,
+      agentId: "a1",
+      roomId: id === "j-dm" ? null : dev.id,
+      title,
+      task: "x",
+      when: { repeat: "daily", time: "09:00", date: null, weekday: null },
+      enabled,
+      nextRunAt,
+      lastRunAt: null,
+      lastError: null,
+      createdAt: 1,
+    });
+    const hour = 3_600_000;
+    const db = mockBackend({
+      rooms: [dev],
+      accounts: [account, spare],
+      limited: [account.id],
+      agents: [agent("a1", "claude"), { ...agent("a2", "reviewer"), fallbackAccountId: "acc-2" }],
+      activity: [
+        { agentId: "a1", lastActiveAt: Date.now(), lastRoomId: dev.id, lastThreadId: null, repliesToday: 3 },
+        { agentId: "a2", lastActiveAt: null, lastRoomId: null, lastThreadId: null, repliesToday: 0 },
+      ],
+      failures: [reply("id-f1", dev.id, "a1", { status: "failed", error: "boom", errorAction: "retry" })],
+      schedules: [
+        job("j-late", "Weekly report", Date.now() + 48 * hour),
+        job("j-dm", "Inbox sweep", Date.now() + hour),
+        job("j-off", "Old job", null, false),
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+
+    const agents = await screen.findByRole("region", { name: "Agents" });
+    const claude = await within(agents).findByRole("listitem", { name: "@claude" });
+    await waitFor(() => expect(claude.textContent).toContain("3 replies today"));
+    expect(claude.textContent).toContain("in #dev");
+    expect(within(claude).getByRole("img", { name: "Its last reply failed" })).toBeTruthy();
+    const reviewer = within(agents).getByRole("listitem", { name: "@reviewer" });
+    expect(reviewer.textContent).toContain("Idle · 0 replies today");
+    expect(reviewer.textContent).toContain("Claude Max — work · Default model");
+    expect(reviewer.textContent).toContain("Hasn't worked yet");
+    expect(db.calls.find((c) => c.cmd === "agent_activity")?.args.since).toBe(
+      new Date().setHours(0, 0, 0, 0),
+    );
+
+    const coming = screen.getByRole("region", { name: "Coming up" });
+    const titles = within(coming)
+      .getAllByRole("listitem")
+      .map((li) => li.getAttribute("aria-label"));
+    expect(titles).toEqual(["Inbox sweep", "Weekly report"]);
+    expect(within(coming).getByRole("listitem", { name: "Inbox sweep" }).textContent).toContain(
+      "@claude in its DM",
+    );
+    expect(coming.textContent).toContain("1 job is paused.");
+
+    const accounts = screen.getByRole("region", { name: "Accounts" });
+    const work = await within(accounts).findByRole("listitem", { name: "Claude Max — work" });
+    await waitFor(() => expect(work.textContent).toContain("At its usage limit"));
+    expect(work.textContent).toContain("Claude · 2 agents");
+    expect(work.textContent).toContain("@reviewer answers with Claude Pro — personal");
+
+    await user.click(within(reviewer).getByRole("button", { name: "Edit @reviewer" }));
+    expect(await screen.findByRole("dialog", { name: "Edit @reviewer" })).toBeTruthy();
+  });
+
+  it("counts what needs me in the sidebar and keeps the count current", async () => {
+    const dev = roomFor("r-dev", "dev");
+    mockBackend({
+      rooms: [dev],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+      failures: [
+        reply("id-f1", dev.id, "a1", { status: "failed", error: "boom", errorAction: "retry" }),
+        reply("id-f2", dev.id, "a2", { status: "failed", error: "bang", errorAction: "retry" }),
+      ],
+    });
+    render(<App />);
+    expect(await screen.findByLabelText("2 things need you")).toBeTruthy();
+
+    await act(() => emit("runs-changed", { active: [run("id-r1", "a1", dev.id)] }));
+    await act(() =>
+      emit("permission-requested", {
+        id: "p1",
+        messageId: "id-r1",
+        roomId: dev.id,
+        title: "Run ls",
+        options: [],
+      }),
+    );
+    expect(await screen.findByLabelText("3 things need you")).toBeTruthy();
+    await act(() => emit("permission-closed", { id: "p1" }));
+    expect(await screen.findByLabelText("2 things need you")).toBeTruthy();
+
+    // A deleted agent can't try again, so its failure leaves the list and the count.
+    act(() => useWorkspace.setState((s) => ({ agents: s.agents.filter((a) => a.id !== "a2") })));
+    expect(await screen.findByLabelText("1 thing needs you")).toBeTruthy();
+    act(() => useApp.setState({ view: "mission" }));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(needs).getAllByRole("listitem")).toHaveLength(1);
+
+    // Trying the last one again deletes it: nothing needs me, and the badge goes away.
+    await act(() => emit("message-deleted", { id: "id-f1", roomId: dev.id, threadId: null }));
+    expect(await within(needs).findByText("Nothing needs you.")).toBeTruthy();
+    expect(screen.queryByLabelText(/needs? you$/)).toBeNull();
+  });
+
+  it("clears a usage limit by itself when it ends", async () => {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude")],
+      limited: [account.id],
+      limitedUntil: Date.now() + 50,
+    });
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(
+      await within(needs).findByRole("listitem", { name: "Claude Max — work is at its usage limit" }),
+    ).toBeTruthy();
+    db.limited = [];
+    // Checked again a second after the limit's end, with no event from Rust.
+    await waitFor(() => expect(within(needs).queryByRole("listitem")).toBeNull(), { timeout: 3000 });
+    expect(within(needs).getByText("Nothing needs you.")).toBeTruthy();
+  });
+
+  it("opens the reply in its room or thread, tries again and shows who waits for me", async () => {
+    const dev = roomFor("r-dev", "dev");
+    const ops = roomFor("r-ops", "ops");
+    const root: Message = {
+      ...reply("id-root", ops.id, "a1", { status: "complete", body: "Deploy plan" }),
+      author: { kind: "me" },
+      replyCount: 1,
+    };
+    const failure = reply("id-f1", dev.id, "a1", { status: "failed", error: "boom", errorAction: "retry" });
+    const db = mockBackend({
+      rooms: [dev, ops],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+      messages: [failure, root, reply("id-r2", ops.id, "a2", { threadId: "id-root" })],
+      failures: [failure],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+
+    const live = await screen.findByRole("region", { name: "Live now" });
+    // A run in a thread, waiting for my permission: Live now says so, and Open opens the thread.
+    await act(() => emit("runs-changed", { active: [run("id-r2", "a2", ops.id, { threadId: "id-root" })] }));
+    await act(() =>
+      emit("permission-requested", {
+        id: "p1",
+        messageId: "id-r2",
+        roomId: ops.id,
+        title: "Run ls",
+        options: [],
+      }),
+    );
+    const row = await within(live).findByRole("listitem", { name: "@reviewer working" });
+    expect(await within(row).findByText("Waiting for your permission")).toBeTruthy();
+    await user.click(within(row).getByRole("button", { name: "Open @reviewer's reply" }));
+    await waitFor(() => expect(useApp.getState().view).toBe("room"));
+    expect(useApp.getState().selectedRoomId).toBe(ops.id);
+    expect(useApp.getState().openThreadId).toBe("id-root");
+
+    // Back in Mission Control: Try again on the failure, then Open takes me to its room.
+    act(() => useApp.setState({ view: "mission" }));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    const card = await within(needs).findByRole("listitem", { name: "@claude's reply failed" });
+    await user.click(within(card).getByRole("button", { name: "Try again" }));
+    expect(db.calls.find((c) => c.cmd === "retry_message")?.args).toEqual({ id: "id-f1" });
+    await user.click(within(card).getByRole("button", { name: /^Open/ }));
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe(dev.id));
+    expect(useApp.getState().view).toBe("room");
   });
 
   it("shows each running reply live, with its step, time and Stop", async () => {

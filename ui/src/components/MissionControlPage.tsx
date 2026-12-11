@@ -1,18 +1,29 @@
-import { ArrowUpRight, Brain, CalendarClock, CircleCheck, Gauge, Square } from "lucide-react";
+import {
+  ArrowUpRight,
+  Brain,
+  CalendarClock,
+  CircleCheck,
+  Gauge,
+  MessageSquare,
+  Pencil,
+  Square,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { statusView } from "@/components/AccountsPage";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ErrorCard, PermissionCard } from "@/components/MessageParts";
 import { Page } from "@/components/Page";
+import { describeRun } from "@/components/SchedulePage";
+import { type DotTone, StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import { formatDay, formatElapsed, formatTime, isSameDay, usageLimitText } from "@/lib/format";
 import type { ActiveRun, Agent, Room } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { useApp } from "@/state/app";
-import { useMemory } from "@/state/memory";
+import { agentStatus, useApp } from "@/state/app";
 import { useMission } from "@/state/mission";
+import { useNeedsYou } from "@/state/needsYou";
 import { useSchedules } from "@/state/schedules";
-import { useWorkspace } from "@/state/workspace";
+import { providerName, useWorkspace } from "@/state/workspace";
 
 /** How often "running for" times move on. */
 const TICK_MS = 15_000;
@@ -20,15 +31,22 @@ const TICK_MS = 15_000;
 /** Everything agents are doing, in every room, and what is waiting on me. */
 export function MissionControlPage() {
   const loadFailures = useMission((s) => s.loadFailures);
+  const loadActivity = useMission((s) => s.loadActivity);
   useEffect(() => {
     void loadFailures();
-  }, [loadFailures]);
+    void loadActivity();
+  }, [loadFailures, loadActivity]);
 
   return (
     <Page title="Mission Control">
       <div className="max-w-3xl space-y-8 px-5 py-6">
         <NeedsYou />
         <LiveNow />
+        <AgentsPanel />
+        <div className="grid gap-8 md:grid-cols-2">
+          <ComingUp />
+          <AccountsPanel />
+        </div>
       </div>
     </Page>
   );
@@ -105,35 +123,22 @@ function NeedItem({
 }
 
 function NeedsYou() {
-  const permissions = useApp(useShallow((s) => Object.values(s.permissions)));
+  const { permissions, failures, limits, jobs, suggestions, count, loaded } = useNeedsYou();
   const activeRuns = useApp((s) => s.activeRuns);
   const rooms = useApp((s) => s.rooms);
   const { openMessage, setView, requestAgents } = useApp.getState();
-  const failures = useMission((s) => s.failures);
   const dismiss = useMission((s) => s.dismiss);
   const missionError = useMission((s) => s.error);
-  const suggestions = useMemory((s) => s.suggestions);
-  const jobs = useSchedules(useShallow((s) => s.items.filter((j) => j.enabled && j.lastError)));
   const agents = useWorkspace((s) => s.agents);
-  const accounts = useWorkspace((s) => s.accounts);
-  const statuses = useWorkspace((s) => s.statuses);
 
   const agentOf = (id: string | undefined) => agents.find((a) => a.id === id);
   const roomOf = (id: string | null) => rooms.find((r) => r.id === id);
-  // Accounts at their limit, with the agents on them that have no fallback to answer instead.
-  const limits = accounts
-    .map((account) => ({
-      account,
-      status: statuses[account.id],
-      stuck: agents.filter((a) => a.accountId === account.id && !a.fallbackAccountId),
-    }))
-    .filter(({ status, stuck }) => status?.state === "limited" && stuck.length > 0);
-  const count =
-    permissions.length + failures.length + limits.length + jobs.length + (suggestions > 0 ? 1 : 0);
 
   return (
     <Section title="Needs you" count={count}>
-      {count === 0 ? (
+      {count === 0 && !loaded ? (
+        <p className="px-1 py-3 text-[13px] text-muted-foreground">Checking…</p>
+      ) : count === 0 ? (
         <p className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
           <CircleCheck className="size-4 text-emerald-600" />
           Nothing needs you.
@@ -387,5 +392,234 @@ function LiveRun({ run, now }: { run: ActiveRun; now: number }) {
         <Square className="size-3 fill-current" /> Stop
       </Button>
     </li>
+  );
+}
+
+const AGENT_TONES: Record<string, DotTone> = {
+  idle: "idle",
+  working: "busy",
+  waiting: "warn",
+  failed: "error",
+};
+
+/** A card per agent: what it is doing, where it last worked, and how much it did today. */
+function AgentsPanel() {
+  const agents = useWorkspace((s) => s.agents);
+  const accounts = useWorkspace((s) => s.accounts);
+  const models = useWorkspace((s) => s.models);
+  const activeRuns = useApp((s) => s.activeRuns);
+  const permissions = useApp((s) => s.permissions);
+  const rooms = useApp((s) => s.rooms);
+  const { openDm, requestAgents } = useApp.getState();
+  const activity = useMission((s) => s.activity);
+  const failures = useMission((s) => s.failures);
+
+  return (
+    <Section title="Agents" count={agents.length}>
+      {agents.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
+          No agents yet.{" "}
+          <button
+            type="button"
+            className="text-primary hover:underline"
+            onClick={() => requestAgents({ kind: "new" })}
+          >
+            Create one
+          </button>
+        </p>
+      ) : (
+        <ul className="grid gap-2 sm:grid-cols-2">
+          {agents.map((agent) => {
+            const status = agentStatus(agent.id, activeRuns, permissions);
+            const failed =
+              status.state === "idle" &&
+              failures.some((m) => m.author.kind === "agent" && m.author.id === agent.id);
+            const state = failed ? { state: "failed", label: "Its last reply failed" } : status;
+            const account = accounts.find((a) => a.id === agent.accountId);
+            const model = agent.model
+              ? (models[agent.accountId]?.list.find((m) => m.id === agent.model)?.name ?? agent.model)
+              : "Default model";
+            const seen = activity[agent.id];
+            const lastRoom = rooms.find((r) => r.id === seen?.lastRoomId);
+            const today = seen?.repliesToday ?? 0;
+            const lastSeen = seen?.lastActiveAt
+              ? `Last active ${when(seen.lastActiveAt)} in ${whereText(lastRoom, seen.lastThreadId, agents)}`
+              : "Hasn't worked yet";
+            return (
+              <li
+                key={agent.id}
+                aria-label={`@${agent.name}`}
+                className="flex gap-3 rounded-lg border border-border bg-background px-3 py-2.5"
+              >
+                <AgentAvatar agent={agent} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-[13px]">
+                    <span className="truncate font-semibold">@{agent.name}</span>
+                    <StatusDot tone={AGENT_TONES[state.state] ?? "idle"} label={state.label} />
+                    <span className="ml-auto flex shrink-0">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Message @${agent.name}`}
+                        title="Message"
+                        onClick={() => void openDm(agent.id)}
+                      >
+                        <MessageSquare />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit @${agent.name}`}
+                        title="Edit agent"
+                        onClick={() => requestAgents({ kind: "edit", agentId: agent.id })}
+                      >
+                        <Pencil />
+                      </Button>
+                    </span>
+                  </div>
+                  <p className="truncate text-[12px] text-muted-foreground">
+                    {state.label} · {today === 1 ? "1 reply today" : `${today} replies today`}
+                  </p>
+                  <p className="truncate text-[12px] text-muted-foreground">
+                    {account?.label ?? "No account"} · {model}
+                  </p>
+                  <p className="truncate text-[12px] text-muted-foreground" title={lastSeen}>
+                    {lastSeen}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+/** How many upcoming jobs Coming up lists. */
+const UPCOMING = 5;
+
+function ComingUp() {
+  const schedules = useSchedules((s) => s.items);
+  const agents = useWorkspace((s) => s.agents);
+  const rooms = useApp((s) => s.rooms);
+  const setView = useApp((s) => s.setView);
+  const next = schedules
+    .filter((j) => j.enabled && j.nextRunAt !== null)
+    .sort((a, b) => (a.nextRunAt ?? 0) - (b.nextRunAt ?? 0))
+    .slice(0, UPCOMING);
+  const paused = schedules.filter((j) => !j.enabled).length;
+
+  return (
+    <Section
+      title="Coming up"
+      count={next.length}
+      actions={
+        <Button size="sm" variant="ghost" onClick={() => setView("schedule")}>
+          Open Schedule <ArrowUpRight />
+        </Button>
+      }
+    >
+      {next.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
+          No scheduled jobs coming up.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border rounded-lg border border-border">
+          {next.map((job) => {
+            const agent = agents.find((a) => a.id === job.agentId);
+            const where = job.roomId
+              ? whereText(
+                  rooms.find((r) => r.id === job.roomId),
+                  null,
+                  agents,
+                )
+              : "its DM";
+            return (
+              <li
+                key={job.id}
+                aria-label={job.title}
+                className="flex items-center gap-2.5 px-3 py-2 text-[13px]"
+              >
+                <AgentAvatar agent={agent} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{job.title}</p>
+                  <p className="truncate text-[12px] text-muted-foreground">
+                    @{agent?.name ?? "agent"} in {where}
+                  </p>
+                </div>
+                <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
+                  {describeRun(job.nextRunAt ?? 0)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {paused > 0 && (
+        <p className="mt-2 text-[12px] text-muted-foreground">
+          {paused === 1 ? "1 job is paused." : `${paused} jobs are paused.`}
+        </p>
+      )}
+    </Section>
+  );
+}
+
+function AccountsPanel() {
+  const accounts = useWorkspace((s) => s.accounts);
+  const statuses = useWorkspace((s) => s.statuses);
+  const logins = useWorkspace((s) => s.logins);
+  const agents = useWorkspace((s) => s.agents);
+  const setView = useApp((s) => s.setView);
+
+  return (
+    <Section
+      title="Accounts"
+      count={accounts.length}
+      actions={
+        <Button size="sm" variant="ghost" onClick={() => setView("accounts")}>
+          Open Accounts <ArrowUpRight />
+        </Button>
+      }
+    >
+      {accounts.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-[13px] text-muted-foreground">
+          No accounts yet.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border rounded-lg border border-border">
+          {accounts.map((account) => {
+            const status = statuses[account.id];
+            const view = statusView(status, !!logins[account.id]?.running);
+            const own = agents.filter((a) => a.accountId === account.id);
+            // While it is at its limit, agents with a fallback answer with that account instead.
+            const covered =
+              status?.state === "limited"
+                ? own.flatMap((a) => {
+                    const fallback = accounts.find((f) => f.id === a.fallbackAccountId);
+                    return fallback ? [`@${a.name} answers with ${fallback.label}`] : [];
+                  })
+                : [];
+            return (
+              <li key={account.id} aria-label={account.label} className="px-3 py-2 text-[13px]">
+                <div className="flex items-center gap-2">
+                  <StatusDot tone={view.tone} label={view.text} />
+                  <span className="truncate font-medium">{account.label}</span>
+                  <span className="ml-auto shrink-0 text-[12px] text-muted-foreground">
+                    {providerName(account.provider)} · {own.length === 1 ? "1 agent" : `${own.length} agents`}
+                  </span>
+                </div>
+                <p className="truncate pl-4 text-[12px] text-muted-foreground">{view.text}</p>
+                {covered.map((line) => (
+                  <p key={line} className="truncate pl-4 text-[12px] text-muted-foreground">
+                    {line}
+                  </p>
+                ))}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
   );
 }

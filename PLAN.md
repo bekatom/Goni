@@ -72,10 +72,12 @@ with `error`), memory suggestions (`list_memories` by status), the error card's 
 1. [x] Backend: `started_at` on runs, `list_failed_replies`, `dismiss_failure`, `agent_activity`, migration 18;
    Rust tests for each query.
 2. [x] Mission Control page, sidebar entry, shortcut and palette action; Needs you and Live now panels.
-3. [ ] Agents, Coming up and Accounts panels.
-4. [ ] Sidebar badge; live updates from events; empty states.
-5. [ ] UI tests for each panel (allow from Needs you, stop from Live now, dismiss a failure, badge count),
-   README section, check in the app with two agents running at once.
+3. [x] Agents, Coming up and Accounts panels.
+4. [x] Sidebar badge; live updates from events; empty states.
+5. [x] UI tests for each panel (allow from Needs you, stop from Live now, dismiss a failure, badge count, Open
+   and Try again), README section.
+6. [ ] Check in the app with two agents running at once (one Claude, one ChatGPT). Tried so far: one Claude
+   agent at a time.
 
 ### Later
 

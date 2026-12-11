@@ -80,8 +80,13 @@ replies from the last 7 days (Try again, the fix, or Dismiss to hide one without
 agent has since answered drops off), accounts at their usage limit with agents that have no fallback, scheduled
 jobs that could not start, and memory suggestions waiting for approval. **Live now** lists every reply being
 written: the agent, its room or thread, how long it has run, its current tool step (or that it waits for your
-permission), its hand-off number, Open and Stop, with Stop all at the top. Agents, Coming up and Accounts panels
-are next (see PLAN.md).
+permission), its hand-off number, Open and Stop, with Stop all at the top. **Agents** has a card per agent: its
+status (idle, working, waiting for you, or last reply failed), replies finished today, account and model, and
+where it last worked, with Message and Edit. **Coming up** lists the next 5 scheduled jobs and how many are
+paused; **Accounts** shows each account's sign-in state, usage limit and agents, and which fallback answers for
+agents while an account is at its limit. The sidebar shows how many things need you next to Mission Control (and
+on the Workspace header when it is folded). Everything updates as it happens; a usage limit clears by itself
+when it ends, "replies today" starts again at midnight, and failures of a deleted room or agent drop off.
 
 Your avatar: Settings → Your avatar → Upload photo. Goni crops a PNG, JPEG, WebP or
 GIF to its centre square, shrinks it to 256 px and shows it next to your messages; Change photo and Remove are

@@ -54,6 +54,11 @@ type WorkspaceState = {
 
 const byName = (a: Agent, b: Agent) => a.name.localeCompare(b.name);
 
+/** Checks again after a usage limit ends, at most this far ahead (timers are not kept longer). */
+const MAX_LIMIT_WAIT_MS = 24 * 60 * 60 * 1000;
+/** A pending re-check per account, for when its usage limit ends. */
+const limitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   accounts: [],
   agents: [],
@@ -85,6 +90,16 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
     try {
       const status = await commands.accountStatus(accountId);
       set((s) => ({ statuses: { ...s.statuses, [accountId]: status } }));
+      // Nothing tells the UI when a limit runs out: check again then, so it clears by itself.
+      clearTimeout(limitTimers.get(accountId));
+      limitTimers.delete(accountId);
+      if (status.state === "limited" && status.limitedUntil !== null) {
+        const wait = Math.min(Math.max(status.limitedUntil - Date.now(), 0) + 1000, MAX_LIMIT_WAIT_MS);
+        limitTimers.set(
+          accountId,
+          setTimeout(() => void get().refreshStatus(accountId), wait),
+        );
+      }
     } catch (error) {
       set((s) => ({
         statuses: {

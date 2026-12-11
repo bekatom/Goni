@@ -155,7 +155,10 @@ function Requirement({ ok, label, children }: { ok: boolean; label: string; chil
   );
 }
 
-function statusView(status: AccountStatus | undefined, loggingIn: boolean): { tone: DotTone; text: string } {
+export function statusView(
+  status: AccountStatus | undefined,
+  loggingIn: boolean,
+): { tone: DotTone; text: string } {
   if (loggingIn) return { tone: "busy", text: "Signing in…" };
   if (!status) return { tone: "idle", text: "Checking…" };
   switch (status.state) {

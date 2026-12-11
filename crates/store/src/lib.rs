@@ -654,12 +654,14 @@ impl Store {
     }
 
     /// Failed agent replies since `since` for Mission Control, newest first, at most 100. Left out:
-    /// ones I dismissed, ones in archived rooms, and ones the same agent has since answered in
-    /// the same conversation. Trying one again replaces it with a new reply.
+    /// ones I dismissed, ones in archived rooms, ones by deleted agents (they can't try again),
+    /// and ones the same agent has since answered in the same conversation. Trying one again
+    /// replaces it with a new reply.
     pub fn list_failed_replies(&self, since: TimestampMs) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m
              JOIN rooms r ON r.id = m.room_id
+             JOIN agents ag ON ag.id = m.author_id
              WHERE m.status = 'failed' AND m.dismissed_at IS NULL AND m.author_kind = 'agent'
                AND m.created_at >= ?1 AND r.archived_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM messages later
@@ -1889,6 +1891,11 @@ mod tests {
 
         let again = fail(&reviewer.id, None);
         assert_eq!(ids(store.list_failed_replies(0).unwrap()), vec![again.id]);
+        let gone = store.create_agent(&AgentInput::new("gone", &account.id, "", "/tmp/w")).unwrap();
+        fail(&gone.id, None);
+        assert_eq!(store.list_failed_replies(0).unwrap().len(), 2);
+        store.delete_agent(&gone.id).unwrap();
+        assert_eq!(store.list_failed_replies(0).unwrap().len(), 1);
         store.set_archived(&room.id, true).unwrap();
         assert!(store.list_failed_replies(0).unwrap().is_empty());
     }

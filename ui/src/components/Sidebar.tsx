@@ -27,6 +27,7 @@ import { cn, isMac } from "@/lib/utils";
 import { useApp, type View } from "@/state/app";
 import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
+import { useNeedsYou } from "@/state/needsYou";
 import { useTheme } from "@/state/theme";
 import { useWorkspace } from "@/state/workspace";
 
@@ -76,6 +77,7 @@ export function Sidebar({ onNewRoom }: Props) {
   const selectRoom = useApp((s) => s.selectRoom);
   const setView = useApp((s) => s.setView);
   const suggestions = useMemory((s) => s.suggestions);
+  const needsYou = useNeedsYou().count;
   const resolved = useTheme((s) => s.resolved);
   const toggleTheme = useTheme((s) => s.toggle);
   const mod = isMac ? "⌘" : "Ctrl+";
@@ -175,14 +177,7 @@ export function Sidebar({ onNewRoom }: Props) {
             workspaceFolded && (
               <>
                 <AgentsActivity />
-                {suggestions > 0 && (
-                  <span
-                    className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
-                    title={`${suggestions} memory suggestion(s) to review`}
-                  >
-                    {suggestions}
-                  </span>
-                )}
+                <NeedsYouBadge count={needsYou} />
               </>
             )
           }
@@ -192,7 +187,10 @@ export function Sidebar({ onNewRoom }: Props) {
         <ul id="sidebar-workspace" className="space-y-px">
           {workspaceShows("mission") && (
             <ViewItem view="mission" current={view} setView={setView} icon={<Radar />}>
-              Mission Control
+              <span className="flex items-center gap-2">
+                Mission Control
+                <NeedsYouBadge count={needsYou} />
+              </span>
             </ViewItem>
           )}
           {workspaceShows("agents") && (
@@ -369,6 +367,21 @@ function NavItem({
       {icon}
       <span className="truncate">{children}</span>
     </button>
+  );
+}
+
+/** How many things wait on me in Mission Control's "Needs you"; nothing when there are none. */
+function NeedsYouBadge({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span
+      role="img"
+      className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground tabular-nums"
+      title={count === 1 ? "1 thing needs you" : `${count} things need you`}
+      aria-label={count === 1 ? "1 thing needs you" : `${count} things need you`}
+    >
+      {count}
+    </span>
   );
 }
 
