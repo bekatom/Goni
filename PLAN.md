@@ -26,7 +26,7 @@ Items from KICKOFF_PROMPT.md that are not built yet, in the order we agreed. Tic
    None of these has been measured or set up yet.
 9. [ ] **Signed, notarised macOS build** (needs an Apple Developer ID in the Keychain).
 
-Also still to try in the app: a ChatGPT account end to end, and a Claude → GPT hand-off in a room.
+Tried in the app on 11 Dec 2026: a ChatGPT account end to end, and a Claude → GPT hand-off in a room.
 
 ## Next: Mission Control (watching agents)
 
@@ -76,8 +76,9 @@ with `error`), memory suggestions (`list_memories` by status), the error card's 
 4. [x] Sidebar badge; live updates from events; empty states.
 5. [x] UI tests for each panel (allow from Needs you, stop from Live now, dismiss a failure, badge count, Open
    and Try again), README section.
-6. [ ] Check in the app with two agents running at once (one Claude, one ChatGPT). Tried so far: one Claude
-   agent at a time.
+6. [x] Check in the app with two agents running at once (one Claude, one ChatGPT): done 11 Dec 2026, with a
+   Claude → ChatGPT hand-off. Not yet tried in the app: Stop from Live now, and a real failure in Needs you
+   (both covered by UI tests).
 
 ### Later
 
