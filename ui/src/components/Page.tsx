@@ -11,7 +11,7 @@ export function Page({
   children: ReactNode;
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header
         data-tauri-drag-region
         className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-5"

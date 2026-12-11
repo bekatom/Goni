@@ -81,7 +81,7 @@ export function ArtifactsPage() {
   const filtered = JSON.stringify({ ...filters, archived: false }) !== JSON.stringify(NO_FILTERS);
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="flex min-h-0 min-w-0 flex-1">
       <Page title="Artifacts">
         {all && all.length === 0 ? (
           <EmptyState icon={<Layers />} title="No artifacts yet">
