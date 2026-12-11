@@ -19,6 +19,7 @@ import { ArtifactCards } from "@/components/artifacts/ArtifactCard";
 import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { MyAvatar } from "@/components/MyAvatar";
+import { ReplyUsageButton } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { effortName } from "@/lib/effort";
@@ -331,6 +332,7 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
         </div>
         {(canThread || canDelete) && (
           <div className="absolute top-1 right-4 hidden items-center gap-px rounded-md border border-border bg-background p-px shadow-sm focus-within:flex group-hover:flex">
+            {isAgent && message.status !== "streaming" && <ReplyUsageButton messageId={message.id} />}
             {canThread && (
               <ToolbarButton label="Reply in thread" onClick={() => void openThread(message.id)}>
                 <MessageSquareReply />

@@ -12,10 +12,12 @@ import { type ReactNode, useEffect, useState } from "react";
 import { statusView } from "@/components/AccountsPage";
 import { RecentActivity } from "@/components/ActivityFeed";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import { BriefingCard } from "@/components/Briefing";
 import { ErrorCard, PermissionCard } from "@/components/MessageParts";
 import { Page } from "@/components/Page";
 import { describeRun } from "@/components/SchedulePage";
 import { type DotTone, StatusDot } from "@/components/StatusDot";
+import { LimitBars, UsagePanel } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
 import { formatElapsed, usageLimitText } from "@/lib/format";
 import type { ActiveRun, Agent } from "@/lib/types";
@@ -42,6 +44,9 @@ export function MissionControlPage() {
   return (
     <Page title="Mission Control">
       <div className="max-w-3xl space-y-8 px-5 py-6">
+        <Section title="Briefing" count={0}>
+          <BriefingCard />
+        </Section>
         <NeedsYou />
         <LiveNow />
         <Section
@@ -56,6 +61,9 @@ export function MissionControlPage() {
           <RecentActivity />
         </Section>
         <AgentsPanel />
+        <Section title="Usage" count={0}>
+          <UsagePanel />
+        </Section>
         <div className="grid gap-8 md:grid-cols-2">
           <ComingUp />
           <AccountsPanel />
@@ -610,6 +618,9 @@ function AccountsPanel() {
                   </span>
                 </div>
                 <p className="truncate pl-4 text-[12px] text-muted-foreground">{view.text}</p>
+                <div className="pl-4">
+                  <LimitBars accountId={account.id} />
+                </div>
                 {covered.map((line) => (
                   <p key={line} className="truncate pl-4 text-[12px] text-muted-foreground">
                     {line}

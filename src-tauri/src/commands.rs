@@ -373,6 +373,56 @@ pub async fn agent_activity(state: State<'_, AppState>, since: f64) -> Result<Ve
     with_store(&state.store, move |s| s.agent_activity(since)).await
 }
 
+/// What replies that started since `since` (milliseconds, as a number) used: in all, by agent
+/// and by account.
+#[tauri::command]
+#[specta::specta]
+pub async fn usage_summary(state: State<'_, AppState>, since: f64) -> Result<goni_core::UsageSummary, CommandError> {
+    let since = since as goni_core::TimestampMs;
+    with_store(&state.store, move |s| s.usage_summary(since)).await
+}
+
+/// Every account's usage-limit windows, as last seen.
+#[tauri::command]
+#[specta::specta]
+pub async fn account_limits(state: State<'_, AppState>) -> Result<Vec<goni_core::AccountLimit>, CommandError> {
+    with_store(&state.store, |s| s.list_account_limits()).await
+}
+
+/// What one reply used, if Goni recorded it.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_run_usage(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<Option<goni_core::RunUsage>, CommandError> {
+    with_store(&state.store, move |s| s.run_usage(&message_id)).await
+}
+
+/// The briefing: what happened from `since` until before `until`, and what needs me
+/// (milliseconds, as numbers).
+#[tauri::command]
+#[specta::specta]
+pub async fn briefing(state: State<'_, AppState>, since: f64, until: f64) -> Result<goni_core::Briefing, CommandError> {
+    let (since, until) = (since as goni_core::TimestampMs, until as goni_core::TimestampMs);
+    with_store(&state.store, move |s| s.briefing(since, until)).await
+}
+
+/// When I last marked the briefing as read (milliseconds), or `None`.
+#[tauri::command]
+#[specta::specta]
+pub async fn briefing_read_at(state: State<'_, AppState>) -> Result<Option<f64>, CommandError> {
+    with_store(&state.store, |s| s.briefing_read_at()).await.map(|at| at.map(|at| at as f64))
+}
+
+/// Marks the briefing as read up to `at` (milliseconds); returns the time kept.
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_briefing_read(state: State<'_, AppState>, at: f64) -> Result<f64, CommandError> {
+    let at = at as goni_core::TimestampMs;
+    with_store(&state.store, move |s| s.mark_briefing_read(at)).await.map(|at| at as f64)
+}
+
 /// Recent activity for Mission Control, newest first, filtered and a page at a time.
 #[tauri::command]
 #[specta::specta]

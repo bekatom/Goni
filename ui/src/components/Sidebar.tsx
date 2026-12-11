@@ -188,7 +188,7 @@ export function Sidebar({ onNewRoom }: Props) {
           {workspaceShows("mission") && (
             <ViewItem
               view="mission"
-              current={view === "activity" ? "mission" : view}
+              current={view === "activity" || view === "briefing" ? "mission" : view}
               setView={setView}
               icon={<Radar />}
             >

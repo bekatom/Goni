@@ -4,6 +4,7 @@ import { ActivityPage } from "@/components/ActivityFeed";
 import { AgentsPage } from "@/components/AgentsPage";
 import { ArchivedRoomsPage } from "@/components/ArchivedRoomsPage";
 import { ArtifactsPage } from "@/components/ArtifactsPage";
+import { BriefingPage } from "@/components/Briefing";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FilesPage } from "@/components/FilesPage";
 import { ForwardDialog } from "@/components/ForwardDialog";
@@ -24,6 +25,7 @@ import { subscribeToMission } from "@/state/mission";
 import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
+import { subscribeToUsage } from "@/state/usage";
 import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
 
 /** The key a shortcut means. On a non-Latin layout (Georgian, Russian…) `event.key` is that
@@ -60,6 +62,7 @@ export function App() {
       subscribeToArtifacts(),
       subscribeToMission(),
       subscribeToActivity(),
+      subscribeToUsage(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
@@ -102,6 +105,7 @@ export function App() {
   let main: React.ReactNode = null;
   if (view === "mission") main = <MissionControlPage />;
   else if (view === "activity") main = <ActivityPage />;
+  else if (view === "briefing") main = <BriefingPage />;
   else if (view === "agents") main = <AgentsPage />;
   else if (view === "schedule") main = <SchedulePage />;
   else if (view === "files") main = <FilesPage />;

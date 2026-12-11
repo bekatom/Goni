@@ -11,8 +11,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod activity;
 mod artifacts;
+mod briefing;
 mod memory;
 mod migrations;
+mod usage;
 
 pub use artifacts::ArtifactPlace;
 
@@ -805,6 +807,18 @@ impl Store {
         self.settings()
     }
 
+    /// When I last marked the briefing as read, or `None` when I never have.
+    pub fn briefing_read_at(&self) -> Result<Option<TimestampMs>> {
+        Ok(self.setting("briefing_read_at")?.and_then(|v| v.parse().ok()))
+    }
+
+    /// Marks the briefing as read up to `at`; an earlier time than the one kept changes nothing.
+    pub fn mark_briefing_read(&self, at: TimestampMs) -> Result<TimestampMs> {
+        let at = self.briefing_read_at()?.map_or(at, |kept| kept.max(at));
+        self.set_setting("briefing_read_at", &at.to_string())?;
+        Ok(at)
+    }
+
     /// My avatar as a `data:` URL, or `None` when I have not set one.
     pub fn my_avatar(&self) -> Result<Option<String>> {
         // A value that no longer passes the check is treated as no avatar.
@@ -1316,7 +1330,7 @@ impl Store {
 mod tests {
     use std::collections::BTreeMap;
 
-    use goni_core::ActivityItem;
+    use goni_core::{ActivityItem, BriefingItem};
 
     use super::*;
 
@@ -2109,6 +2123,315 @@ mod tests {
         store.delete_room(&ops.id).unwrap();
         let left = store.list_activity(&ActivityFilter::default()).unwrap();
         assert!(left.iter().all(|a| a.room_id.as_deref() != Some(ops.id.as_str())));
+    }
+
+    #[test]
+    fn run_usage_is_kept_with_its_reply() {
+        use goni_core::{RunUsage, TokenCounts};
+        let store = Store::open_in_memory().unwrap();
+        let (account, agent) = account_and_agent(&store);
+        let room = store.create_room("dev", "").unwrap();
+        let reply = store.start_agent_message(&room.id, &agent.id, None).unwrap();
+        let usage = RunUsage {
+            message_id: reply.id.clone(),
+            agent_id: agent.id.clone(),
+            account_id: Some(account.id.clone()),
+            room_id: room.id.clone(),
+            model: Some("opus".into()),
+            tokens: Some(TokenCounts {
+                input: 12,
+                output: 340,
+                cached_read: 20_000,
+                cached_write: 1500,
+                reasoning: 0,
+                total: 21_852,
+            }),
+            cost_usd: Some(0.42),
+            started_at: 5_000,
+            duration_ms: 8_250,
+        };
+        store.record_run_usage(&usage).unwrap();
+        assert_eq!(store.run_usage(&reply.id).unwrap(), Some(usage.clone()));
+
+        // A second try of the same reply replaces the first; a reply with nothing reported keeps its time.
+        let retry = RunUsage { tokens: None, cost_usd: None, duration_ms: 900, ..usage.clone() };
+        store.record_run_usage(&retry).unwrap();
+        assert_eq!(store.run_usage(&reply.id).unwrap(), Some(retry));
+        assert_eq!(store.list_run_usage(5_000).unwrap().len(), 1);
+        assert!(store.list_run_usage(5_001).unwrap().is_empty());
+
+        // Totals: in all, by agent and by account. Costs add up only where there are some.
+        let other = store.start_agent_message(&room.id, &agent.id, None).unwrap();
+        let second = RunUsage {
+            message_id: other.id.clone(),
+            cost_usd: None,
+            started_at: 6_000,
+            duration_ms: 750,
+            ..usage.clone()
+        };
+        store.record_run_usage(&second).unwrap();
+        let summary = store.usage_summary(0).unwrap();
+        assert_eq!(summary.total.key, "");
+        assert_eq!((summary.total.replies, summary.total.replies_with_tokens), (2, 1));
+        assert_eq!(
+            (summary.total.tokens.total, summary.total.cost_usd, summary.total.duration_ms),
+            (21_852, None, 1_650)
+        );
+        assert_eq!(summary.by_agent.len(), 1);
+        assert_eq!((summary.by_agent[0].key.as_str(), summary.by_agent[0].replies), (agent.id.as_str(), 2));
+        assert_eq!(summary.by_account[0].key, account.id);
+        store.record_run_usage(&usage).unwrap();
+        assert_eq!(store.usage_summary(0).unwrap().total.cost_usd, Some(0.42));
+        let later = store.usage_summary(5_500).unwrap();
+        assert_eq!((later.total.replies, later.total.tokens.total), (1, 21_852));
+        assert_eq!(
+            store.usage_summary(10_000).unwrap(),
+            goni_core::UsageSummary { since: 10_000, ..Default::default() }
+        );
+
+        // Deleting the agent keeps the usage (for the totals); deleting the room takes it.
+        store.record_run_usage(&usage).unwrap();
+        store.delete_agent(&agent.id).unwrap();
+        assert!(store.run_usage(&reply.id).unwrap().is_some());
+        store.delete_room(&room.id).unwrap();
+        assert_eq!(store.run_usage(&reply.id).unwrap(), None);
+    }
+
+    #[test]
+    fn account_limits_keep_the_latest_of_each_window() {
+        use goni_core::LimitWindowState as W;
+        let store = Store::open_in_memory().unwrap();
+        let (account, _) = account_and_agent(&store);
+        let w = |window: &str, status: Option<&str>, used: Option<f64>, resets: Option<i64>| W {
+            window: window.into(),
+            status: status.map(Into::into),
+            used_percent: used,
+            resets_at: resets,
+        };
+        store
+            .set_account_limits(
+                &account.id,
+                &[
+                    w("five_hour", Some("allowed"), Some(40.0), Some(9_000)),
+                    w("seven_day", None, Some(12.0), Some(99_000)),
+                ],
+                Some("max"),
+                100,
+            )
+            .unwrap();
+        // An update about one window, with only some fields: the others stay; the plan stays.
+        store
+            .set_account_limits(&account.id, &[w("five_hour", Some("allowed_warning"), Some(150.0), None)], None, 200)
+            .unwrap();
+        let limits = store.list_account_limits().unwrap();
+        let five = &limits[0];
+        assert_eq!(five.window, w("five_hour", Some("allowed_warning"), Some(100.0), Some(9_000)));
+        assert_eq!((five.plan.as_deref(), five.seen_at), (Some("max"), 200));
+        assert_eq!((limits[1].window.window.as_str(), limits[1].seen_at), ("seven_day", 100));
+
+        // Removing the account removes its limits.
+        store.conn.execute("DELETE FROM agents", []).unwrap();
+        store.delete_account(&account.id).unwrap();
+        assert!(store.list_account_limits().unwrap().is_empty());
+    }
+
+    #[test]
+    fn briefing_gathers_what_happened_and_what_needs_me() {
+        use goni_core::{ArtifactChanges, ArtifactInput, ArtifactKind, MemoryStatus, RunUsage};
+        let store = Store::open_in_memory().unwrap();
+        let (account, claude) = account_and_agent(&store);
+        let reviewer = store.create_agent(&AgentInput::new("reviewer", &account.id, "", "/tmp/w")).unwrap();
+        let dev = store.create_room("dev", "").unwrap();
+        let ops = store.create_room("ops", "").unwrap();
+        let (since, until) = (1_000_000, 2_000_000);
+        let at = |table: &str, column: &str, id: &str, time: i64| {
+            store.conn.execute(&format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"), params![time, id]).unwrap();
+        };
+        let reply = |room: &str,
+                     agent: &str,
+                     thread: Option<&str>,
+                     time: i64,
+                     body: &str,
+                     status: MessageStatus,
+                     error: Option<&str>| {
+            let m = store.start_agent_message(room, agent, thread).unwrap();
+            store.save_agent_progress(&m.id, body, &[]).unwrap();
+            store.finish_agent_message(&m.id, status, error).unwrap();
+            at("messages", "created_at", &m.id, time);
+            m.id
+        };
+        let mine = |room: &str, thread: Option<&str>, time: i64, body: &str| {
+            let m = store.post_message(room, &Author::Me, body, thread).unwrap();
+            at("messages", "created_at", &m.id, time);
+            m.id
+        };
+        use MessageStatus::{Cancelled, Complete, Failed};
+        let (c, r) = (claude.id.as_str(), reviewer.id.as_str());
+
+        reply(&dev.id, c, None, 500_000, "Old", Complete, None);
+        reply(&dev.id, c, None, 1_100_000, "First plan", Complete, None);
+        reply(&dev.id, c, None, 1_200_000, "Second plan\nmore", Complete, None);
+        reply(&dev.id, r, None, 1_250_000, "Looks good", Complete, None);
+        reply(&ops.id, c, None, 1_300_000, "Ops done", Complete, None);
+        let job = reply(&ops.id, r, None, 1_350_000, "## Morning news\nToday…", Complete, None);
+        store.conn.execute("UPDATE messages SET schedule_title = 'Morning brief' WHERE id = ?1", [&job]).unwrap();
+        let failed = reply(&ops.id, r, None, 1_400_000, "", Failed, Some("Usage limit"));
+        reply(&dev.id, c, None, 1_450_000, "", Failed, Some("Crashed"));
+        reply(&dev.id, c, None, 1_460_000, "Recovered", Complete, None);
+        let stopped = reply(&ops.id, c, None, 1_500_000, "Half", Cancelled, None);
+        reply(&dev.id, r, None, 1_520_000, "Half", Cancelled, None);
+        reply(&dev.id, r, None, 1_530_000, "Again", Complete, None);
+        let ask = mine(&dev.id, None, 1_600_000, "@claude draft the email");
+        let question = reply(&dev.id, c, None, 1_700_000, "Draft ready.\n\nShould I send it now?", Complete, None);
+        reply(&dev.id, r, Some(&ask), 1_750_000, "Want me to add numbers?", Complete, None);
+        mine(&dev.id, Some(&ask), 1_760_000, "Yes");
+        reply(&dev.id, r, None, 1_800_000, "Sources below.\n- [x](https://a.com/?q=1)", Complete, None);
+        reply(&dev.id, c, None, 2_100_000, "Later?", Complete, None);
+
+        // Artifacts: one changed in the period (by me), one created in it (by claude).
+        let place = ArtifactPlace { room_id: &dev.id, thread_id: None, message_id: Some(&question) };
+        let doc = |title: &str| ArtifactInput {
+            kind: ArtifactKind::Document,
+            title: title.into(),
+            description: String::new(),
+            language: None,
+            filename: None,
+            content: "# v1".into(),
+        };
+        let by = Author::Agent { id: claude.id.clone() };
+        let plan = store.create_artifact(&place, &by, &doc("Launch plan"), BTreeMap::new()).unwrap();
+        let changes = ArtifactChanges { content: Some("# v2".into()), ..Default::default() };
+        store.update_artifact(&plan.id, 1, &Author::Me, &changes, None).unwrap();
+        let notes = store.create_artifact(&place, &by, &doc("Notes"), BTreeMap::new()).unwrap();
+        for (id, version, time) in [(&plan.id, 1, 900_000), (&plan.id, 2, 1_650_000), (&notes.id, 1, 1_660_000)] {
+            store
+                .conn
+                .execute(
+                    "UPDATE artifact_versions SET created_at = ?1 WHERE artifact_id = ?2 AND version = ?3",
+                    params![time, id, version],
+                )
+                .unwrap();
+        }
+        // Memories: one saved in the period; a suggestion and an older one don't count.
+        let memory = |text: &str, status: MemoryStatus, time: i64| {
+            let m = store
+                .add_memory(
+                    &MemoryInput {
+                        text: text.into(),
+                        scope: None,
+                        tags: vec![],
+                        source_agent_id: Some(claude.id.clone()),
+                        source_message_id: Some(question.clone()),
+                        pinned: false,
+                    },
+                    status,
+                )
+                .unwrap();
+            at("memories", "updated_at", &m.id, time);
+            m.id
+        };
+        let saved = memory("Emails go out on Fridays", MemoryStatus::Approved, 1_670_000);
+        memory("Maybe Mondays", MemoryStatus::Suggested, 1_680_000);
+        memory("Old fact", MemoryStatus::Approved, 900_000);
+        // Jobs: one due within a day, one later, one paused, one whose last run failed.
+        let job_input = |title: &str| ScheduleInput {
+            agent_id: claude.id.clone(),
+            room_id: Some(dev.id.clone()),
+            title: title.into(),
+            task: "Do it".into(),
+            when: When { repeat: Repeat::Daily, time: "9:00".into(), date: None, weekday: None },
+            enabled: true,
+        };
+        let soon = store.create_schedule(&job_input("Standup")).unwrap();
+        let later = store.create_schedule(&job_input("Weekly review")).unwrap();
+        let paused = store.create_schedule(&job_input("Paused job")).unwrap();
+        let broken = store.create_schedule(&job_input("Broken job")).unwrap();
+        at("schedules", "next_run_at", &soon.id, until + 3 * 3_600_000);
+        at("schedules", "next_run_at", &later.id, until + 2 * 86_400_000);
+        at("schedules", "next_run_at", &broken.id, until + 5 * 86_400_000);
+        store.conn.execute("UPDATE schedules SET enabled = 0 WHERE id = ?1", [&paused.id]).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE schedules SET last_error = 'The room is gone', last_run_at = 1500000 WHERE id = ?1",
+                [&broken.id],
+            )
+            .unwrap();
+        // Usage: one reply in the period, one after.
+        let usage = |message: &str, started_at: i64| RunUsage {
+            message_id: message.into(),
+            agent_id: claude.id.clone(),
+            account_id: Some(account.id.clone()),
+            room_id: dev.id.clone(),
+            model: None,
+            tokens: None,
+            cost_usd: Some(0.5),
+            started_at,
+            duration_ms: 4000,
+        };
+        store.record_run_usage(&usage(&question, 1_700_000)).unwrap();
+        store.record_run_usage(&usage(&stopped, 2_500_000)).unwrap();
+
+        let b = store.briefing(since, until).unwrap();
+        let line = |i: &BriefingItem| {
+            (i.agent_id.clone().unwrap_or_default(), i.room_id.clone().unwrap_or_default(), i.count, i.text.clone())
+        };
+        assert_eq!(
+            b.conversations.iter().map(line).collect::<Vec<_>>(),
+            [
+                (r.to_owned(), dev.id.clone(), 4, "Sources below.".to_owned()),
+                (c.to_owned(), dev.id.clone(), 4, "Draft ready.".to_owned()),
+                (c.to_owned(), ops.id.clone(), 1, "Ops done".to_owned()),
+            ]
+        );
+        assert_eq!(b.conversations[1].message_id.as_deref(), Some(question.as_str()));
+        let jobs: Vec<_> = b.jobs_ran.iter().map(|i| (i.text.as_str(), i.detail.as_deref())).collect();
+        assert_eq!(jobs, [("Morning news", Some("Morning brief"))]);
+        let artifacts: Vec<_> =
+            b.artifacts.iter().map(|i| (i.text.as_str(), i.detail.as_deref(), i.agent_id.is_some())).collect();
+        assert_eq!(artifacts, [("Notes", Some("created"), true), ("Launch plan", Some("updated"), false)]);
+        assert_eq!(b.memories.len(), 1);
+        assert_eq!(
+            (b.memories[0].target_id.as_deref(), b.memories[0].room_id.as_deref()),
+            (Some(saved.as_str()), Some(dev.id.as_str()))
+        );
+        assert_eq!(
+            b.failures.iter().map(|i| (i.message_id.clone().unwrap(), i.text.clone())).collect::<Vec<_>>(),
+            [(failed.clone(), "Usage limit".to_owned())]
+        );
+        assert_eq!(b.stopped.iter().map(|i| i.message_id.as_deref().unwrap()).collect::<Vec<_>>(), [stopped.as_str()]);
+        assert_eq!(
+            b.job_errors.iter().map(|i| (i.detail.clone().unwrap(), i.text.clone())).collect::<Vec<_>>(),
+            [("Broken job".to_owned(), "The room is gone".to_owned())]
+        );
+        assert_eq!(b.upcoming.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["Standup"]);
+        assert_eq!(b.paused_jobs, 1);
+        assert_eq!(
+            b.questions.iter().map(|i| (i.message_id.clone().unwrap(), i.text.clone())).collect::<Vec<_>>(),
+            [(question.clone(), "Should I send it now?".to_owned())]
+        );
+        assert_eq!((b.usage.replies, b.usage.cost_usd), (1, Some(0.5)));
+
+        // Answering the question takes it off.
+        mine(&dev.id, None, 1_900_000, "Send it");
+        assert!(store.briefing(since, until).unwrap().questions.is_empty());
+        // An archived room's items go; a deleted agent's replies stay.
+        store.set_archived(&ops.id, true).unwrap();
+        store.delete_agent(&reviewer.id).unwrap();
+        let b = store.briefing(since, until).unwrap();
+        assert!(b.failures.is_empty() && b.stopped.is_empty() && b.jobs_ran.is_empty());
+        assert_eq!(b.conversations.len(), 2);
+        assert_eq!(b.conversations[0].agent_id.as_deref(), Some(r));
+    }
+
+    #[test]
+    fn the_briefing_is_read_up_to_a_time() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.briefing_read_at().unwrap(), None);
+        assert_eq!(store.mark_briefing_read(5_000).unwrap(), 5_000);
+        // A briefing opened earlier, marked later, doesn't move it back.
+        assert_eq!(store.mark_briefing_read(4_000).unwrap(), 5_000);
+        assert_eq!(store.briefing_read_at().unwrap(), Some(5_000));
     }
 
     #[test]

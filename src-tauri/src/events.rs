@@ -87,6 +87,10 @@ pub struct ActiveRun {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct RoomChanged(pub Room);
 
+/// A reply's usage or an account's usage limits were recorded.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct UsageChanged;
+
 /// Scheduled jobs changed (one ran, or could not start).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct SchedulesChanged;

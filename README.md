@@ -75,7 +75,13 @@ Direct messages into Favorites (a starred agent with no conversation yet opens o
 them back. Favorites are kept on this Mac.
 
 Mission Control (Workspace → Mission Control, ⌘⇧M, or "mission" in ⌘K) shows what every agent is doing, in every
-room, and what is waiting on you. **Needs you** lists permission requests (Allow or Deny right there), failed
+room, and what is waiting on you. **Briefing**, at the top, sums up what happened since you last marked it read
+(or the last 24 hours) and how many decisions and problems wait for you, with Mark as read and Open briefing. The
+Briefing page (or "briefing" in ⌘K) shows that, today, yesterday or the last 7 days in parts: Needs your decision
+(questions agents ended a reply with that you haven't answered in the last 7 days, permission requests, memory
+suggestions), Problems (failed and stopped replies, jobs that couldn't start, limits at 80% or more), Done
+(conversations by room and agent, scheduled jobs that ran, artifacts, memories saved), Coming up (jobs in the next
+24 hours, paused jobs) and Usage; click a line to open it where it happened. **Needs you** lists permission requests (Allow or Deny right there), failed
 replies from the last 7 days (Try again, the fix, or Dismiss to hide one without deleting it; a failure the same
 agent has since answered drops off), accounts at their usage limit with agents that have no fallback, scheduled
 jobs that could not start, and memory suggestions waiting for approval. **Live now** lists every reply being
@@ -84,10 +90,17 @@ permission), its hand-off number, Open and Stop, with Stop all at the top. **Rec
 newest things that happened: replies, failed and stopped replies, hand-offs, scheduled job replies, your messages
 (with how many files), artifacts created, changed or restored, and memories suggested or saved. Click one to open
 it where it happened. **See all** (or "activity" in ⌘K) opens the Activity page: everything, newest first, filtered
-by room, agent and kind, 50 at a time with Load more. **Agents** has a card per agent: its
+by room, agent and kind, 50 at a time with Load more. On any finished reply, the coins button in its toolbar shows
+what it used: running time, tokens and, for Claude, the API-equivalent cost. The Accounts page shows the same limit
+bars. **Agents** has a card per agent: its
 status (idle, working, waiting for you, or last reply failed), replies finished today, account and model, and
-where it last worked, with Message and Edit. **Coming up** lists the next 5 scheduled jobs and how many are
-paused; **Accounts** shows each account's sign-in state, usage limit and agents, and which fallback answers for
+where it last worked, with Message and Edit. **Usage** shows today or the last 7 days: replies, tokens,
+running time and, for Claude, the API-equivalent cost, in all, by agent and by account. That cost is what the same
+tokens would cost on Anthropic's API, not money spent: subscriptions don't charge per reply, and ChatGPT doesn't
+report one. **Coming up** lists the next 5 scheduled jobs and how many are
+paused; **Accounts** shows each account's sign-in state, a bar per usage-limit window (5-hour, 7-day: % used and
+when it resets, as of when Goni last heard; Claude reports them while it works, and for ChatGPT Goni reads them from
+Codex's own session files after each reply), its agents, and which fallback answers for
 agents while an account is at its limit. The sidebar shows how many things need you next to Mission Control (and
 on the Workspace header when it is folded). Everything updates as it happens; a usage limit clears by itself
 when it ends, "replies today" starts again at midnight, and failures of a deleted room or agent drop off.

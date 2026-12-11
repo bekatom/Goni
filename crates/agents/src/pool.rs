@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acp::{AcpError, AcpProcess, Inbound, ProcessSpec};
+use crate::usage::{LimitWindow, ReplyUsage, claude_limits, cost_of_reply, prompt_usage, session_cost};
 
 /// ACP protocol version Goni speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -134,6 +135,10 @@ pub enum RunEvent {
     PermissionClosed {
         id: String,
     },
+    /// The account's usage-limit windows, as the agent last reported them (Claude only).
+    Limits(Vec<LimitWindow>),
+    /// What the reply used: sent once, last, when the agent reports it.
+    Usage(ReplyUsage),
 }
 
 /// How a prompt ended.
@@ -165,6 +170,8 @@ struct PendingPermission {
 }
 
 type Runs = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<RunEvent>>>>;
+/// ACP session id → its running API-equivalent cost in USD, as last reported.
+type Costs = Arc<Mutex<HashMap<String, f64>>>;
 type Permissions = Arc<Mutex<HashMap<String, PendingPermission>>>;
 
 struct Conn {
@@ -175,6 +182,7 @@ struct Conn {
     sessions: tokio::sync::Mutex<HashMap<String, Session>>,
     /// ACP session id → the run listening to it.
     runs: Runs,
+    costs: Costs,
 }
 
 /// What one prompt asks of its session, beyond the agent's spec.
@@ -245,8 +253,9 @@ impl AgentPool {
     ) -> Result<Outcome, PoolError> {
         let conn = self.conn_for(spec).await?;
         let session_id = conn.session_for(room_id, options).await?;
+        let cost_before = conn.cost(&session_id);
         if let Ok(mut runs) = conn.runs.lock() {
-            runs.insert(session_id.clone(), events);
+            runs.insert(session_id.clone(), events.clone());
         }
         let result = conn
             .process
@@ -260,6 +269,14 @@ impl AgentPool {
         }
         self.withdraw_permissions(&session_id);
         let response = result?;
+        // Every update of the turn came in before its response, so the cost is up to date.
+        let cost_after = conn.cost(&session_id);
+        // An unchanged total is the last reply's, not news from this one.
+        let reported_cost = cost_after.is_some() && cost_after != cost_before;
+        let cost = cost_of_reply(cost_before, cost_after).filter(|_| reported_cost);
+        if let Some(usage) = prompt_usage(&response).or_else(|| cost.map(|_| ReplyUsage::default())) {
+            let _ = events.send(RunEvent::Usage(ReplyUsage { cost_usd: cost, ..usage }));
+        }
         Ok(match response.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn") {
             "end_turn" => Outcome::Completed,
             "cancelled" => Outcome::Cancelled,
@@ -351,16 +368,18 @@ impl AgentPool {
     async fn start(&self, spec: &AgentSpec) -> Result<Arc<Conn>, PoolError> {
         let (process, inbound) = AcpProcess::spawn(&spec.process).map_err(|e| PoolError::Spawn(e.to_string()))?;
         let runs: Runs = Arc::default();
+        let costs: Costs = Arc::default();
         tokio::spawn(dispatch(
             inbound,
             Arc::clone(&process),
             Arc::clone(&runs),
+            Arc::clone(&costs),
             Arc::clone(&self.permissions),
             spec.tools.denied_kinds(),
         ));
         initialize(&process).await?;
         tracing::info!(agent = %spec.agent_id, "agent process started");
-        Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs }))
+        Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs, costs }))
     }
 }
 
@@ -481,7 +500,7 @@ pub async fn list_models(
 ) -> Result<ModelOptions, PoolError> {
     let (process, inbound) = AcpProcess::spawn(process).map_err(|e| PoolError::Spawn(e.to_string()))?;
     let permissions: Permissions = Arc::default();
-    tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), permissions, Vec::new()));
+    tokio::spawn(dispatch(inbound, Arc::clone(&process), Arc::default(), Arc::default(), permissions, Vec::new()));
     let result = async {
         initialize(&process).await?;
         let response = tokio::time::timeout(
@@ -501,6 +520,11 @@ pub async fn list_models(
 }
 
 impl Conn {
+    /// The session's running API-equivalent cost, as last reported.
+    fn cost(&self, session_id: &str) -> Option<f64> {
+        self.costs.lock().ok()?.get(session_id).copied()
+    }
+
     /// The room's session, created the first time, set to the effort this prompt asks for (or the
     /// agent's, or else the model's own default).
     async fn session_for(&self, room_id: &str, options: PromptOptions<'_>) -> Result<String, PoolError> {
@@ -592,6 +616,7 @@ async fn dispatch(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
     process: Arc<AcpProcess>,
     runs: Runs,
+    costs: Costs,
     permissions: Permissions,
     denied_kinds: Vec<String>,
 ) {
@@ -599,8 +624,14 @@ async fn dispatch(
         match message {
             Inbound::Response { id, result } => process.resolve(id, result),
             Inbound::Notification { method, params } if method == "session/update" => {
+                let update = params.get("update").unwrap_or(&Value::Null);
+                if let (Some(id), Some(cost)) = (session_id(&params), session_cost(update))
+                    && let Ok(mut costs) = costs.lock()
+                {
+                    costs.insert(id.to_owned(), cost);
+                }
                 let Some(run) = run_for(&runs, &params) else { continue };
-                for event in session_update_events(params.get("update").unwrap_or(&Value::Null)) {
+                for event in session_update_events(update) {
                     let _ = run.send(event);
                 }
             }
@@ -685,8 +716,8 @@ fn text_of(value: Option<&Value>) -> Option<String> {
     value.and_then(|v| v.as_str()).map(str::to_owned)
 }
 
-/// Turns one `session/update` into run events. Updates Goni does not show (thoughts, plans,
-/// command lists, usage) produce none.
+/// Turns one `session/update` into run events. Updates Goni does not use (thoughts, plans,
+/// command lists, context size) produce none.
 pub fn session_update_events(update: &Value) -> Vec<RunEvent> {
     match update.get("sessionUpdate").and_then(Value::as_str) {
         Some("agent_message_chunk") => {
@@ -705,6 +736,10 @@ pub fn session_update_events(update: &Value) -> Vec<RunEvent> {
                 kind: text_of(update.get("kind")).or_else(|| is_new.then(|| "other".to_owned())),
                 status: step_status(update.get("status")).or_else(|| is_new.then_some(StepStatus::Pending)),
             }]
+        }
+        Some("usage_update") => {
+            let windows = claude_limits(update);
+            if windows.is_empty() { Vec::new() } else { vec![RunEvent::Limits(windows)] }
         }
         _ => Vec::new(),
     }

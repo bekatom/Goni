@@ -54,3 +54,35 @@ export function formatElapsed(ms: number): string {
   const rest = minutes % 60;
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
+
+/** A running time to the second: "42 s", "3 min 5 s", "1 h 5 min". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(Math.max(0, ms) / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return seconds % 60 ? `${minutes} min ${seconds % 60} s` : `${minutes} min`;
+  return formatElapsed(ms);
+}
+
+/** A token count: "950", "12.3k", "1.2M". */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}k`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+/** US dollars: "$4.20", or "under $0.01". */
+export function formatUsd(usd: number): string {
+  if (usd > 0 && usd < 0.005) return "under $0.01";
+  return `$${usd.toFixed(2)}`;
+}
+
+/** When something ahead happens, briefly: "3:23 PM", "tomorrow 3:23 PM", "Tue 3:23 PM", "15 Dec". */
+export function formatAhead(ms: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(ms) - startOfDay(now)) / 86_400_000);
+  if (days <= 0) return formatTime(ms);
+  if (days === 1) return `tomorrow ${formatTime(ms)}`;
+  if (days < 7)
+    return `${new Date(ms).toLocaleDateString(undefined, { weekday: "short" })} ${formatTime(ms)}`;
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}

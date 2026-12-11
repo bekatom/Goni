@@ -217,6 +217,35 @@ const STEPS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN dismissed_at INTEGER;
     CREATE INDEX messages_failed ON messages (id) WHERE status = 'failed' AND dismissed_at IS NULL;
     CREATE INDEX messages_by_agent ON messages (author_id, id) WHERE author_kind = 'agent';",
+    // 19: what each reply used, kept with its message, and each account's usage-limit windows.
+    // A reply's usage keeps its agent and account ids after they are deleted, for the totals.
+    "CREATE TABLE run_usage (
+        message_id          TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        agent_id            TEXT NOT NULL,
+        account_id          TEXT,
+        room_id             TEXT NOT NULL,
+        model               TEXT,
+        input_tokens        INTEGER,
+        output_tokens       INTEGER,
+        cached_read_tokens  INTEGER,
+        cached_write_tokens INTEGER,
+        reasoning_tokens    INTEGER,
+        total_tokens        INTEGER,
+        cost_usd            REAL,
+        started_at          INTEGER NOT NULL,
+        duration_ms         INTEGER NOT NULL
+    );
+    CREATE INDEX run_usage_by_time ON run_usage (started_at);
+    CREATE TABLE account_limits (
+        account_id   TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        window       TEXT NOT NULL,
+        status       TEXT,
+        used_percent REAL,
+        resets_at    INTEGER,
+        plan         TEXT,
+        seen_at      INTEGER NOT NULL,
+        PRIMARY KEY (account_id, window)
+    );",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

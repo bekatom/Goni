@@ -19,6 +19,7 @@ def chunk(session, text):
 sessions = 0
 waiting = {}  # our request id -> (prompt request id, session)
 cancellable = {}  # session -> prompt request id
+costs = {}  # session -> running cost in USD, like claude-agent-acp reports it
 next_id = 1000
 MODELS = ["default", "fast"]
 models = {}  # session -> model
@@ -84,6 +85,18 @@ for line in sys.stdin:
         elif "model" in text:
             chunk(session, models[session])
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "usage" in text:
+            # Like claude-agent-acp: the session's running cost and the rate limit come in a
+            # usage_update, the turn's tokens in the response.
+            costs[session] = costs.get(session, 0) + 0.25
+            chunk(session, "counted")
+            update(session, {"sessionUpdate": "usage_update", "used": 2100, "size": 1000000,
+                             "cost": {"amount": costs[session], "currency": "USD"},
+                             "_meta": {"_claude/rateLimit": {"status": "allowed", "rateLimitType": "five_hour",
+                                                             "utilization": 0.4, "resetsAt": 1765465200}}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {
+                "inputTokens": 100, "outputTokens": 50, "cachedReadTokens": 2000, "cachedWriteTokens": 0,
+                "totalTokens": 2150}}})
         elif "slow" in text:
             chunk(session, "working")
             cancellable[session] = mid

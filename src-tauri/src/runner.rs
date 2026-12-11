@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
 use goni_agents::pool::{AgentSpec, McpServer, Outcome, PromptOptions, PromptPart, RunEvent};
+use goni_agents::usage::{LimitWindow, ReplyUsage};
 use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -14,6 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::events::{
     AccountLimitChanged, ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RoomChanged, RunsChanged,
+    UsageChanged,
 };
 use crate::state::{AppState, account_config, expand_home, with_store};
 
@@ -443,6 +445,8 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
         }
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let started_at = goni_store::now_ms();
+        let started = tokio::time::Instant::now();
         let progress = tauri::async_runtime::spawn(stream_progress(app.clone(), reply.clone(), rx));
         let outcome = state
             .pool
@@ -455,7 +459,9 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             )
             .await;
         // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
-        let (body, steps) = progress.await.unwrap_or_default();
+        let (body, steps, reported) = progress.await.unwrap_or_default();
+        let duration = started.elapsed();
+        save_limits(app, &state, account, reported.limits).await;
 
         let switched = (account.id != agent.account_id).then(|| {
             format!(
@@ -485,6 +491,7 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             let _ = AccountLimitChanged { account_id: account.id.clone() }.emit(app);
         }
         finish(app, &reply.id, body, steps, status, error).await;
+        save_usage(app, &reply, &agent, account, started_at, duration, reported.usage).await;
         return;
     }
 }
@@ -551,8 +558,9 @@ async fn stream_progress(
     app: AppHandle,
     mut message: Message,
     mut rx: mpsc::UnboundedReceiver<RunEvent>,
-) -> (String, Vec<ToolStep>) {
+) -> (String, Vec<ToolStep>, Reported) {
     let state = app.state::<AppState>();
+    let mut reported = Reported::default();
     let mut emit_tick = tokio::time::interval(EMIT_EVERY);
     let mut last_save = tokio::time::Instant::now();
     let mut dirty = false;
@@ -560,7 +568,11 @@ async fn stream_progress(
         tokio::select! {
             event = rx.recv() => {
                 let Some(event) = event else { break };
-                dirty |= apply(&app, &state, &mut message, event);
+                match event {
+                    RunEvent::Usage(usage) => reported.usage = Some(usage),
+                    RunEvent::Limits(windows) => reported.add_limits(windows),
+                    event => dirty |= apply(&app, &state, &mut message, event),
+                }
             }
             _ = emit_tick.tick(), if dirty => {
                 dirty = false;
@@ -578,7 +590,99 @@ async fn stream_progress(
             }
         }
     }
-    (message.body, message.steps)
+    (message.body, message.steps, reported)
+}
+
+/// What the agent reported about its usage during one reply.
+#[derive(Debug, Default)]
+struct Reported {
+    usage: Option<ReplyUsage>,
+    /// The latest of each limit window.
+    limits: Vec<LimitWindow>,
+}
+
+impl Reported {
+    fn add_limits(&mut self, windows: Vec<LimitWindow>) {
+        for window in windows {
+            match self.limits.iter_mut().find(|w| w.window == window.window) {
+                Some(known) => *known = window,
+                None => self.limits.push(window),
+            }
+        }
+    }
+}
+
+fn limit_state(w: LimitWindow) -> goni_core::LimitWindowState {
+    goni_core::LimitWindowState {
+        window: w.window,
+        status: w.status,
+        used_percent: w.used_percent,
+        resets_at: w.resets_at,
+    }
+}
+
+/// Saves the limits an account reported during a reply; for ChatGPT, which doesn't report them,
+/// the ones Codex last wrote to its session files. A failure only leaves the last known limits.
+async fn save_limits(app: &AppHandle, state: &AppState, account: &goni_core::Account, reported: Vec<LimitWindow>) {
+    let (windows, plan) = if account.provider == goni_core::Provider::Codex {
+        let home = goni_agents::codex::codex_home(&account_config(account));
+        let read = tokio::task::spawn_blocking(move || home.and_then(|h| goni_agents::codex::latest_limits(&h))).await;
+        match read.ok().flatten() {
+            Some(limits) => (limits.windows, limits.plan),
+            None => return,
+        }
+    } else {
+        (reported, None)
+    };
+    if windows.is_empty() {
+        return;
+    }
+    let account_id = account.id.clone();
+    let windows: Vec<_> = windows.into_iter().map(limit_state).collect();
+    let now = goni_store::now_ms();
+    match with_store(&state.store, move |s| s.set_account_limits(&account_id, &windows, plan.as_deref(), now)).await {
+        Ok(()) => {
+            let _ = UsageChanged.emit(app);
+        }
+        Err(error) => tracing::warn!(?error, "could not save usage limits"),
+    }
+}
+
+/// Saves what a reply used: its tokens and cost as the agent reported them, and its running time.
+async fn save_usage(
+    app: &AppHandle,
+    reply: &Message,
+    agent: &Agent,
+    account: &goni_core::Account,
+    started_at: i64,
+    duration: Duration,
+    usage: Option<ReplyUsage>,
+) {
+    let state = app.state::<AppState>();
+    let usage = goni_core::RunUsage {
+        message_id: reply.id.clone(),
+        agent_id: agent.id.clone(),
+        account_id: Some(account.id.clone()),
+        room_id: reply.room_id.clone(),
+        model: agent.model.clone(),
+        tokens: usage.as_ref().map(|u| goni_core::TokenCounts {
+            input: u.input_tokens,
+            output: u.output_tokens,
+            cached_read: u.cached_read_tokens,
+            cached_write: u.cached_write_tokens,
+            reasoning: u.reasoning_tokens,
+            total: u.total_tokens,
+        }),
+        cost_usd: usage.and_then(|u| u.cost_usd),
+        started_at,
+        duration_ms: i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
+    };
+    match with_store(&state.store, move |s| s.record_run_usage(&usage)).await {
+        Ok(()) => {
+            let _ = UsageChanged.emit(app);
+        }
+        Err(error) => tracing::warn!(?error, "could not save a reply's usage"),
+    }
 }
 
 /// Applies one event to the reply; true when the reply changed.
@@ -631,6 +735,8 @@ fn apply(app: &AppHandle, state: &AppState, message: &mut Message, event: RunEve
             let _ = PermissionClosed { id }.emit(app);
             false
         }
+        // `stream_progress` keeps these for when the reply ends.
+        RunEvent::Limits(_) | RunEvent::Usage(_) => false,
     }
 }
 

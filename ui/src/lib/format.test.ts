@@ -33,3 +33,28 @@ describe("formatElapsed", () => {
     expect(formatElapsed(65 * 60_000)).toBe("1 h 5 min");
   });
 });
+
+describe("usage figures", () => {
+  it("formats durations, tokens, dollars and times ahead", async () => {
+    const { formatAhead, formatDuration, formatTokens, formatUsd } = await import("@/lib/format");
+    expect([
+      formatDuration(400),
+      formatDuration(42_000),
+      formatDuration(185_000),
+      formatDuration(3_900_000),
+    ]).toEqual(["0 s", "42 s", "3 min 5 s", "1 h 5 min"]);
+    expect([formatTokens(950), formatTokens(1200), formatTokens(12_345), formatTokens(1_250_000)]).toEqual([
+      "950",
+      "1.2k",
+      "12k",
+      "1.3M",
+    ]);
+    expect([formatUsd(4.2), formatUsd(0.001), formatUsd(0)]).toEqual(["$4.20", "under $0.01", "$0.00"]);
+    const now = new Date(2026, 11, 11, 13, 0).getTime();
+    const at = (d: number, h: number) => new Date(2026, 11, d, h, 30).getTime();
+    expect(formatAhead(at(11, 15), now)).toMatch(/^3:30/);
+    expect(formatAhead(at(12, 9), now)).toMatch(/^tomorrow 9:30/);
+    expect(formatAhead(at(15, 9), now)).toMatch(/^Tue 9:30/);
+    expect(formatAhead(at(25, 9), now)).toMatch(/25 Dec|Dec 25/);
+  });
+});

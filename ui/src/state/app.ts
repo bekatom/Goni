@@ -7,6 +7,7 @@ export type View =
   | "room"
   | "mission"
   | "activity"
+  | "briefing"
   | "archived"
   | "agents"
   | "schedule"

@@ -5,6 +5,7 @@ import { commands } from "@/bindings";
 import { Page } from "@/components/Page";
 import { ProviderBadge } from "@/components/ProviderBadge";
 import { type DotTone, StatusDot } from "@/components/StatusDot";
+import { LimitBars } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
@@ -252,6 +253,9 @@ function AccountCard({ account }: { account: Account }) {
             <span className="sr-only">Remove account</span>
           </Button>
         </div>
+      </div>
+      <div className="pl-5">
+        <LimitBars accountId={account.id} />
       </div>
       {login && <LoginPanel accountId={account.id} provider={account.provider} />}
     </article>

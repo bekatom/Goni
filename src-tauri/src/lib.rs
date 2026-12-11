@@ -69,6 +69,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::dismiss_failure,
             commands::agent_activity,
             commands::list_activity,
+            commands::usage_summary,
+            commands::account_limits,
+            commands::get_run_usage,
+            commands::briefing,
+            commands::briefing_read_at,
+            commands::mark_briefing_read,
             accounts::list_accounts,
             accounts::account_status,
             accounts::create_account,
@@ -126,6 +132,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::AccountLimitChanged,
             events::RoomChanged,
             events::SchedulesChanged,
+            events::UsageChanged,
             artifacts::ArtifactChanged,
         ])
 }

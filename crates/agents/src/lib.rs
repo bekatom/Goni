@@ -7,6 +7,7 @@
 //! - [`adapter`] finds or installs the official Claude and Codex ACP adapters.
 //! - [`pool`] keeps one process per agent and one ACP session per room, and turns
 //!   protocol traffic into [`pool::RunEvent`]s.
+//! - [`usage`] reads the tokens, API-equivalent cost and usage limits the adapters report.
 
 pub mod account;
 pub mod acp;
@@ -15,3 +16,4 @@ pub mod claude;
 pub mod codex;
 pub mod env;
 pub mod pool;
+pub mod usage;

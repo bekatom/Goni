@@ -6,15 +6,19 @@ use specta::Type;
 mod activity;
 mod artifact;
 mod attach;
+mod briefing;
 mod errors;
 mod memory;
 mod schedule;
+mod usage;
 pub use activity::*;
 pub use artifact::*;
 pub use attach::*;
+pub use briefing::*;
 pub use errors::*;
 pub use memory::*;
 pub use schedule::*;
+pub use usage::*;
 
 /// Longest room name, in characters.
 pub const ROOM_NAME_MAX: usize = 80;

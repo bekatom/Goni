@@ -135,14 +135,56 @@ What to build:
 - Usage numbers on each reply's footer on hover (tokens, time, cost).
 
 Steps:
-3. [ ] Agents crate: read `usage` from the prompt response and `usage_update` (tokens, cost, limits);
-   tests with the fake adapter.
-4. [ ] Migration 19, `run_usage` and `account_limits`; runner records them; Codex limits from its session
-   file; Rust tests.
-5. [ ] Commands `usage_summary(since)` and `account_limits`; Usage panel, limit bars on Accounts, numbers on
-   replies; UI tests; check in the app with both providers.
+3. [x] Agents crate: read `usage` from the prompt response and `usage_update` (tokens, cost, limits);
+   tests with the fake adapter. Each reply ends with a `RunEvent::Usage` (tokens; for Claude, the
+   reply's share of the session's running cost), and Claude's limits arrive as `RunEvent::Limits`
+   while it works. Claude's `_claude/rateLimit` also lists every window in `unifiedWindows` (marked
+   internal in the SDK; read when present, else the one window the update is about). Codex 2.13 now
+   tracks limits from its app server but still only shows them in its own `/status`, not over ACP.
+4. [x] Migration 19, `run_usage` and `account_limits`; runner records them; Codex limits from its session
+   file; Rust tests. Every reply that ends gets a `run_usage` row (running time always; tokens and cost
+   when reported); a retry replaces it. Codex windows are named like Claude's (`five_hour`, `seven_day`).
+5. [x] Commands `usage_summary(since)`, `account_limits` and `get_run_usage`, and a `usageChanged` event;
+   Usage panel (Today / Last 7 days, by agent and by account), limit bars in Mission Control's Accounts panel
+   and on the Accounts page, a usage button in each finished reply's toolbar; UI tests.
+   - [x] Checked in the app with Claude replies (two accounts) and a ChatGPT reply: tokens, cost, running
+     time and limits saved for each; ChatGPT's limits and plan read from Codex's session file.
+   - Not done: the optional warning in Needs you at 80% of a window.
 
 Order: A first (all its data exists), then B.
+
+## Next: Mission Control, part 3 (daily briefing)
+
+One page that says what happened since I last looked and what needs me, so I don't have to read every room.
+Built from what Goni already stores (messages, artifacts, memories, schedules, usage, limits): instant, free,
+and never wrong about what happened. An agent can write it up in prose as a later, optional step.
+
+### What it shows, for a period (since I last read it; or today, yesterday, the last 7 days)
+
+- **Done:** finished replies by room and agent (how many, the latest line of each conversation), artifacts
+  created or changed (titles), memories saved, scheduled jobs that ran (title and first line of the reply).
+- **Problems:** failed replies still not answered (the error and the fix), stopped replies, jobs that could not
+  start, accounts that hit a usage limit or are above 80% of a window.
+- **Coming up:** jobs in the next 24 hours, paused jobs, limit windows that reset soon.
+- **Needs your decision:** permission requests, memory suggestions, failures to retry or dismiss, and agents'
+  questions I haven't answered: a reply whose last few sentences ask something (links and code ignored) with no
+  message from me after it in that conversation.
+- **Usage:** replies, tokens, running time and API-equivalent cost for the period.
+
+Every item opens where it happened, like Recent activity.
+
+### Steps
+
+1. [x] Store: one `briefing(since, until)` query that gathers the sections, and the open-questions check;
+   Rust tests (each section, the period, answered and unanswered questions, links that aren't questions,
+   deleted rooms and agents). Archived rooms are left out. A reply's line is its first heading when it has
+   one (agents' progress notes often run straight into the report), else its first line.
+2. [x] Command, Briefing page (period picker, the sections, items that open), and a Briefing card at the top of
+   Mission Control with "since you last read" and Mark as read (the read time kept in settings); UI tests.
+3. [ ] Every morning: a briefing time in Settings (default 8:00); from then the card and the sidebar show that
+   a new briefing is ready, covering the time since the last one I read.
+4. [ ] Optional, later: "Write it up" asks an agent I pick to turn the briefing into a short note in my DM
+   with it (uses that account's usage), and can run daily as a scheduled job.
 
 ### Later
 

@@ -7,6 +7,7 @@ import {
   MessageCircle,
   MessageSquare,
   Moon,
+  Newspaper,
   Plus,
   Radar,
   Search,
@@ -162,6 +163,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         hint: `${mod}⇧M`,
         icon: <Radar />,
         run: close(() => app.setView("mission")),
+      },
+      {
+        id: "briefing",
+        group: "Actions",
+        label: "Open briefing",
+        text: "briefing daily summary digest report morning what happened",
+        icon: <Newspaper />,
+        run: close(() => app.setView("briefing")),
       },
       {
         id: "activity",

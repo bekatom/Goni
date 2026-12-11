@@ -85,6 +85,24 @@ export const commands = {
 	agentActivity: (since: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentActivity_Serialize[]>("agent_activity", { since }, options),
 	/**  Recent activity for Mission Control, newest first, filtered and a page at a time. */
 	listActivity: (filter: ActivityFilter_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ActivityItem_Serialize[]>("list_activity", { filter }, options),
+	/**
+	 *  What replies that started since `since` (milliseconds, as a number) used: in all, by agent
+	 *  and by account.
+	 */
+	usageSummary: (since: number | null, options?: InvokeOptions) => __TAURI_INVOKE<UsageSummary_Serialize>("usage_summary", { since }, options),
+	/**  Every account's usage-limit windows, as last seen. */
+	accountLimits: (options?: InvokeOptions) => __TAURI_INVOKE<AccountLimit_Serialize[]>("account_limits", undefined, options),
+	/**  What one reply used, if Goni recorded it. */
+	getRunUsage: (messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<RunUsage_Serialize | null>("get_run_usage", { messageId }, options),
+	/**
+	 *  The briefing: what happened from `since` until before `until`, and what needs me
+	 *  (milliseconds, as numbers).
+	 */
+	briefing: (since: number | null, until: number | null, options?: InvokeOptions) => __TAURI_INVOKE<Briefing_Serialize>("briefing", { since, until }, options),
+	/**  When I last marked the briefing as read (milliseconds), or `None`. */
+	briefingReadAt: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("briefing_read_at", undefined, options),
+	/**  Marks the briefing as read up to `at` (milliseconds); returns the time kept. */
+	markBriefingRead: (at: number | null, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("mark_briefing_read", { at }, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
 	/**
@@ -184,6 +202,7 @@ export const events = {
 	roomChanged: makeEvent<RoomChanged_Serialize, RoomChanged_Deserialize>("room-changed"),
 	runsChanged: makeEvent<RunsChanged_Serialize, RunsChanged_Deserialize>("runs-changed"),
 	schedulesChanged: makeEvent<SchedulesChanged, SchedulesChanged>("schedules-changed"),
+	usageChanged: makeEvent<UsageChanged, UsageChanged>("usage-changed"),
 };
 
 /* Types */
@@ -204,9 +223,30 @@ export type Account = {
 	createdAt: number,
 };
 
+/**  An account's usage-limit window and when Goni saw it. */
+export type AccountLimit = AccountLimit_Serialize | AccountLimit_Deserialize;
+
 /**  An account reached its usage limit, or its limit ended. */
 export type AccountLimitChanged = {
 	accountId: string,
+};
+
+/**  An account's usage-limit window and when Goni saw it. */
+export type AccountLimit_Deserialize = {
+	accountId: string,
+	window: LimitWindowState_Deserialize,
+	/**  The subscription, when the provider says (ChatGPT: "plus", "pro", …). */
+	plan?: string | null,
+	seenAt: number,
+};
+
+/**  An account's usage-limit window and when Goni saw it. */
+export type AccountLimit_Serialize = {
+	accountId: string,
+	window: LimitWindowState_Serialize,
+	/**  The subscription, when the provider says (ChatGPT: "plus", "pro", …). */
+	plan: string | null,
+	seenAt: number,
 };
 
 export type AccountState = "ready" | "signedOut" | "missingCli" | 
@@ -742,6 +782,106 @@ export type Attachment = {
 /**  Who wrote a message. Agents arrive in milestone 2. */
 export type Author = { kind: "me" } | { kind: "agent"; id: string };
 
+/**  What happened between `since` and `until`, and what needs me now. */
+export type Briefing = Briefing_Serialize | Briefing_Deserialize;
+
+/**  One line of the briefing, and where it happened so it can be opened there. */
+export type BriefingItem = BriefingItem_Serialize | BriefingItem_Deserialize;
+
+/**  One line of the briefing, and where it happened so it can be opened there. */
+export type BriefingItem_Deserialize = {
+	/**  Unique within its section. */
+	key: string,
+	at: number,
+	agentId?: string | null,
+	roomId?: string | null,
+	threadId?: string | null,
+	messageId?: string | null,
+	/**  The artifact, memory or scheduled job it is about. */
+	targetId?: string | null,
+	/**  The latest reply's first line, an artifact's title, a memory, a question, an error. */
+	text: string,
+	/**  More about it: "created" or "updated" for an artifact, a job's title. */
+	detail?: string | null,
+	/**  How many: replies in a conversation, versions of an artifact; 1 otherwise. */
+	count: number,
+};
+
+/**  One line of the briefing, and where it happened so it can be opened there. */
+export type BriefingItem_Serialize = {
+	/**  Unique within its section. */
+	key: string,
+	at: number,
+	agentId: string | null,
+	roomId: string | null,
+	threadId: string | null,
+	messageId: string | null,
+	/**  The artifact, memory or scheduled job it is about. */
+	targetId: string | null,
+	/**  The latest reply's first line, an artifact's title, a memory, a question, an error. */
+	text: string,
+	/**  More about it: "created" or "updated" for an artifact, a job's title. */
+	detail: string | null,
+	/**  How many: replies in a conversation, versions of an artifact; 1 otherwise. */
+	count: number,
+};
+
+/**  What happened between `since` and `until`, and what needs me now. */
+export type Briefing_Deserialize = {
+	since: number,
+	until: number,
+	/**  Finished replies by room and agent, busiest first. */
+	conversations: BriefingItem_Deserialize[],
+	/**  Artifacts created or changed. */
+	artifacts: BriefingItem_Deserialize[],
+	/**  Memories saved. */
+	memories: BriefingItem_Deserialize[],
+	/**  Scheduled jobs that ran. */
+	jobsRan: BriefingItem_Deserialize[],
+	/**  Failed replies no one has answered since, from the last 7 days, not dismissed. */
+	failures: BriefingItem_Deserialize[],
+	/**  Replies stopped in the period that no reply has followed. */
+	stopped: BriefingItem_Deserialize[],
+	/**  Jobs whose last run could not start. */
+	jobErrors: BriefingItem_Deserialize[],
+	/**  Jobs due in the 24 hours after `until`. */
+	upcoming: BriefingItem_Deserialize[],
+	pausedJobs: number,
+	/**  Agents' questions I haven't answered, from the last 7 days. */
+	questions: BriefingItem_Deserialize[],
+	usage: UsageTotals_Deserialize,
+	/**  Every account's limit windows, as last seen. */
+	limits: AccountLimit_Deserialize[],
+};
+
+/**  What happened between `since` and `until`, and what needs me now. */
+export type Briefing_Serialize = {
+	since: number,
+	until: number,
+	/**  Finished replies by room and agent, busiest first. */
+	conversations: BriefingItem_Serialize[],
+	/**  Artifacts created or changed. */
+	artifacts: BriefingItem_Serialize[],
+	/**  Memories saved. */
+	memories: BriefingItem_Serialize[],
+	/**  Scheduled jobs that ran. */
+	jobsRan: BriefingItem_Serialize[],
+	/**  Failed replies no one has answered since, from the last 7 days, not dismissed. */
+	failures: BriefingItem_Serialize[],
+	/**  Replies stopped in the period that no reply has followed. */
+	stopped: BriefingItem_Serialize[],
+	/**  Jobs whose last run could not start. */
+	jobErrors: BriefingItem_Serialize[],
+	/**  Jobs due in the 24 hours after `until`. */
+	upcoming: BriefingItem_Serialize[],
+	pausedJobs: number,
+	/**  Agents' questions I haven't answered, from the last 7 days. */
+	questions: BriefingItem_Serialize[],
+	usage: UsageTotals_Serialize,
+	/**  Every account's limit windows, as last seen. */
+	limits: AccountLimit_Serialize[],
+};
+
 /**  What the UI receives when a command fails. Never carries secrets or message bodies. */
 export type CommandError = {
 	kind: ErrorKind,
@@ -786,6 +926,31 @@ export type InstallProgress_Serialize = {
 	line: string | null,
 	finished: boolean,
 	error: string | null,
+};
+
+/**  One usage-limit window of an account, as last seen. */
+export type LimitWindowState = LimitWindowState_Serialize | LimitWindowState_Deserialize;
+
+/**  One usage-limit window of an account, as last seen. */
+export type LimitWindowState_Deserialize = {
+	/**  `five_hour`, `seven_day`, `seven_day_opus`, … */
+	window: string,
+	/**  `allowed`, `allowed_warning` or `rejected`, when known. */
+	status?: string | null,
+	/**  0 to 100, when known. */
+	usedPercent?: number | null,
+	resetsAt?: number | null,
+};
+
+/**  One usage-limit window of an account, as last seen. */
+export type LimitWindowState_Serialize = {
+	/**  `five_hour`, `seven_day`, `seven_day_opus`, … */
+	window: string,
+	/**  `allowed`, `allowed_warning` or `rejected`, when known. */
+	status: string | null,
+	/**  0 to 100, when known. */
+	usedPercent: number | null,
+	resetsAt: number | null,
 };
 
 /**  Output of an account's sign-in (`claude auth login` or `codex login`), line by line, then `finished`. */
@@ -1124,6 +1289,43 @@ export type Room_Serialize = {
 	defaultAgentId: string | null,
 };
 
+/**  What one reply used. */
+export type RunUsage = RunUsage_Serialize | RunUsage_Deserialize;
+
+/**  What one reply used. */
+export type RunUsage_Deserialize = {
+	messageId: string,
+	agentId: string,
+	/**  The account that answered (the fallback, when it stood in). */
+	accountId?: string | null,
+	roomId: string,
+	model?: string | null,
+	/**  `None` when the agent didn't report them. */
+	tokens?: TokenCounts | null,
+	/**  What the same tokens would cost on the API, in USD (Claude only). Not money spent. */
+	costUsd?: number | null,
+	startedAt: number,
+	/**  From sending the prompt to the agent's last word, waits for permission included. */
+	durationMs: number,
+};
+
+/**  What one reply used. */
+export type RunUsage_Serialize = {
+	messageId: string,
+	agentId: string,
+	/**  The account that answered (the fallback, when it stood in). */
+	accountId: string | null,
+	roomId: string,
+	model: string | null,
+	/**  `None` when the agent didn't report them. */
+	tokens: TokenCounts | null,
+	/**  What the same tokens would cost on the API, in USD (Claude only). Not money spent. */
+	costUsd: number | null,
+	startedAt: number,
+	/**  From sending the prompt to the agent's last word, waits for permission included. */
+	durationMs: number,
+};
+
 /**  Which agents are working right now changed. */
 export type RunsChanged = RunsChanged_Serialize | RunsChanged_Deserialize;
 
@@ -1290,6 +1492,18 @@ export type Settings = {
 
 export type StepStatus = "pending" | "inProgress" | "completed" | "failed";
 
+/**  Tokens a reply used, as the adapter reported them. */
+export type TokenCounts = {
+	/**  Input not read from the cache. */
+	input: number,
+	output: number,
+	cachedRead: number,
+	cachedWrite: number,
+	/**  Thinking (ChatGPT reports it; Claude counts it in output). */
+	reasoning: number,
+	total: number,
+};
+
 /**  One tool call an agent made while writing a message (read a file, run a command, ...). */
 export type ToolStep = {
 	id: string,
@@ -1297,6 +1511,57 @@ export type ToolStep = {
 	/**  ACP tool kind: read, edit, delete, move, search, execute, think, fetch, other. */
 	kind: string,
 	status: StepStatus,
+};
+
+/**  A reply's usage or an account's usage limits were recorded. */
+export type UsageChanged = null;
+
+/**  Usage since a time: in all, by agent and by account, busiest first. */
+export type UsageSummary = UsageSummary_Serialize | UsageSummary_Deserialize;
+
+/**  Usage since a time: in all, by agent and by account, busiest first. */
+export type UsageSummary_Deserialize = {
+	since: number,
+	total: UsageTotals_Deserialize,
+	byAgent: UsageTotals_Deserialize[],
+	byAccount: UsageTotals_Deserialize[],
+};
+
+/**  Usage since a time: in all, by agent and by account, busiest first. */
+export type UsageSummary_Serialize = {
+	since: number,
+	total: UsageTotals_Serialize,
+	byAgent: UsageTotals_Serialize[],
+	byAccount: UsageTotals_Serialize[],
+};
+
+/**  What a set of replies used. */
+export type UsageTotals = UsageTotals_Serialize | UsageTotals_Deserialize;
+
+/**  What a set of replies used. */
+export type UsageTotals_Deserialize = {
+	/**  The agent or account id; empty for everything. */
+	key: string,
+	replies: number,
+	/**  Replies whose agent reported tokens; the token sums cover only these. */
+	repliesWithTokens: number,
+	tokens: TokenCounts,
+	/**  API-equivalent cost of the replies that have one (Claude's), in USD; `None` when none has. */
+	costUsd?: number | null,
+	durationMs: number,
+};
+
+/**  What a set of replies used. */
+export type UsageTotals_Serialize = {
+	/**  The agent or account id; empty for everything. */
+	key: string,
+	replies: number,
+	/**  Replies whose agent reported tokens; the token sums cover only these. */
+	repliesWithTokens: number,
+	tokens: TokenCounts,
+	/**  API-equivalent cost of the replies that have one (Claude's), in USD; `None` when none has. */
+	costUsd: number | null,
+	durationMs: number,
 };
 
 /**  When a job runs, in my local time. */

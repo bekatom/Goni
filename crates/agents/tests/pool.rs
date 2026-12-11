@@ -332,3 +332,40 @@ async fn a_prompt_can_ask_for_its_own_effort_and_the_next_goes_back() {
     pool.shutdown().await;
     pool2.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_each_replys_usage_and_the_accounts_limits() {
+    use goni_agents::usage::{LimitWindow, ReplyUsage};
+    let pool = AgentPool::new();
+    let spec = spec("a1", "");
+    for _ in 0..2 {
+        let (tx, rx) = mpsc::unbounded_channel();
+        pool.prompt(&spec, "room-1", "usage please".into(), tx).await.unwrap();
+        let events = drain(rx).await;
+        assert_eq!(text_of(&events), "counted");
+        assert!(events.contains(&RunEvent::Limits(vec![LimitWindow {
+            window: "five_hour".into(),
+            status: Some("allowed".into()),
+            used_percent: Some(40.0),
+            resets_at: Some(1_765_465_200_000),
+        }])));
+        // Usage comes last, and the cost is this reply's alone (the session's total grows by 0.25).
+        assert_eq!(
+            events.last(),
+            Some(&RunEvent::Usage(ReplyUsage {
+                input_tokens: 100,
+                output_tokens: 50,
+                cached_read_tokens: 2000,
+                cached_write_tokens: 0,
+                reasoning_tokens: 0,
+                total_tokens: 2150,
+                cost_usd: Some(0.25),
+            }))
+        );
+    }
+    // A reply that reports nothing sends no usage.
+    let (tx, rx) = mpsc::unbounded_channel();
+    pool.prompt(&spec, "room-1", "hello".into(), tx).await.unwrap();
+    assert!(!drain(rx).await.iter().any(|e| matches!(e, RunEvent::Usage(_) | RunEvent::Limits(_))));
+    pool.shutdown().await;
+}

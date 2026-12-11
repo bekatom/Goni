@@ -15,24 +15,32 @@ import { CharacterCount, charCount } from "@/components/MarkdownEditor";
 import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
   Account,
+  AccountLimit,
   ActiveRun,
   ActivityItem,
   Agent,
   AgentActivity,
   Artifact,
   Attachment,
+  Briefing,
+  BriefingItem,
   Memory,
   Message,
   PermissionRequest,
   Room,
   RoomForm,
+  RunUsage,
   Schedule,
+  UsageSummary,
+  UsageTotals,
 } from "@/lib/types";
 import { agentStatus, useApp } from "@/state/app";
 import { useArtifacts } from "@/state/artifacts";
+import { periodRange, useBriefing } from "@/state/briefing";
 import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useSchedules } from "@/state/schedules";
+import { useUsage } from "@/state/usage";
 import { useWorkspace } from "@/state/workspace";
 
 // Mermaid needs a real browser to lay out; the tests only check what Goni does with its SVG.
@@ -57,6 +65,17 @@ vi.mock("mermaid", () => ({
   },
 }));
 
+/** Usage totals: nothing, unless given. */
+const totals = (key: string, extra: Partial<UsageTotals> = {}): UsageTotals => ({
+  key,
+  replies: 0,
+  repliesWithTokens: 0,
+  tokens: { input: 0, output: 0, cachedRead: 0, cachedWrite: 0, reasoning: 0, total: 0 },
+  costUsd: null,
+  durationMs: 0,
+  ...extra,
+});
+
 type Backend = {
   rooms: Room[];
   messages: Message[];
@@ -73,6 +92,13 @@ type Backend = {
   activity: AgentActivity[];
   /** What list_activity pages through, newest first. */
   feed: ActivityItem[];
+  /** What usage_summary returns, by its `since`. */
+  usage: (since: number) => UsageSummary;
+  limits: AccountLimit[];
+  runUsage: Record<string, RunUsage>;
+  /** What the briefing command returns for a period. */
+  briefing: (since: number, until: number) => Briefing;
+  briefingReadAt: number | null;
   memories: Memory[];
   limited: string[];
   /** When the limits in `limited` end; null when the provider didn't say. */
@@ -123,6 +149,11 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     failures: [],
     activity: [],
     feed: [],
+    usage: (since) => ({ since, total: totals(""), byAgent: [], byAccount: [] }),
+    limits: [],
+    runUsage: {},
+    briefing: (since, until) => emptyBriefing(since, until),
+    briefingReadAt: null,
     memories: [],
     limited: [],
     limitedUntil: null,
@@ -460,6 +491,19 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "start_login":
           return null;
+        case "usage_summary":
+          return structuredClone(db.usage(a.since as number));
+        case "account_limits":
+          return structuredClone(db.limits);
+        case "get_run_usage":
+          return structuredClone(db.runUsage[a.messageId as string] ?? null);
+        case "briefing":
+          return structuredClone(db.briefing(a.since as number, a.until as number));
+        case "briefing_read_at":
+          return db.briefingReadAt;
+        case "mark_briefing_read":
+          db.briefingReadAt = Math.max(db.briefingReadAt ?? 0, a.at as number);
+          return db.briefingReadAt;
         case "list_activity": {
           const f = a.filter as {
             roomId?: string | null;
@@ -664,8 +708,29 @@ const agent = (id: string, name: string): Agent => ({
   createdAt: 1,
 });
 
+function emptyBriefing(since: number, until: number): Briefing {
+  return {
+    since,
+    until,
+    conversations: [],
+    artifacts: [],
+    memories: [],
+    jobsRan: [],
+    failures: [],
+    stopped: [],
+    jobErrors: [],
+    upcoming: [],
+    pausedJobs: 0,
+    questions: [],
+    usage: totals(""),
+    limits: [],
+  };
+}
+
 beforeEach(() => {
   useFavorites.getState().reload();
+  useUsage.setState({ range: "today", summary: null, limits: {} });
+  useBriefing.setState({ readAt: null, readLoaded: false, unread: null });
   useApp.setState({
     rooms: [],
     roomsLoaded: false,
@@ -2022,6 +2087,236 @@ describe("mission control", () => {
 
     await act(() => emit("runs-changed", { active: [] }));
     expect(await within(live).findByText("No agent is working right now.")).toBeTruthy();
+  });
+});
+
+describe("usage", () => {
+  const claude = { ...account, id: "acc-1", label: "Claude Max" };
+  const chatgpt: Account = { ...account, id: "acc-2", provider: "codex", label: "ChatGPT Plus" };
+  const tokens = (total: number) => ({
+    input: 10,
+    output: 40,
+    cachedRead: total - 60,
+    cachedWrite: 10,
+    reasoning: 0,
+    total,
+  });
+  const seed = () =>
+    mockBackend({
+      accounts: [claude, chatgpt],
+      agents: [agent("a1", "claude"), { ...agent("a2", "sol"), accountId: "acc-2" }],
+      usage: (since) => {
+        const week = since < Date.now() - 2 * 86_400_000;
+        const n = week ? 10 : 1;
+        return {
+          since,
+          total: totals("", {
+            replies: 3 * n,
+            repliesWithTokens: 3 * n,
+            tokens: tokens(30_000 * n),
+            costUsd: 0.5 * n,
+            durationMs: 95_000 * n,
+          }),
+          byAgent: [
+            totals("a1", {
+              replies: 2 * n,
+              repliesWithTokens: 2 * n,
+              tokens: tokens(25_000 * n),
+              costUsd: 0.5 * n,
+              durationMs: 80_000,
+            }),
+            totals("a2", { replies: n, repliesWithTokens: n, tokens: tokens(5_000 * n), durationMs: 15_000 }),
+            totals("a-gone", { replies: 1, durationMs: 3_000 }),
+          ],
+          byAccount: [
+            totals("acc-1", {
+              replies: 2 * n,
+              repliesWithTokens: 2 * n,
+              tokens: tokens(25_000 * n),
+              costUsd: 0.5 * n,
+            }),
+          ],
+        };
+      },
+      limits: [
+        {
+          accountId: "acc-1",
+          window: {
+            window: "five_hour",
+            status: "allowed_warning",
+            usedPercent: 82,
+            resetsAt: Date.now() + 3_600_000,
+          },
+          plan: null,
+          seenAt: Date.now() - 60_000,
+        },
+        {
+          accountId: "acc-1",
+          window: {
+            window: "seven_day",
+            status: "allowed",
+            usedPercent: 31,
+            resetsAt: Date.now() + 86_400_000 * 3,
+          },
+          plan: null,
+          seenAt: Date.now() - 60_000,
+        },
+        // A window that has started again since Goni heard about it.
+        {
+          accountId: "acc-2",
+          window: {
+            window: "five_hour",
+            status: "rejected",
+            usedPercent: 100,
+            resetsAt: Date.now() - 60_000,
+          },
+          plan: "plus",
+          seenAt: Date.now() - 3_600_000,
+        },
+      ],
+    });
+
+  it("shows usage today and over 7 days, by agent and by account", async () => {
+    const db = seed();
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const panel = await screen.findByRole("region", { name: "Usage" });
+    expect(await within(panel).findByText(/3 replies · 30k tokens · 1 min 35 s running/)).toBeTruthy();
+    expect(within(panel).getByText(/\$0\.50 API-equivalent/)).toBeTruthy();
+    const byAgent = within(panel).getByRole("table", { name: "Agent" });
+    const rows = within(byAgent)
+      .getAllByRole("row")
+      .slice(1)
+      .map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent));
+    expect(rows).toEqual([
+      ["@claude", "2", "25k", "1 min 20 s", "$0.50"],
+      ["@sol", "1", "5k", "15 s", "—"],
+      ["Deleted agent", "1", "—", "3 s", "—"],
+    ]);
+    expect(
+      within(within(panel).getByRole("table", { name: "Account" })).getByText("Claude Max"),
+    ).toBeTruthy();
+
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    expect(db.calls.find((c) => c.cmd === "usage_summary")?.args.since).toBe(midnight.getTime());
+    await user.click(within(panel).getByRole("button", { name: "Last 7 days" }));
+    expect(await within(panel).findByText(/30 replies · 300k tokens/)).toBeTruthy();
+    expect(db.calls.filter((c) => c.cmd === "usage_summary").at(-1)?.args.since).toBe(
+      midnight.getTime() - 6 * 86_400_000,
+    );
+    expect(within(panel).getByRole("button", { name: "Last 7 days" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    // A recorded reply reloads it.
+    db.usage = (since) => ({
+      since,
+      total: totals("", { replies: 31, durationMs: 1000 }),
+      byAgent: [],
+      byAccount: [],
+    });
+    await act(() => emit("usage-changed", null));
+    expect(await within(panel).findByText(/31 replies/)).toBeTruthy();
+  });
+
+  it("says when there is nothing yet", async () => {
+    mockBackend({ accounts: [claude], agents: [agent("a1", "claude")] });
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const panel = await screen.findByRole("region", { name: "Usage" });
+    expect(await within(panel).findByText(/No replies yet today/)).toBeTruthy();
+  });
+
+  it("shows each account's limit windows in Mission Control and on Accounts", async () => {
+    seed();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const accounts = await screen.findByRole("region", { name: "Accounts" });
+    const claudeRow = within(accounts).getByRole("listitem", { name: "Claude Max" });
+    const five = await within(claudeRow).findByRole("meter", { name: "5-hour limit" });
+    expect(five.getAttribute("aria-valuetext")).toBe("82% used");
+    expect(claudeRow.textContent).toMatch(/82% used · resets/);
+    expect(within(claudeRow).getByRole("meter", { name: "7-day limit" }).getAttribute("aria-valuetext")).toBe(
+      "31% used",
+    );
+    // Past its reset, a window is back to 0% and doesn't say when it resets.
+    const chatgptRow = within(accounts).getByRole("listitem", { name: "ChatGPT Plus" });
+    expect(
+      within(chatgptRow).getByRole("meter", { name: "5-hour limit" }).getAttribute("aria-valuetext"),
+    ).toBe("0% used");
+    expect(chatgptRow.textContent).toContain("Plus plan · As of");
+    expect(chatgptRow.textContent).not.toContain("resets");
+
+    act(() => useApp.setState({ view: "accounts" }));
+    expect((await screen.findAllByRole("meter", { name: "5-hour limit" })).length).toBe(2);
+  });
+
+  it("shows a finished reply's usage from its toolbar", async () => {
+    const db = seed();
+    const user = userEvent.setup();
+    db.rooms = [
+      {
+        id: "r1",
+        name: "general",
+        topic: "",
+        createdAt: 1,
+        lastActivityAt: 1,
+        dmAgentId: null,
+        agentIds: ["a1"],
+        archivedAt: null,
+        instructions: "",
+        workingDir: null,
+        defaultAgentId: null,
+      },
+    ];
+    const reply: Message = {
+      id: "m-done",
+      roomId: "r1",
+      author: { kind: "agent", id: "a1" },
+      body: "Done",
+      createdAt: Date.now(),
+      status: "complete",
+      steps: [],
+      error: null,
+      hops: 0,
+      errorAction: null,
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
+      attachments: [],
+      scheduleId: null,
+      scheduleTitle: null,
+      pinnedAt: null,
+      effort: null,
+      artifacts: [],
+    };
+    // Two replies in a row from one agent: the second has no header, but it has the button too.
+    db.messages = [{ ...reply, id: "m-a-old", body: "Old" }, reply];
+    db.runUsage["m-done"] = {
+      messageId: "m-done",
+      agentId: "a1",
+      accountId: "acc-1",
+      roomId: "r1",
+      model: null,
+      tokens: { input: 12, output: 340, cachedRead: 20_000, cachedWrite: 1500, reasoning: 0, total: 21_852 },
+      costUsd: 0.4182,
+      startedAt: Date.now() - 10_000,
+      durationMs: 9_400,
+    };
+    render(<App />);
+    act(() => useApp.setState({ view: "room", selectedRoomId: "r1" }));
+    const [old, done] = await screen.findAllByRole("button", { name: "Usage" });
+    await user.hover(done as HTMLElement);
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toContain("Running time: 9 s");
+    expect(note.textContent).toContain("Tokens: 21,852");
+    expect(note.textContent).toContain("API-equivalent: $0.42");
+    await user.unhover(done as HTMLElement);
+    expect(screen.queryByRole("note")).toBeNull();
+    await user.hover(old as HTMLElement);
+    expect((await screen.findByRole("note")).textContent).toContain("before Goni counted usage");
   });
 });
 
@@ -3609,5 +3904,174 @@ describe("artifacts", () => {
     );
     expect(await screen.findByRole("tab", { name: "Artifacts 2" })).toBeTruthy();
     expect(useArtifacts.getState().byRoom.r1?.map((a) => a.id)).toEqual(["x9", "x1"]);
+  });
+});
+
+describe("briefing", () => {
+  const room = (id: string, name: string): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+    agentIds: ["a1", "a2"],
+    archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
+  });
+  const line = (key: string, extra: Partial<BriefingItem>): BriefingItem => ({
+    key,
+    at: Date.now() - 60_000,
+    agentId: "a1",
+    roomId: "r-dev",
+    threadId: null,
+    messageId: key,
+    targetId: null,
+    text: "",
+    detail: null,
+    count: 1,
+    ...extra,
+  });
+  const full = (since: number, until: number): Briefing => ({
+    ...emptyBriefing(since, until),
+    conversations: [
+      line("c1", { count: 4, text: "Here is the plan" }),
+      line("c2", { agentId: "a2", roomId: "r-ops", text: "Ops done" }),
+    ],
+    artifacts: [
+      line("a1", { messageId: null, targetId: "art-1", text: "Launch plan", detail: "updated", count: 2 }),
+    ],
+    memories: [line("mem1", { targetId: "m1", text: "Ships on Fridays" })],
+    jobsRan: [line("j1", { text: "Morning news", detail: "Morning brief" })],
+    failures: [line("f1", { agentId: "a2", roomId: "r-ops", threadId: "t-1", text: "Usage limit" })],
+    upcoming: [line("u1", { at: Date.now() + 3_600_000, text: "Standup", targetId: "s1" })],
+    pausedJobs: 2,
+    questions: [line("q1", { messageId: "msg-q", text: "Should I send it now?" })],
+    usage: { ...totals(""), replies: 6 },
+    limits: [
+      {
+        accountId: account.id,
+        window: {
+          window: "five_hour",
+          status: "allowed_warning",
+          usedPercent: 85,
+          resetsAt: Date.now() + 3_600_000,
+        },
+        plan: null,
+        seenAt: Date.now(),
+      },
+      {
+        accountId: account.id,
+        window: {
+          window: "seven_day",
+          status: "allowed",
+          usedPercent: 20,
+          resetsAt: Date.now() + 86_400_000,
+        },
+        plan: null,
+        seenAt: Date.now(),
+      },
+    ],
+  });
+  const seed = (extra: Partial<Parameters<typeof mockBackend>[0]> = {}) =>
+    mockBackend({
+      rooms: [room("r-dev", "dev"), room("r-ops", "ops")],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+      briefing: full,
+      ...extra,
+    });
+
+  it("sums up what's new on Mission Control and marks it read", async () => {
+    const db = seed({ briefingReadAt: Date.now() - 3 * 3_600_000 });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const card = await screen.findByRole("region", { name: "Briefing" });
+    await within(card).findByText(/5 replies in 2 conversations · 1 job ran · 1 artifact · 1 memory saved/);
+    // A question, a failed reply and a limit at 85%.
+    expect(card.textContent).toContain("1 decision for you · 2 problems");
+
+    const briefingCalls = () => db.calls.filter((c) => c.cmd === "briefing");
+    expect(briefingCalls()[0]?.args.since).toBe(db.briefingReadAt);
+    db.briefing = emptyBriefing;
+    await user.click(within(card).getByRole("button", { name: "Mark as read" }));
+    await within(card).findByText(/nothing new/);
+    const marked = db.calls.find((c) => c.cmd === "mark_briefing_read");
+    expect(marked?.args.at).toBe(briefingCalls()[0]?.args.until);
+    expect(briefingCalls().at(-1)?.args.since).toBe(marked?.args.at);
+
+    await user.click(within(card).getByRole("button", { name: /Open briefing/ }));
+    expect(useApp.getState().view).toBe("briefing");
+  });
+
+  it("lists each part on the Briefing page and opens items where they happened", async () => {
+    seed();
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "briefing" }));
+    await screen.findByRole("region", { name: "Needs your decision" });
+    const parts = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
+    expect(parts).toEqual(["Needs your decision", "Problems", "Done", "Coming up", "Usage"]);
+    const labels = (name: string) =>
+      within(screen.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((li) => li.getAttribute("aria-label"));
+    expect(labels("Questions you haven't answered")).toEqual(["@claude asked you"]);
+    expect(labels("Failed replies")).toEqual(["@reviewer couldn't finish a reply"]);
+    // Only the window near its limit.
+    expect(labels("Usage limits")).toEqual(["Claude Max — work: 5-hour limit 85% used"]);
+    expect(labels("Conversations")).toEqual(["@claude replied 4 times", "@reviewer replied"]);
+    expect(labels("Artifacts")).toEqual(['@claude updated "Launch plan" (2 versions)']);
+    expect(labels("Scheduled jobs in the next 24 hours")).toEqual([
+      '@claude does "Standup"',
+      "2 paused jobs",
+    ]);
+    expect(screen.getByRole("listitem", { name: "@claude asked you" }).textContent).toContain(
+      "Should I send it now?",
+    );
+
+    await user.click(screen.getByRole("button", { name: /Launch plan/ }));
+    expect(useApp.getState().view).toBe("artifacts");
+    expect(useArtifacts.getState().open).toMatchObject({ id: "art-1" });
+
+    act(() => useApp.setState({ view: "briefing" }));
+    await user.click(await screen.findByRole("button", { name: /couldn't finish a reply/ }));
+    await waitFor(() => expect(useApp.getState().selectedRoomId).toBe("r-ops"));
+    expect(useApp.getState().openThreadId).toBe("t-1");
+
+    act(() => useApp.setState({ view: "briefing" }));
+    await user.click(await screen.findByRole("button", { name: /2 paused jobs/ }));
+    expect(useApp.getState().view).toBe("schedule");
+  });
+
+  it("switches periods and says when nothing happened", async () => {
+    const db = seed({ briefing: emptyBriefing });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "briefing" }));
+    expect(await screen.findByText("Nothing happened in this period, and nothing needs you.")).toBeTruthy();
+    // Never read: the last 24 hours.
+    expect(screen.getByText(/In the last 24 hours/)).toBeTruthy();
+    const last = () => db.calls.filter((c) => c.cmd === "briefing").at(-1)?.args;
+    await user.click(screen.getByRole("button", { name: "Yesterday" }));
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    await waitFor(() =>
+      expect(last()).toEqual({ since: midnight.getTime() - 86_400_000, until: midnight.getTime() }),
+    );
+    expect(screen.getByRole("button", { name: "Yesterday" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("works out each period", () => {
+    const now = new Date(2026, 11, 11, 15, 30).getTime();
+    const today = new Date(2026, 11, 11).getTime();
+    expect(periodRange("unread", null, now)).toEqual([now - 86_400_000, now]);
+    expect(periodRange("unread", 1234, now)).toEqual([1234, now]);
+    expect(periodRange("today", null, now)).toEqual([today, now]);
+    expect(periodRange("yesterday", null, now)).toEqual([new Date(2026, 11, 10).getTime(), today]);
+    expect(periodRange("week", null, now)).toEqual([new Date(2026, 11, 5).getTime(), now]);
   });
 });
