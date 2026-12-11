@@ -9,6 +9,7 @@ import {
   Layers,
   Moon,
   Plus,
+  Radar,
   Search,
   Settings,
   Star,
@@ -189,6 +190,11 @@ export function Sidebar({ onNewRoom }: Props) {
           Workspace
         </SectionHeader>
         <ul id="sidebar-workspace" className="space-y-px">
+          {workspaceShows("mission") && (
+            <ViewItem view="mission" current={view} setView={setView} icon={<Radar />}>
+              Mission Control
+            </ViewItem>
+          )}
           {workspaceShows("agents") && (
             <ViewItem view="agents" current={view} setView={setView} icon={<Bot />}>
               <span className="flex items-center gap-2">

@@ -102,7 +102,7 @@ export function PermissionCards({ messageId }: { messageId: string }) {
   );
 }
 
-function PermissionCard({ request }: { request: PermissionRequest }) {
+export function PermissionCard({ request }: { request: PermissionRequest }) {
   const answerPermission = useApp((s) => s.answerPermission);
   const [busy, setBusy] = useState(false);
   const answer = async (optionId: string | null) => {
@@ -190,7 +190,7 @@ const ERROR_TITLES = {
 } as const;
 
 /** A failed reply: what went wrong in plain words, the fix, and Try again. */
-export function ErrorCard({ message }: { message: Message }) {
+export function ErrorCard({ message, onDismiss }: { message: Message; onDismiss?: () => void }) {
   const action = message.errorAction ?? "retry";
   const agentId = message.author.kind === "agent" ? message.author.id : null;
   const agent = useWorkspace((s) => s.agents.find((a) => a.id === agentId));
@@ -235,6 +235,11 @@ export function ErrorCard({ message }: { message: Message }) {
             onClick={() => void retryMessage(message.id)}
           >
             <RotateCw /> Try again
+          </Button>
+        )}
+        {onDismiss && (
+          <Button size="sm" variant="ghost" onClick={onDismiss}>
+            Dismiss
           </Button>
         )}
       </div>

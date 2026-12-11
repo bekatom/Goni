@@ -31,6 +31,8 @@ type WorkspaceState = {
   runtime: RuntimeStatus | null;
   install: Record<Provider, Install>;
   models: Record<string, Models>;
+  /** My avatar as a `data:` URL, or null. */
+  myAvatar: string | null;
 
   load: () => Promise<void>;
   refreshStatus: (accountId: string) => Promise<void>;
@@ -46,6 +48,8 @@ type WorkspaceState = {
   loadModels: (accountId: string, refresh?: boolean) => Promise<void>;
   saveAgent: (id: string | null, fields: AgentForm_Deserialize) => Promise<Agent>;
   deleteAgent: (id: string) => Promise<void>;
+  /** Saves my avatar (a `data:` URL) or removes it with null. */
+  setMyAvatar: (avatar: string | null) => Promise<void>;
 };
 
 const byName = (a: Agent, b: Agent) => a.name.localeCompare(b.name);
@@ -59,10 +63,16 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   runtime: null,
   install: { claude: idleInstall, codex: idleInstall },
   models: {},
+  myAvatar: null,
 
   async load() {
     const [accounts, agents] = await Promise.all([commands.listAccounts(), commands.listAgents()]);
     set({ accounts, agents, loaded: true });
+    // Without it, my messages show the "Y" placeholder.
+    commands.getMyAvatar().then(
+      (myAvatar) => set({ myAvatar }),
+      () => {},
+    );
     void get().refreshRuntime();
     for (const account of accounts) void get().refreshStatus(account.id);
   },
@@ -217,6 +227,11 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
           s.selectedRoomId === dm.id ? (s.rooms.find((r) => r.id !== dm.id)?.id ?? null) : s.selectedRoomId,
       }));
     }
+  },
+
+  async setMyAvatar(avatar) {
+    const myAvatar = await commands.setMyAvatar(avatar);
+    set({ myAvatar });
   },
 }));
 

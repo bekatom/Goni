@@ -67,6 +67,22 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("get_settings", undefined, options),
 	/**  Saves my settings; the hand-off limit applies to the next post an agent makes. */
 	saveSettings: (settings: Settings, options?: InvokeOptions) => __TAURI_INVOKE<Settings>("save_settings", { settings }, options),
+	/**  My avatar as a `data:` URL, or `None`. */
+	getMyAvatar: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_my_avatar", undefined, options),
+	/**
+	 *  Sets my avatar (a small PNG, JPEG or WebP `data:` URL) or removes it with `None`.
+	 *  It stays in Goni's database and is never sent to agents.
+	 */
+	setMyAvatar: (avatar: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("set_my_avatar", { avatar }, options),
+	/**  Failed agent replies from the last 7 days that still need me, for Mission Control. */
+	listFailedReplies: (options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_failed_replies", undefined, options),
+	/**  Hides a failed reply from Mission Control; the message stays in its room. */
+	dismissFailure: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_failure", { id }, options),
+	/**
+	 *  Each agent's latest message and its finished replies since `since` (my local midnight, in
+	 *  milliseconds; a number, since JavaScript has no 64-bit integers).
+	 */
+	agentActivity: (since: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AgentActivity_Serialize[]>("agent_activity", { since }, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountStatus: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountStatus_Serialize>("account_status", { id }, options),
 	/**
@@ -234,6 +250,10 @@ export type ActiveRun_Deserialize = {
 	roomId: string,
 	/**  Set when the run is in a thread. */
 	threadId?: string | null,
+	/**  When the agent started writing this reply. */
+	startedAt: number,
+	/**  Hand-offs that led to this run (0 when I started it). */
+	hops: number,
 };
 
 export type ActiveRun_Serialize = {
@@ -242,6 +262,10 @@ export type ActiveRun_Serialize = {
 	roomId: string,
 	/**  Set when the run is in a thread. */
 	threadId: string | null,
+	/**  When the agent started writing this reply. */
+	startedAt: number,
+	/**  Hand-offs that led to this run (0 when I started it). */
+	hops: number,
 };
 
 /**  One provider's adapter. */
@@ -254,6 +278,31 @@ export type AdapterStatus = {
 
 /**  An AI member of rooms, bound to one account. */
 export type Agent = Agent_Serialize | Agent_Deserialize;
+
+/**  What one agent has been doing, for Mission Control. */
+export type AgentActivity = AgentActivity_Serialize | AgentActivity_Deserialize;
+
+/**  What one agent has been doing, for Mission Control. */
+export type AgentActivity_Deserialize = {
+	agentId: string,
+	/**  When it last started a reply or a post, and where; `None` if it never has. */
+	lastActiveAt?: number | null,
+	lastRoomId?: string | null,
+	lastThreadId?: string | null,
+	/**  Replies and posts it finished since the time asked about (my local midnight). */
+	repliesToday: number,
+};
+
+/**  What one agent has been doing, for Mission Control. */
+export type AgentActivity_Serialize = {
+	agentId: string,
+	/**  When it last started a reply or a post, and where; `None` if it never has. */
+	lastActiveAt: number | null,
+	lastRoomId: string | null,
+	lastThreadId: string | null,
+	/**  Replies and posts it finished since the time asked about (my local midnight). */
+	repliesToday: number,
+};
 
 /**  An agent's settings as the agent dialog sends them. */
 export type AgentForm = AgentForm_Serialize | AgentForm_Deserialize;

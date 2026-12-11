@@ -8,6 +8,7 @@ export type {
   ActiveRun,
   AdapterStatus,
   Agent_Serialize as Agent,
+  AgentActivity_Serialize as AgentActivity,
   AgentTools_Serialize as AgentTools,
   Artifact_Serialize as Artifact,
   ArtifactChange,

@@ -7,6 +7,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { FilesPage } from "@/components/FilesPage";
 import { ForwardDialog } from "@/components/ForwardDialog";
 import { MemoryPage } from "@/components/MemoryPage";
+import { MissionControlPage } from "@/components/MissionControlPage";
 import { NoRoomsPage, SettingsPage } from "@/components/Pages";
 import { RoomDialog } from "@/components/RoomDialog";
 import { RoomView } from "@/components/RoomView";
@@ -17,6 +18,7 @@ import { isMac } from "@/lib/utils";
 import { subscribeToBackend, useApp } from "@/state/app";
 import { subscribeToArtifacts } from "@/state/artifacts";
 import { subscribeToMemory } from "@/state/memory";
+import { subscribeToMission } from "@/state/mission";
 import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
@@ -54,6 +56,7 @@ export function App() {
       subscribeToSchedules(),
       subscribeToPins(),
       subscribeToArtifacts(),
+      subscribeToMission(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
@@ -72,6 +75,9 @@ export function App() {
       } else if (key === "n" && !event.shiftKey) {
         event.preventDefault();
         setCreating(true);
+      } else if (key === "m" && event.shiftKey) {
+        event.preventDefault();
+        useApp.getState().setView("mission");
       } else if (key === "l" && event.shiftKey) {
         event.preventDefault();
         useTheme.getState().toggle();
@@ -91,7 +97,8 @@ export function App() {
   }, []);
 
   let main: React.ReactNode = null;
-  if (view === "agents") main = <AgentsPage />;
+  if (view === "mission") main = <MissionControlPage />;
+  else if (view === "agents") main = <AgentsPage />;
   else if (view === "schedule") main = <SchedulePage />;
   else if (view === "files") main = <FilesPage />;
   else if (view === "artifacts") main = <ArtifactsPage />;

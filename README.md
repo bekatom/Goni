@@ -42,7 +42,7 @@ everything you write goes to it without an @mention, and no other agent joins.
 
 Rooms have members: choose which agents to invite when you create a room, and change them from the avatars in
 the room's header (or Edit room). Only members answer in a room, and only members can be handed work by other
-agents; @mentioning an agent that is not in the room invites it. Rooms from before this change start with every
+agents. The `@` list offers only the room's agents; typing another agent's full @name still invites it. Rooms from before this change start with every
 agent.
 A room can also have **instructions for agents** (up to 8,000 characters, with a count as you type) and a
 **working folder**, both in New room / Edit room. Every agent gets the room's instructions with each message there,
@@ -73,6 +73,19 @@ Star a room or an agent to keep it in Favorites at the top of the sidebar: hover
 use the star by a room's name, or the star on the Agents page. Starred rooms and agents move out of Rooms and
 Direct messages into Favorites (a starred agent with no conversation yet opens one when clicked); unstar to put
 them back. Favorites are kept on this Mac.
+
+Mission Control (Workspace → Mission Control, ⌘⇧M, or "mission" in ⌘K) shows what every agent is doing, in every
+room, and what is waiting on you. **Needs you** lists permission requests (Allow or Deny right there), failed
+replies from the last 7 days (Try again, the fix, or Dismiss to hide one without deleting it; a failure the same
+agent has since answered drops off), accounts at their usage limit with agents that have no fallback, scheduled
+jobs that could not start, and memory suggestions waiting for approval. **Live now** lists every reply being
+written: the agent, its room or thread, how long it has run, its current tool step (or that it waits for your
+permission), its hand-off number, Open and Stop, with Stop all at the top. Agents, Coming up and Accounts panels
+are next (see PLAN.md).
+
+Your avatar: Settings → Your avatar → Upload photo. Goni crops a PNG, JPEG, WebP or
+GIF to its centre square, shrinks it to 256 px and shows it next to your messages; Change photo and Remove are
+beside it. It is kept in Goni's database on this Mac and never sent to agents.
 
 Click Favorites, Rooms, Direct messages or Workspace in the sidebar to fold or unfold that section; a folded section still
 shows the room or page you have open, and Goni remembers which are folded.
@@ -205,6 +218,7 @@ ui/              React 19 + TypeScript + Tailwind 4 (shadcn-style components)
 | Keys | Action |
 |---|---|
 | ⌘N | New room |
+| ⌘⇧M | Mission Control |
 | ⌘⇧L | Toggle light/dark |
 | ⌘, | Settings |
 | ⌘. | Stop agents in this room |

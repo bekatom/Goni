@@ -1,9 +1,11 @@
 import { Hash, Monitor, Moon, Sun } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
+import { MyAvatar } from "@/components/MyAvatar";
 import { EmptyState, Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { AVATAR_TYPES, squareAvatar } from "@/lib/avatarImage";
 import type { ThemePreference } from "@/lib/theme";
 import type { Settings } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -37,7 +39,8 @@ export function SettingsPage() {
   return (
     <Page title="Settings">
       <div className="max-w-xl px-5 py-6">
-        <h2 className="text-[13px] font-semibold">Appearance</h2>
+        <AvatarSetting />
+        <h2 className="mt-8 text-[13px] font-semibold">Appearance</h2>
         <p className="mt-0.5 text-[13px] text-muted-foreground">Light is the default.</p>
         <fieldset className="mt-3 inline-flex rounded-lg border border-border p-0.5">
           <legend className="sr-only">Theme</legend>
@@ -62,6 +65,74 @@ export function SettingsPage() {
         <HandoffSetting />
       </div>
     </Page>
+  );
+}
+
+/** My photo on my messages: picked, cropped to a square and shrunk on this computer. */
+function AvatarSetting() {
+  const avatar = useWorkspace((s) => s.myAvatar);
+  const setMyAvatar = useWorkspace((s) => s.setMyAvatar);
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function pick(file: File | undefined) {
+    if (file) void run(async () => setMyAvatar(await squareAvatar(file)));
+  }
+
+  return (
+    <section>
+      <h2 className="text-[13px] font-semibold">Your avatar</h2>
+      <p className="mt-0.5 text-[13px] text-muted-foreground">
+        Shown next to your messages. It's cropped to a square and stays on this computer; agents never see it.
+      </p>
+      <div className="mt-3 flex items-center gap-4">
+        <MyAvatar size="lg" />
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => input.current?.click()}>
+            {avatar ? "Change photo" : "Upload photo"}
+          </Button>
+          {avatar && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => setMyAvatar(null))}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+        <input
+          ref={input}
+          type="file"
+          accept={AVATAR_TYPES.join(",")}
+          className="hidden"
+          aria-label="Avatar image"
+          onChange={(e) => {
+            pick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="mt-2 text-[12px] text-destructive">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

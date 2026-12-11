@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDay, isSameDay } from "./format";
+import { formatDay, formatElapsed, isSameDay } from "./format";
 
 describe("formatDay", () => {
   const now = new Date(2026, 11, 8, 15, 0).getTime();
@@ -21,5 +21,15 @@ describe("formatDay", () => {
     expect(isSameDay(new Date(2026, 11, 7, 23, 59).getTime(), new Date(2026, 11, 8, 0, 1).getTime())).toBe(
       false,
     );
+  });
+});
+
+describe("formatElapsed", () => {
+  it("says minutes, then hours and minutes", () => {
+    expect(formatElapsed(-5)).toBe("under a minute");
+    expect(formatElapsed(59_000)).toBe("under a minute");
+    expect(formatElapsed(3 * 60_000 + 30_000)).toBe("3 min");
+    expect(formatElapsed(60 * 60_000)).toBe("1 h");
+    expect(formatElapsed(65 * 60_000)).toBe("1 h 5 min");
   });
 });

@@ -15,6 +15,7 @@ import { CharacterCount, charCount } from "@/components/MarkdownEditor";
 import { describeWhen, taskPreview } from "@/components/SchedulePage";
 import type {
   Account,
+  ActiveRun,
   Agent,
   Artifact,
   Attachment,
@@ -33,6 +34,16 @@ import { useSchedules } from "@/state/schedules";
 import { useWorkspace } from "@/state/workspace";
 
 // Mermaid needs a real browser to lay out; the tests only check what Goni does with its SVG.
+// jsdom has no canvas: the cropped avatar is a fixed tiny PNG.
+const TINY_PNG = "data:image/png;base64,iVBORw0KGgo=";
+vi.mock("@/lib/avatarImage", async (actual) => ({
+  ...(await actual<typeof import("@/lib/avatarImage")>()),
+  squareAvatar: vi.fn(async (file: File) => {
+    if (file.type === "image/svg+xml") throw new Error("Pick a PNG, JPEG, WebP or GIF image.");
+    return TINY_PNG;
+  }),
+}));
+
 vi.mock("mermaid", () => ({
   default: {
     initialize: vi.fn(),
@@ -53,6 +64,9 @@ type Backend = {
   codexAdapter: boolean;
   maxHandoffs: number;
   autoApprove: boolean;
+  myAvatar: string | null;
+  /** Failed replies Mission Control lists (dismissed ones are removed). */
+  failures: Message[];
   memories: Memory[];
   limited: string[];
   calls: { cmd: string; args: Record<string, unknown> }[];
@@ -97,6 +111,8 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     codexAdapter: true,
     maxHandoffs: 6,
     autoApprove: false,
+    myAvatar: null,
+    failures: [],
     memories: [],
     limited: [],
     calls: [],
@@ -433,6 +449,16 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
         }
         case "start_login":
           return null;
+        case "list_failed_replies":
+          return structuredClone(db.failures);
+        case "dismiss_failure":
+          db.failures = db.failures.filter((m) => m.id !== a.id);
+          return null;
+        case "get_my_avatar":
+          return db.myAvatar;
+        case "set_my_avatar":
+          db.myAvatar = (a.avatar as string | null) ?? null;
+          return db.myAvatar;
         case "get_settings":
           return { maxHandoffs: db.maxHandoffs, autoApproveMemories: db.autoApprove };
         case "save_settings": {
@@ -734,14 +760,16 @@ describe("agents in rooms", () => {
     await waitFor(() => expect(useWorkspace.getState().agents).toHaveLength(2));
     const composer = await createRoom(user, "general", ["reviewer"]);
 
-    // Agents in the room come first; the others say a mention invites them.
+    // Only the room's agents are offered.
     await user.type(composer, "hey @");
     const all = within(await screen.findByRole("listbox", { name: "Agents" })).getAllByRole("option");
     expect(all.map((o) => o.textContent)).toEqual([
       "@allThe agent in this room",
       "@reviewerClaudeClaude Max — work",
-      "@claudeInvites to room",
     ]);
+    await user.type(composer, "cl");
+    expect(screen.queryByRole("listbox", { name: "Agents" })).toBeNull();
+    await user.keyboard("{Backspace}{Backspace}");
     await user.type(composer, "re");
     const listbox = await screen.findByRole("listbox", { name: "Agents" });
     const options = within(listbox).getAllByRole("option");
@@ -1540,8 +1568,258 @@ describe("shared memory", () => {
   });
 });
 
+describe("my avatar", () => {
+  it("uploads a photo in Settings, shows it on my messages and removes it", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup({ applyAccept: false });
+    const { container } = render(<App />);
+    useApp.setState({ view: "settings" });
+    await user.click(await screen.findByRole("button", { name: "Upload photo" }));
+    await user.upload(
+      screen.getByLabelText("Avatar image"),
+      new File(["x"], "me.png", { type: "image/png" }),
+    );
+    await waitFor(() => expect(db.myAvatar).toBe(TINY_PNG));
+    expect(container.querySelector(`img[src="${TINY_PNG}"]`)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change photo" })).toBeDefined();
+
+    // A type Goni can't use is refused with a reason, and the photo stays.
+    await user.upload(
+      screen.getByLabelText("Avatar image"),
+      new File(["<svg/>"], "x.svg", { type: "image/svg+xml" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toMatch(/PNG, JPEG, WebP or GIF/);
+    expect(db.myAvatar).toBe(TINY_PNG);
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(db.myAvatar).toBeNull());
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("button", { name: "Upload photo" })).toBeDefined();
+  });
+
+  it("is loaded at start and shown next to my messages", async () => {
+    const db = mockBackend();
+    db.myAvatar = TINY_PNG;
+    const user = userEvent.setup();
+    render(<App />);
+    await createRoom(user, "general");
+    await user.type(screen.getByRole("textbox", { name: /message/i }), "hello{Enter}");
+    const mine = await screen.findByRole("article", { name: "You" });
+    expect(mine.querySelector(`img[src="${TINY_PNG}"]`)).not.toBeNull();
+  });
+});
+
+describe("mission control", () => {
+  const roomFor = (id: string, name: string): Room => ({
+    id,
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+    agentIds: ["a1", "a2"],
+    archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
+  });
+  const reply = (id: string, roomId: string, agentId: string, extra: Partial<Message> = {}): Message => ({
+    id,
+    roomId,
+    author: { kind: "agent", id: agentId },
+    body: "",
+    createdAt: Date.now(),
+    status: "streaming",
+    steps: [],
+    error: null,
+    hops: 0,
+    errorAction: null,
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    attachments: [],
+    scheduleId: null,
+    scheduleTitle: null,
+    pinnedAt: null,
+    effort: null,
+    artifacts: [],
+    ...extra,
+  });
+  const run = (
+    messageId: string,
+    agentId: string,
+    roomId: string,
+    extra: Partial<ActiveRun> = {},
+  ): ActiveRun => ({
+    messageId,
+    agentId,
+    roomId,
+    threadId: null,
+    startedAt: Date.now() - 3 * 60_000,
+    hops: 0,
+    ...extra,
+  });
+
+  it("opens from the sidebar, the palette and ⌘⇧M, and says when nothing needs me", async () => {
+    mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Mission Control" }));
+    expect(await screen.findByRole("heading", { name: "Mission Control" })).toBeTruthy();
+    expect(screen.getByText("Nothing needs you.")).toBeTruthy();
+    expect(screen.getByText("No agent is working right now.")).toBeTruthy();
+
+    act(() => useApp.setState({ view: "settings" }));
+    fireEvent.keyDown(window, { key: "m", code: "KeyM", metaKey: true, ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole("heading", { name: "Mission Control" })).toBeTruthy();
+
+    act(() => useApp.setState({ view: "settings" }));
+    await user.click(await screen.findByRole("button", { name: /Search/ }));
+    await user.type(await screen.findByRole("combobox", { name: /Search messages/ }), "mission");
+    await user.click(await screen.findByRole("option", { name: /Open Mission Control/ }));
+    expect(await screen.findByRole("heading", { name: "Mission Control" })).toBeTruthy();
+  });
+
+  it("lists what needs me across rooms and settles it there", async () => {
+    const room = roomFor("r-dev", "dev");
+    const db = mockBackend({
+      rooms: [room],
+      accounts: [account],
+      agents: [agent("a1", "claude"), { ...agent("a2", "reviewer"), fallbackAccountId: "acc-2" }],
+      limited: [account.id],
+      memories: [memory("s1", "Lives in Tbilisi", { status: "suggested", sourceAgentId: "a1" })],
+      failures: [
+        reply("id-f1", room.id, "a1", {
+          status: "failed",
+          error: "the agent process exited",
+          errorAction: "retry",
+        }),
+      ],
+      schedules: [
+        {
+          id: "job-1",
+          agentId: "a1",
+          roomId: room.id,
+          title: "Morning brief",
+          task: "Summarise",
+          when: { repeat: "daily", time: "09:00", date: null, weekday: null },
+          enabled: true,
+          nextRunAt: null,
+          lastRunAt: Date.now(),
+          lastError: "The room is archived",
+          createdAt: 1,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+
+    // A permission request from a running reply, answered right here.
+    await act(() => emit("runs-changed", { active: [run("id-r1", "a2", room.id)] }));
+    await act(() =>
+      emit("permission-requested", {
+        id: "p1",
+        messageId: "id-r1",
+        roomId: room.id,
+        title: "Run `npm test`",
+        options: [{ id: "yes", name: "Allow", kind: "allow_once" }],
+      }),
+    );
+    const ask = await within(needs).findByRole("listitem", { name: "@reviewer asks for permission" });
+    expect(ask.textContent).toContain("in #dev");
+    await user.click(within(ask).getByRole("button", { name: "Allow" }));
+    expect(db.calls.find((c) => c.cmd === "respond_permission")?.args).toEqual({
+      permissionId: "p1",
+      optionId: "yes",
+    });
+
+    // The failed reply, with Try again and Dismiss.
+    const failure = await within(needs).findByRole("listitem", { name: "@claude's reply failed" });
+    expect(within(failure).getByText("the agent process exited")).toBeTruthy();
+    expect(within(failure).getByRole("button", { name: "Try again" })).toBeTruthy();
+
+    // claude's account is at its limit and claude has no fallback; reviewer has one, so isn't listed.
+    const limit = await within(needs).findByRole("listitem", {
+      name: "Claude Max — work is at its usage limit",
+    });
+    expect(limit.textContent).toContain("@claude has no fallback");
+    expect(within(limit).getByRole("button", { name: "Choose a fallback for @claude" })).toBeTruthy();
+    expect(within(limit).queryByRole("button", { name: /@reviewer/ })).toBeNull();
+
+    const job = within(needs).getByRole("listitem", { name: "Scheduled job Morning brief could not start" });
+    expect(job.textContent).toContain("The room is archived");
+    expect(await within(needs).findByRole("listitem", { name: "Memory suggestions to review" })).toBeTruthy();
+
+    await user.click(within(failure).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(within(needs).queryByRole("listitem", { name: "@claude's reply failed" })).toBeNull(),
+    );
+    expect(db.failures).toEqual([]);
+    expect(db.calls.find((c) => c.cmd === "dismiss_failure")?.args).toEqual({ id: "id-f1" });
+
+    await user.click(within(needs).getByRole("button", { name: "Review" }));
+    expect(useApp.getState().view).toBe("memory");
+  });
+
+  it("shows each running reply live, with its step, time and Stop", async () => {
+    const dev = roomFor("r-dev", "dev");
+    const db = mockBackend({
+      rooms: [dev],
+      accounts: [account],
+      agents: [agent("a1", "claude"), agent("a2", "reviewer")],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => useApp.setState({ view: "mission" }));
+    const live = await screen.findByRole("region", { name: "Live now" });
+
+    await act(() =>
+      emit("runs-changed", {
+        active: [run("id-r1", "a1", dev.id), run("id-r2", "a2", dev.id, { threadId: "id-root", hops: 2 })],
+      }),
+    );
+    const claude = await within(live).findByRole("listitem", { name: "@claude working" });
+    expect(claude.textContent).toContain("in #dev");
+    expect(claude.textContent).toContain("3 min");
+    expect(claude.textContent).toContain("Thinking…");
+    const reviewer = within(live).getByRole("listitem", { name: "@reviewer working" });
+    expect(reviewer.textContent).toContain("in a thread in #dev");
+    expect(reviewer.textContent).toContain("Hand-off 2");
+
+    await act(() =>
+      emit(
+        "message-changed",
+        reply("id-r1", dev.id, "a1", {
+          body: "Checking",
+          steps: [{ id: "t1", title: "npm test", kind: "execute", status: "inProgress" }],
+        }),
+      ),
+    );
+    expect(await within(claude).findByText("npm test")).toBeTruthy();
+
+    await user.click(within(claude).getByRole("button", { name: "Stop @claude" }));
+    expect(db.calls.filter((c) => c.cmd === "stop_message").map((c) => c.args)).toEqual([
+      { messageId: "id-r1" },
+    ]);
+    await user.click(within(live).getByRole("button", { name: "Stop all" }));
+    expect(db.calls.filter((c) => c.cmd === "stop_message")).toHaveLength(3);
+
+    await act(() => emit("runs-changed", { active: [] }));
+    expect(await within(live).findByText("No agent is working right now.")).toBeTruthy();
+  });
+});
+
 describe("agent status", () => {
-  const run = (agentId: string, messageId: string, roomId = "r1") => ({ agentId, messageId, roomId });
+  const run = (agentId: string, messageId: string, roomId = "r1"): ActiveRun => ({
+    agentId,
+    messageId,
+    roomId,
+    threadId: null,
+    startedAt: 0,
+    hops: 0,
+  });
   const ask = (messageId: string): PermissionRequest => ({
     id: `p-${messageId}`,
     messageId,
@@ -1744,7 +2022,7 @@ describe("avatars and tools", () => {
     });
 
     useApp.setState({ view: "room" });
-    const composer = await createRoom(user, "general");
+    const composer = await createRoom(user, "general", ["claude"]);
     await user.type(composer, "@cl");
     const option = await screen.findByRole("option", { name: /@claude/ });
     expect(within(option).getByText("🦊")).toBeTruthy();

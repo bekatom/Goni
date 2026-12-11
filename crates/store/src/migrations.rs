@@ -212,6 +212,11 @@ const STEPS: &[&str] = &[
     ALTER TABLE rooms ADD COLUMN working_dir TEXT;",
     // 17: the agent that answers my messages in a room that mention no one.
     "ALTER TABLE rooms ADD COLUMN default_agent_id TEXT;",
+    // 18: Mission Control. When I dismissed a failed reply from "Needs you", and indexes for
+    // the failed replies still to show and for each agent's latest messages.
+    "ALTER TABLE messages ADD COLUMN dismissed_at INTEGER;
+    CREATE INDEX messages_failed ON messages (id) WHERE status = 'failed' AND dismissed_at IS NULL;
+    CREATE INDEX messages_by_agent ON messages (author_id, id) WHERE author_kind = 'agent';",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

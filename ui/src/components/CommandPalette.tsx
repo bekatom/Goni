@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Moon,
   Plus,
+  Radar,
   Search,
   Settings,
   Square,
@@ -151,6 +152,15 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: "new agent create",
         icon: <Plus />,
         run: close(() => app.requestAgents({ kind: "new" })),
+      },
+      {
+        id: "mission",
+        group: "Actions",
+        label: "Open Mission Control",
+        text: "mission control dashboard running working failed permissions needs",
+        hint: `${mod}⇧M`,
+        icon: <Radar />,
+        run: close(() => app.setView("mission")),
       },
       {
         id: "files",

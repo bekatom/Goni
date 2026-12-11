@@ -84,6 +84,8 @@ pub struct JobTask {
 
 struct ActiveRunState {
     message_id: Option<String>,
+    /// When the reply in `message_id` was started.
+    started_at: goni_core::TimestampMs,
     /// Scheduled jobs waiting for this slot; each run takes the first.
     jobs: VecDeque<JobTask>,
     /// Hand-offs that led to this run (0 when I started it).
@@ -110,6 +112,8 @@ impl Runs {
                             agent_id: agent_id.clone(),
                             room_id: conv.room_id.clone(),
                             thread_id: conv.thread_id.clone(),
+                            started_at: run.started_at,
+                            hops: run.hops,
                         })
                     })
                     .collect()
@@ -137,7 +141,15 @@ impl Runs {
         }
         inner.active.insert(
             key,
-            ActiveRunState { message_id: None, jobs, hops, again: None, artifacts: Vec::new(), artifact_writes: 0 },
+            ActiveRunState {
+                message_id: None,
+                started_at: goni_store::now_ms(),
+                jobs,
+                hops,
+                again: None,
+                artifacts: Vec::new(),
+                artifact_writes: 0,
+            },
         );
         true
     }
@@ -159,6 +171,7 @@ impl Runs {
             && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), conv.clone()))
         {
             run.message_id = Some(message_id.to_owned());
+            run.started_at = goni_store::now_ms();
         }
     }
 

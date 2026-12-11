@@ -76,6 +76,11 @@ pub struct ActiveRun {
     pub room_id: String,
     /// Set when the run is in a thread.
     pub thread_id: Option<String>,
+    /// When the agent started writing this reply.
+    #[specta(type = specta_typescript::Number)]
+    pub started_at: goni_core::TimestampMs,
+    /// Hand-offs that led to this run (0 when I started it).
+    pub hops: u32,
 }
 
 /// A room changed outside my own edits (an agent was invited by a mention or a schedule).

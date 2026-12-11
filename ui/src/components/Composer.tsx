@@ -99,7 +99,7 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
 
   // A DM goes to its agent alone, so there is no one to @mention.
   const mention = dismissed || dmAgentName ? null : mentionAt(value, caret);
-  // Agents in the room come first; mentioning one that is not invites it.
+  // Only the room's agents are offered (typing another's name still invites it).
   const members = useApp((s) => s.rooms.find((r) => r.id === roomId)?.agentIds);
   const isMember = (agent: Agent) => members?.includes(agent.id) ?? true;
   // @all first, when the room has agents: it mentions every one of them.
@@ -109,13 +109,14 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
     ? [
         ...(offerAll ? [{ name: MENTION_ALL, agent: null }] : []),
         ...agents
-          .filter((a) => a.name.startsWith(mention.query))
-          .sort((a, b) => Number(isMember(b)) - Number(isMember(a)))
+          .filter((a) => isMember(a) && a.name.startsWith(mention.query))
           .slice(0, MAX_SUGGESTIONS)
           .map((agent) => ({ name: agent.name, agent })),
       ]
     : [];
-  const showSuggestions = mention !== null && (suggestions.length > 0 || agents.length === 0);
+  // With no one to offer, an empty list says why, but only right after "@".
+  const showSuggestions =
+    mention !== null && (suggestions.length > 0 || (memberCount === 0 && mention.query === ""));
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refocus whenever the room or thread changes.
   useEffect(() => {
@@ -269,7 +270,9 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
         >
           {suggestions.length === 0 ? (
             <p className="px-2 py-1.5 text-[13px] text-muted-foreground">
-              No agents yet. Create one in Agents.
+              {agents.length === 0
+                ? "No agents yet. Create one in Agents."
+                : "No agents in this room yet. Invite them from the room header."}
             </p>
           ) : (
             suggestions.map(({ name, agent }, i) => (
@@ -293,13 +296,7 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
                     <AgentAvatar agent={agent} size="sm" />
                     <span className="font-medium">@{agent.name}</span>
                     <AgentStatusDot agentId={agent.id} />
-                    {isMember(agent) ? (
-                      <AgentDetails agent={agent} />
-                    ) : (
-                      <span className="ml-auto truncate text-[12px] text-muted-foreground">
-                        Invites to room
-                      </span>
-                    )}
+                    <AgentDetails agent={agent} />
                   </>
                 ) : (
                   <>

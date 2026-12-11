@@ -63,6 +63,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::stop_room,
             commands::get_settings,
             commands::save_settings,
+            commands::get_my_avatar,
+            commands::set_my_avatar,
+            commands::list_failed_replies,
+            commands::dismiss_failure,
+            commands::agent_activity,
             accounts::list_accounts,
             accounts::account_status,
             accounts::create_account,
@@ -192,5 +197,27 @@ mod tests {
     #[test]
     fn export_bindings() {
         super::export_bindings(&super::specta_builder()).unwrap();
+    }
+
+    /// A command missing from build.rs or the capability is refused at run time as
+    /// "not allowed. Command not found", which no other test sees.
+    #[test]
+    fn every_command_is_allowed() {
+        let source = include_str!("lib.rs");
+        let build = include_str!("../build.rs");
+        let capability = include_str!("../capabilities/default.json");
+        // The `module::command,` lines of `collect_commands![…]` in specta_builder().
+        let start = source.find("collect_commands![").unwrap();
+        let end = start + source[start..].find(']').unwrap();
+        let commands: Vec<&str> = source[start..end]
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix(',')?.split_once("::").map(|(_, name)| name))
+            .collect();
+        assert!(commands.len() > 50, "found only {} commands", commands.len());
+        for command in commands {
+            assert!(build.contains(&format!("\"{command}\"")), "{command} is missing from build.rs COMMANDS");
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            assert!(capability.contains(&permission), "{permission} is missing from capabilities/default.json");
+        }
     }
 }

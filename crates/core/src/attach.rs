@@ -243,9 +243,65 @@ pub fn agent_color(value: &str) -> Result<Option<String>, ValidationError> {
     Ok(Some(color.to_owned()))
 }
 
+/// Largest photo I can use as my avatar, after the app shrinks it.
+pub const MY_AVATAR_MAX_BYTES: usize = 256 * 1024;
+
+/// My avatar: a PNG, JPEG or WebP image as a `data:` URL, at most [`MY_AVATAR_MAX_BYTES`].
+/// The bytes must really be that kind of image; the URL is returned in one standard form.
+pub fn my_avatar(data_url: &str) -> Result<String, ValidationError> {
+    const FIELD: &str = "Avatar";
+    let bad = |reason| ValidationError::Format { field: FIELD, reason };
+    let rest = data_url.trim().strip_prefix("data:").ok_or(bad("must be an image"))?;
+    let (mime, data) = rest.split_once(";base64,").ok_or(bad("must be an image"))?;
+    let mime = mime.to_ascii_lowercase();
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+        return Err(bad("must be a PNG, JPEG or WebP image"));
+    }
+    // Base64 is 4 characters per 3 bytes: refuse a huge string before decoding it.
+    if data.len() > MY_AVATAR_MAX_BYTES / 3 * 4 + 8 {
+        return Err(bad("must be at most 256 KB"));
+    }
+    let bytes = base64_decode(data).ok_or(bad("must be an image"))?;
+    if bytes.is_empty() {
+        return Err(ValidationError::Empty { field: FIELD });
+    }
+    if bytes.len() > MY_AVATAR_MAX_BYTES {
+        return Err(bad("must be at most 256 KB"));
+    }
+    let real = match mime.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        _ => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+    };
+    if !real {
+        return Err(bad("is not the image it claims to be"));
+    }
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn my_avatar_is_a_real_small_image() {
+        let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"rest"].concat();
+        let url = format!("data:image/png;base64,{}", base64_encode(&png));
+        assert_eq!(my_avatar(&url).unwrap(), url);
+        assert_eq!(my_avatar(&format!(" data:IMAGE/PNG;base64,{} ", base64_encode(&png))).unwrap(), url);
+        let jpeg = format!("data:image/jpeg;base64,{}", base64_encode(&[0xff, 0xd8, 0xff, 0xe0]));
+        assert!(my_avatar(&jpeg).is_ok());
+        let webp = format!("data:image/webp;base64,{}", base64_encode(b"RIFF\0\0\0\0WEBPVP8 "));
+        assert!(my_avatar(&webp).is_ok());
+        // Wrong type, lying bytes, not base64, empty and too big are refused.
+        assert!(my_avatar(&format!("data:image/svg+xml;base64,{}", base64_encode(b"<svg/>"))).is_err());
+        assert!(my_avatar(&format!("data:image/png;base64,{}", base64_encode(b"<html>"))).is_err());
+        assert!(my_avatar("data:image/png;base64,***").is_err());
+        assert!(my_avatar("data:image/png;base64,").is_err());
+        assert!(my_avatar("https://example.com/me.png").is_err());
+        let big = [png.clone(), vec![0; MY_AVATAR_MAX_BYTES]].concat();
+        assert!(my_avatar(&format!("data:image/png;base64,{}", base64_encode(&big))).is_err());
+    }
 
     #[test]
     fn base64_round_trips() {

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goni_core::{
-    Account, Agent, AgentTools, Attachment, Author, Message, MessageStatus, Provider, Repeat, Room, Schedule,
-    SearchHit, SentFile, Settings, TimestampMs, ToolStep, ValidationError, When,
+    Account, Agent, AgentActivity, AgentTools, Attachment, Author, Message, MessageStatus, Provider, Repeat, Room,
+    Schedule, SearchHit, SentFile, Settings, TimestampMs, ToolStep, ValidationError, When,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -653,6 +653,64 @@ impl Store {
         self.get_message(id)
     }
 
+    /// Failed agent replies since `since` for Mission Control, newest first, at most 100. Left out:
+    /// ones I dismissed, ones in archived rooms, and ones the same agent has since answered in
+    /// the same conversation. Trying one again replaces it with a new reply.
+    pub fn list_failed_replies(&self, since: TimestampMs) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             JOIN rooms r ON r.id = m.room_id
+             WHERE m.status = 'failed' AND m.dismissed_at IS NULL AND m.author_kind = 'agent'
+               AND m.created_at >= ?1 AND r.archived_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM messages later
+                               WHERE later.author_kind = 'agent' AND later.author_id = m.author_id
+                                 AND later.id > m.id AND later.status = 'complete'
+                                 AND later.room_id = m.room_id AND later.thread_id IS m.thread_id)
+             ORDER BY m.id DESC LIMIT 100"
+        ))?;
+        let rows = stmt.query_map([since], message_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hides a failed agent reply from Mission Control. The message itself stays in its room.
+    pub fn dismiss_failure(&self, id: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE messages SET dismissed_at = COALESCE(dismissed_at, ?2)
+             WHERE id = ?1 AND status = 'failed' AND author_kind = 'agent'",
+            params![id, now_ms()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("Failed reply"));
+        }
+        Ok(())
+    }
+
+    /// Every agent's latest message (time, room, thread) and how many replies and posts it
+    /// finished since `since`, in name order.
+    pub fn agent_activity(&self, since: TimestampMs) -> Result<Vec<AgentActivity>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT a.id, l.created_at, l.room_id, l.thread_id,
+                    (SELECT COUNT(*) FROM messages c
+                     WHERE c.author_kind = 'agent' AND c.author_id = a.id
+                       AND c.status = 'complete' AND c.created_at >= ?1)
+             FROM agents a
+             LEFT JOIN messages l ON l.id = (SELECT x.id FROM messages x
+                                             WHERE x.author_kind = 'agent' AND x.author_id = a.id
+                                             ORDER BY x.id DESC LIMIT 1)
+             ORDER BY a.name",
+        )?;
+        let rows = stmt.query_map([since], |row| {
+            Ok(AgentActivity {
+                agent_id: row.get(0)?,
+                last_active_at: row.get(1)?,
+                last_room_id: row.get(2)?,
+                last_thread_id: row.get(3)?,
+                replies_today: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Marks messages left streaming by a previous run of the app as cancelled.
     pub fn recover_interrupted(&self) -> Result<usize> {
         Ok(self.conn.execute(
@@ -742,6 +800,23 @@ impl Store {
         self.set_setting("auto_approve_memories", if settings.auto_approve_memories { "1" } else { "0" })?;
         tx.commit()?;
         self.settings()
+    }
+
+    /// My avatar as a `data:` URL, or `None` when I have not set one.
+    pub fn my_avatar(&self) -> Result<Option<String>> {
+        // A value that no longer passes the check is treated as no avatar.
+        Ok(self.setting("my_avatar")?.and_then(|v| goni_core::my_avatar(&v).ok()))
+    }
+
+    /// Sets my avatar from a `data:` URL, or removes it with `None`.
+    pub fn set_my_avatar(&self, avatar: Option<&str>) -> Result<Option<String>> {
+        match avatar {
+            Some(url) => self.set_setting("my_avatar", &goni_core::my_avatar(url)?)?,
+            None => {
+                self.conn.execute("DELETE FROM settings WHERE key = 'my_avatar'", [])?;
+            }
+        }
+        self.my_avatar()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1779,6 +1854,89 @@ mod tests {
         assert_eq!((saved.max_handoffs, saved.auto_approve_memories), (3, true));
         assert!(store.save_settings(&Settings { max_handoffs: 99, auto_approve_memories: false }).is_err());
         assert_eq!(store.settings().unwrap(), saved);
+    }
+
+    #[test]
+    fn failed_replies_until_dismissed_answered_or_archived() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, claude) = account_and_agent(&store);
+        let reviewer = store.create_agent(&AgentInput::new("reviewer", &account.id, "", "/tmp/w")).unwrap();
+        let room = store.create_room("dev", "").unwrap();
+        let fail = |agent: &str, thread: Option<&str>| {
+            let m = store.start_agent_message(&room.id, agent, thread).unwrap();
+            store.finish_agent_message(&m.id, MessageStatus::Failed, Some("Usage limit")).unwrap()
+        };
+        let ids = |list: Vec<Message>| list.into_iter().map(|m| m.id).collect::<Vec<_>>();
+
+        let old = fail(&claude.id, None);
+        let root = store.post_message(&room.id, &Author::Me, "look", None).unwrap();
+        let in_thread = fail(&reviewer.id, Some(&root.id));
+        let mine = store.post_message(&room.id, &Author::Me, "hi", None).unwrap();
+        assert_eq!(ids(store.list_failed_replies(0).unwrap()), vec![in_thread.id.clone(), old.id.clone()]);
+        // Only newer than `since`; only agents' failed replies can be dismissed.
+        assert!(store.list_failed_replies(now_ms() + 1).unwrap().is_empty());
+        assert!(matches!(store.dismiss_failure(&mine.id), Err(StoreError::NotFound(_))));
+
+        // A later reply by the same agent in the timeline answers the timeline failure only.
+        let ok = store.start_agent_message(&room.id, &claude.id, None).unwrap();
+        store.finish_agent_message(&ok.id, MessageStatus::Complete, None).unwrap();
+        assert_eq!(ids(store.list_failed_replies(0).unwrap()), vec![in_thread.id.clone()]);
+
+        store.dismiss_failure(&in_thread.id).unwrap();
+        store.dismiss_failure(&in_thread.id).unwrap();
+        assert!(store.list_failed_replies(0).unwrap().is_empty());
+        assert_eq!(store.get_message(&in_thread.id).unwrap().status, MessageStatus::Failed);
+
+        let again = fail(&reviewer.id, None);
+        assert_eq!(ids(store.list_failed_replies(0).unwrap()), vec![again.id]);
+        store.set_archived(&room.id, true).unwrap();
+        assert!(store.list_failed_replies(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_activity_is_the_latest_message_and_todays_replies() {
+        let store = Store::open_in_memory().unwrap();
+        let (account, claude) = account_and_agent(&store);
+        let idle = store.create_agent(&AgentInput::new("idle", &account.id, "", "/tmp/w")).unwrap();
+        let room = store.create_room("dev", "").unwrap();
+        let root = store.post_message(&room.id, &Author::Me, "look", None).unwrap();
+        for status in [MessageStatus::Complete, MessageStatus::Complete, MessageStatus::Failed] {
+            let m = store.start_agent_message(&room.id, &claude.id, None).unwrap();
+            store.finish_agent_message(&m.id, status, None).unwrap();
+        }
+        let latest = store.start_agent_message(&room.id, &claude.id, Some(&root.id)).unwrap();
+
+        let activity = store.agent_activity(0).unwrap();
+        let by_id = |id: &str| activity.iter().find(|a| a.agent_id == id).unwrap().clone();
+        let active = by_id(&claude.id);
+        assert_eq!(active.last_active_at, Some(latest.created_at));
+        assert_eq!(active.last_room_id.as_deref(), Some(room.id.as_str()));
+        assert_eq!(active.last_thread_id.as_deref(), Some(root.id.as_str()));
+        assert_eq!(active.replies_today, 2);
+        assert_eq!(
+            by_id(&idle.id),
+            AgentActivity {
+                agent_id: idle.id.clone(),
+                last_active_at: None,
+                last_room_id: None,
+                last_thread_id: None,
+                replies_today: 0
+            }
+        );
+        assert_eq!(store.agent_activity(now_ms() + 1).unwrap().iter().map(|a| a.replies_today).sum::<u32>(), 0);
+    }
+
+    #[test]
+    fn my_avatar_is_set_and_removed() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.my_avatar().unwrap(), None);
+        let png = goni_core::base64_encode(b"\x89PNG\r\n\x1a\nrest");
+        let url = format!("data:image/png;base64,{png}");
+        assert_eq!(store.set_my_avatar(Some(&url)).unwrap().as_deref(), Some(url.as_str()));
+        assert!(store.set_my_avatar(Some("data:text/html;base64,PGh0bWw+")).is_err());
+        assert_eq!(store.my_avatar().unwrap().as_deref(), Some(url.as_str()));
+        assert_eq!(store.set_my_avatar(None).unwrap(), None);
+        assert_eq!(store.my_avatar().unwrap(), None);
     }
 
     #[test]

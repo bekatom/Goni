@@ -1,7 +1,7 @@
 //! Typed commands for rooms, messages and runs. Each command is also listed in `build.rs` and
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
-use goni_core::{Author, Message, MessageStatus, PermissionRequest, Room, SearchHit, Settings};
+use goni_core::{AgentActivity, Author, Message, MessageStatus, PermissionRequest, Room, SearchHit, Settings};
 use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -343,6 +343,46 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, Comman
 #[specta::specta]
 pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, CommandError> {
     with_store(&state.store, move |s| s.save_settings(&settings)).await
+}
+
+/// Failed agent replies from the last 7 days that still need me, for Mission Control.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_failed_replies(state: State<'_, AppState>) -> Result<Vec<Message>, CommandError> {
+    let since = goni_store::now_ms() - goni_core::FAILURES_SHOWN_MS;
+    with_store(&state.store, move |s| s.list_failed_replies(since)).await
+}
+
+/// Hides a failed reply from Mission Control; the message stays in its room.
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_failure(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    with_store(&state.store, move |s| s.dismiss_failure(&id)).await
+}
+
+/// Each agent's latest message and its finished replies since `since` (my local midnight, in
+/// milliseconds; a number, since JavaScript has no 64-bit integers).
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_activity(state: State<'_, AppState>, since: f64) -> Result<Vec<AgentActivity>, CommandError> {
+    // `as` saturates, and NaN becomes 0.
+    let since = since as goni_core::TimestampMs;
+    with_store(&state.store, move |s| s.agent_activity(since)).await
+}
+
+/// My avatar as a `data:` URL, or `None`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_my_avatar(state: State<'_, AppState>) -> Result<Option<String>, CommandError> {
+    with_store(&state.store, |s| s.my_avatar()).await
+}
+
+/// Sets my avatar (a small PNG, JPEG or WebP `data:` URL) or removes it with `None`.
+/// It stays in Goni's database and is never sent to agents.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_my_avatar(state: State<'_, AppState>, avatar: Option<String>) -> Result<Option<String>, CommandError> {
+    with_store(&state.store, move |s| s.set_my_avatar(avatar.as_deref())).await
 }
 
 #[cfg(test)]

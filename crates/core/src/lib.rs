@@ -474,6 +474,23 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// What one agent has been doing, for Mission Control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivity {
+    pub agent_id: String,
+    /// When it last started a reply or a post, and where; `None` if it never has.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_active_at: Option<TimestampMs>,
+    pub last_room_id: Option<String>,
+    pub last_thread_id: Option<String>,
+    /// Replies and posts it finished since the time asked about (my local midnight).
+    pub replies_today: u32,
+}
+
+/// How long a failed reply stays in Mission Control's "Needs you".
+pub const FAILURES_SHOWN_MS: TimestampMs = 7 * 24 * 60 * 60 * 1000;
+
 pub const SEARCH_MARK_START: char = '\u{E000}';
 pub const SEARCH_MARK_END: char = '\u{E001}';
 

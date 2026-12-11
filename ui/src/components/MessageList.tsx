@@ -18,6 +18,7 @@ import { MessageAttachments } from "@/components/Attachments";
 import { ArtifactCards } from "@/components/artifacts/ArtifactCard";
 import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
+import { MyAvatar } from "@/components/MyAvatar";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { effortName } from "@/lib/effort";
@@ -254,12 +255,7 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
         <div className="w-8 shrink-0">
           {showHeader ? (
             isMe ? (
-              <div
-                className="flex size-8 items-center justify-center rounded-lg bg-primary text-[13px] font-semibold text-primary-foreground"
-                aria-hidden
-              >
-                Y
-              </div>
+              <MyAvatar />
             ) : (
               <AgentAvatar agent={author} />
             )
