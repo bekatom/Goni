@@ -12,7 +12,7 @@ type Install = { lines: string[]; running: boolean; error: string | null };
 /** An account's models and effort levels, as its adapter lists them. */
 export type Models = { list: ModelChoice[]; efforts: ModelChoice[]; loading: boolean; error: string | null };
 
-export const PROVIDERS: Provider[] = ["claude", "codex", "gemini"];
+export const PROVIDERS: Provider[] = ["claude", "codex", "gemini", "grok"];
 
 /** Where to get a Gemini API key. */
 export const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
@@ -20,6 +20,7 @@ export const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
 /** What I call each provider: the subscription, not the tool behind it. */
 export function providerName(provider: Provider): string {
   if (provider === "codex") return "ChatGPT";
+  if (provider === "grok") return "Grok";
   return provider === "gemini" ? "Gemini" : "Claude";
 }
 
@@ -72,7 +73,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   statuses: {},
   logins: {},
   runtime: null,
-  install: { claude: idleInstall, codex: idleInstall, gemini: idleInstall },
+  install: { claude: idleInstall, codex: idleInstall, gemini: idleInstall, grok: idleInstall },
   models: {},
   myAvatar: null,
 
@@ -317,6 +318,15 @@ export function findLink(lines: string[]): string | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const match = lines[i]?.match(/https:\/\/[^\s"'<>]+/);
     if (match) return match[0].replace(/[).,]+$/, "");
+  }
+  return null;
+}
+
+/** The code a device sign-in (Grok) asks to confirm in the browser, e.g. `4M3T-DCC5`. */
+export function deviceCode(lines: string[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const match = lines[i]?.match(/user_code=([A-Z0-9]{4}-[A-Z0-9]{4})|^\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*$/);
+    if (match) return match[1] ?? match[2] ?? null;
   }
   return null;
 }

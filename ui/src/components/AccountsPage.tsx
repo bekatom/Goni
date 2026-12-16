@@ -25,6 +25,7 @@ import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import {
   asksForCode,
+  deviceCode,
   findLink,
   GEMINI_KEY_URL,
   PROVIDERS,
@@ -50,8 +51,8 @@ export function AccountsPage() {
         <section>
           <h2 className="text-[13px] font-semibold">Your accounts</h2>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
-            Each account is one sign-in to a Claude or ChatGPT plan, or a Gemini API key. Agents on different
-            accounts run side by side.
+            Each account is one sign-in to a Claude, ChatGPT or Grok plan, or a Gemini API key. Agents on
+            different accounts run side by side.
           </p>
           <div className="mt-3 space-y-2">
             {accounts.map((account) => (
@@ -81,11 +82,15 @@ function RuntimeCard() {
   const runtime = useWorkspace((s) => s.runtime);
   const install = useWorkspace((s) => s.install);
   const refreshRuntime = useWorkspace((s) => s.refreshRuntime);
-  const hasGemini = useWorkspace((s) => s.accounts.some((a) => a.provider === "gemini"));
+  const used = useWorkspace(useShallow((s) => s.accounts.map((a) => a.provider)));
 
   if (!runtime) return null;
-  // Gemini is optional: its adapter is listed once there is a Gemini account (or it is installed).
-  const adapters = runtime.adapters.filter((a) => a.provider !== "gemini" || a.installed || hasGemini);
+  // Gemini and Grok are optional: their adapters are listed once there is such an account (or they
+  // are installed).
+  const optional = (p: Provider) => p === "gemini" || p === "grok";
+  const adapters = runtime.adapters.filter(
+    (a) => !optional(a.provider) || a.installed || used.includes(a.provider),
+  );
   const busy = PROVIDERS.some((p) => install[p].running || install[p].lines.length > 0 || install[p].error);
   const ready = runtime.claudeCli && !runtime.nodeProblem && adapters.every((a) => a.installed);
   if (ready && !busy) {
@@ -140,7 +145,9 @@ function AdapterRequirement({ adapter, nodeProblem }: { adapter: AdapterStatus; 
         ? "Runs OpenAI Codex with your ChatGPT plan. Goni installs its own copy with npm."
         : adapter.provider === "gemini"
           ? "Google's Gemini CLI, for Gemini accounts. Goni installs its own copy with npm."
-          : "Goni installs its own copy with npm."}
+          : adapter.provider === "grok"
+            ? "xAI's Grok Build, for Grok accounts. Goni installs its own copy with npm."
+            : "Goni installs its own copy with npm."}
       <Button
         size="sm"
         className="ml-2"
@@ -414,15 +421,16 @@ function LoginPanel({ accountId, provider }: { accountId: string; provider: Prov
   const login = useWorkspace((s) => s.logins[accountId]);
   const { sendLoginInput, cancelLogin } = useWorkspace.getState();
   const setError = useApp((s) => s.setError);
-  const [code, setCode] = useState("");
+  const [pasted, setPasted] = useState("");
   if (!login) return null;
   const link = findLink(login.lines);
+  const code = provider === "grok" ? deviceCode(login.lines) : null;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     try {
-      await sendLoginInput(accountId, code);
-      setCode("");
+      await sendLoginInput(accountId, pasted);
+      setPasted("");
     } catch (error) {
       setError(errorMessage(error));
     }
@@ -431,10 +439,17 @@ function LoginPanel({ accountId, provider }: { accountId: string; provider: Prov
   return (
     <div className="mt-3 space-y-2 border-t border-border pt-3">
       <p className="text-[13px] text-muted-foreground">
-        {login.running
-          ? `Finish signing in in your browser. Choose the ${providerName(provider)} account this sign-in is for.`
-          : "Sign-in finished."}
+        {!login.running
+          ? "Sign-in finished."
+          : provider === "grok"
+            ? "Open the sign-in page, check it shows this code, and approve it with the Grok account this sign-in is for."
+            : `Finish signing in in your browser. Choose the ${providerName(provider)} account this sign-in is for.`}
       </p>
+      {login.running && code && (
+        <p className="text-[13px]">
+          Code: <span className="selectable font-mono text-[20px] font-semibold tracking-widest">{code}</span>
+        </p>
+      )}
       {login.lines.length > 0 && (
         <pre className="selectable max-h-32 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap">
           {login.lines.join("\n")}
@@ -454,14 +469,14 @@ function LoginPanel({ accountId, provider }: { accountId: string; provider: Prov
           {asksForCode(login.lines) && (
             <form onSubmit={submit} className="flex flex-1 gap-2">
               <Input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
+                value={pasted}
+                onChange={(e) => setPasted(e.target.value)}
                 placeholder="Paste the code from the browser"
                 aria-label="Sign-in code"
                 autoComplete="off"
                 spellCheck={false}
               />
-              <Button type="submit" size="sm" disabled={!code.trim()}>
+              <Button type="submit" size="sm" disabled={!pasted.trim()}>
                 Submit
               </Button>
             </form>
@@ -500,9 +515,12 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const sameProvider = accounts.filter((a) => a.provider === provider);
   const sharedTaken = sameProvider.some((a) => a.sharedConfig);
   const adapter = runtime?.adapters.find((a) => a.provider === provider);
-  // ChatGPT sign-in uses the Codex CLI that comes with its adapter.
-  const needsAdapter = provider === "codex" && adapter !== undefined && !adapter.installed;
+  // ChatGPT sign-in uses the Codex CLI that comes with its adapter; Grok signs in with its own.
+  const needsAdapter =
+    (provider === "codex" || provider === "grok") && adapter !== undefined && !adapter.installed;
   const gemini = provider === "gemini";
+  // Gemini and Grok accounts always get their own folder: no "this Mac's login".
+  const canShare = provider === "claude" || provider === "codex";
   // Gemini runs on its own adapter: suggested here, not needed to add the account.
   const suggestAdapter = gemini && adapter !== undefined && !adapter.installed;
   const defaultLabel = sameProvider.length === 0 ? name : `${name} ${sameProvider.length + 1}`;
@@ -531,7 +549,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     event.preventDefault();
     setSaving(true);
     try {
-      const account = await createAccount(provider, label, shared && !gemini);
+      const account = await createAccount(provider, label, shared && canShare);
       if (gemini) {
         // The account stays if the key is refused; its card offers Add API key.
         await setApiKey(account.id, key);
@@ -539,7 +557,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
         return;
       }
       onOpenChange(false);
-      if (!shared) await startLogin(account.id);
+      if (!(shared && canShare)) await startLogin(account.id);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -557,7 +575,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       <form onSubmit={submit} className="space-y-3.5">
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium">Provider</legend>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {PROVIDERS.map((p) => (
               <label
                 key={p}
@@ -579,7 +597,9 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
                     ? "Plus, Pro or Team plan"
                     : p === "gemini"
                       ? "API key, paid per reply"
-                      : "Pro or Max plan"}
+                      : p === "grok"
+                        ? "SuperGrok or X Premium+"
+                        : "Pro or Max plan"}
                 </span>
               </label>
             ))}
@@ -600,7 +620,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
           />
         </div>
         {gemini && <ApiKeyField id="account-key" value={key} onChange={setKey} />}
-        {!sharedTaken && !gemini && (
+        {!sharedTaken && canShare && (
           <label className="flex items-start gap-2 text-[13px]">
             <input
               type="checkbox"
@@ -620,13 +640,15 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
         )}
         {needsAdapter && (
           <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px]">
-            <span className="flex-1">ChatGPT accounts need the ChatGPT adapter first.</span>
+            <span className="flex-1">
+              {name} accounts need the {name} adapter first.
+            </span>
             <Button
               size="sm"
-              disabled={install.codex.running || !!runtime?.nodeProblem}
-              onClick={() => void installAdapter("codex")}
+              disabled={install[provider].running || !!runtime?.nodeProblem}
+              onClick={() => void installAdapter(provider)}
             >
-              {install.codex.running ? "Installing…" : "Install"}
+              {install[provider].running ? "Installing…" : "Install"}
             </Button>
           </div>
         )}
@@ -652,7 +674,7 @@ function AddAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             Cancel
           </Button>
           <Button type="submit" disabled={saving || !label.trim() || needsAdapter || (gemini && !key.trim())}>
-            {shared || gemini ? "Add account" : "Add and sign in"}
+            {(shared && canShare) || gemini ? "Add account" : "Add and sign in"}
           </Button>
         </div>
       </form>

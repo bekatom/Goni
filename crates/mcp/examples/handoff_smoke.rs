@@ -1,7 +1,7 @@
 //! End-to-end check of the room tools with a real adapter and this Mac's own login.
 //!
 //! cargo build -p goni && cargo run -p goni-mcp --example handoff_smoke -- \
-//!     <runtime dir> <working dir> <goni executable> [claude|codex|gemini] [model] [handoff|memory|artifact|todos]
+//!     <runtime dir> <working dir> <goni executable> [claude|codex|gemini|grok] [model] [handoff|memory|artifact|todos]
 //!
 //! Starts a bridge that only records calls, gives the agent the room MCP server (the Goni
 //! executable in MCP mode) and asks it to hand off with `room_post` (or, with `memory`, tells it
@@ -10,7 +10,8 @@
 //! With `artifact`, it asks for a small Markdown artifact (`artifact_create`); with `todos`, it writes
 //! an Inbox.md into the working dir and asks for its open todos (`todos_show`). For Gemini,
 //! GONI_SMOKE_ACCOUNT and GONI_SMOKE_HOME name a Goni Gemini account (its id and folder): its key
-//! is read from the Keychain and never printed.
+//! is read from the Keychain and never printed. A Grok account needs them too (its folder, signed
+//! in); Grok asks for room tools as `goni__<tool>`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -64,6 +65,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => AccountConfig::new("smoke", provider, ConfigDir::Shared),
     };
     let api_key = goni_agents::gemini::prepare(&config, &goni_agents::gemini::Keychain::default()).await?;
+    // Grok: the account's settings, as the app writes them.
+    goni_agents::grok::prepare(&config)?;
     let mut env = config.env();
     // As the app does: Claude Code's own memory off, Goni's shared memory instead.
     env.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()));
@@ -147,8 +150,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             RunEvent::Permission { id, title, options } => {
                 // Only a call of one of Goni's tools: its title starts with the tool's name. A
                 // shell command that merely mentions one (`which room_post`) is turned down.
-                let room_tool =
-                    ["mcp__goni__", "room_", "memory_", "artifact_", "todos_"].iter().any(|p| title.starts_with(p));
+                let room_tool = ["mcp__goni__", "goni__", "room_", "memory_", "artifact_", "todos_"]
+                    .iter()
+                    .any(|p| title.starts_with(p));
                 println!("permission asked: {title:?} → {}", if room_tool { "approving" } else { "declining" });
                 let allow = options.iter().find(|o| o.kind.contains("allow")).map(|o| o.id.clone());
                 pool.respond_permission(&id, if room_tool { allow.as_deref() } else { None });

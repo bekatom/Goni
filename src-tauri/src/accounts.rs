@@ -65,15 +65,16 @@ pub struct RuntimeStatus {
     pub adapters: Vec<AdapterStatus>,
 }
 
-const PROVIDERS: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Gemini];
+const PROVIDERS: [Provider; 4] = [Provider::Claude, Provider::Codex, Provider::Gemini, Provider::Grok];
 
 /// The provider CLI's own config folder, used by an account that shares this Mac's login.
 fn shared_dir(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "~/.claude",
         Provider::Codex => "~/.codex",
-        // Not offered: a Gemini account always gets its own folder.
+        // Not offered: Gemini and Grok accounts always get their own folder.
         Provider::Gemini => "~/.gemini",
+        Provider::Grok => "~/.grok",
     }
 }
 
@@ -146,6 +147,10 @@ pub async fn create_account(
     if shared && provider == Provider::Gemini {
         return Err(CommandError::invalid("A Gemini account uses an API key; it can't share this Mac's login."));
     }
+    if shared && provider == Provider::Grok {
+        // Goni writes the account's Grok settings, which must not change the person's own Grok.
+        return Err(CommandError::invalid("A Grok account gets its own sign-in; it can't share this Mac's login."));
+    }
     if shared {
         let accounts = with_store(&state.store, |s| s.list_accounts()).await?;
         if accounts.iter().any(|a| a.shared_config && a.provider == provider) {
@@ -160,9 +165,12 @@ pub async fn create_account(
     let dir = state.account_dir(&uuid::Uuid::now_v7().to_string());
     std::fs::create_dir_all(&dir)
         .map_err(|e| CommandError::internal(format!("could not create the account folder: {e}")))?;
-    if provider == Provider::Gemini
-        && let Err(e) = goni_agents::gemini::write_settings(&dir)
-    {
+    let settings = match provider {
+        Provider::Gemini => goni_agents::gemini::write_settings(&dir),
+        Provider::Grok => goni_agents::grok::write_config(&dir),
+        Provider::Claude | Provider::Codex => Ok(()),
+    };
+    if let Err(e) = settings {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(CommandError::internal(format!("could not write the account's settings: {e}")));
     }

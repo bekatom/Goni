@@ -310,7 +310,13 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
     } else {
       const first = accounts[0];
       const suggested =
-        first?.provider === "codex" ? "gpt" : first?.provider === "gemini" ? "gemini" : "claude";
+        first?.provider === "codex"
+          ? "gpt"
+          : first?.provider === "gemini"
+            ? "gemini"
+            : first?.provider === "grok"
+              ? "grok"
+              : "claude";
       setName(agents.some((a) => a.name === suggested) ? "" : suggested);
       setAccountId(first?.id ?? "");
       setInstructions("");

@@ -167,6 +167,7 @@ async fn members(app: &AppHandle, session: &Session) -> Result<String, String> {
                     Provider::Claude => "Claude",
                     Provider::Codex => "ChatGPT",
                     Provider::Gemini => "Gemini",
+                    Provider::Grok => "Grok",
                 });
             let model = agent.model.as_deref().unwrap_or("default model");
             let about = agent.instructions.lines().next().unwrap_or("").trim();

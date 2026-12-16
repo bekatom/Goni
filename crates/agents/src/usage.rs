@@ -45,13 +45,17 @@ fn count(value: Option<&Value>) -> u64 {
 
 /// The tokens in a `session/prompt` response; `None` when it has no usage.
 pub fn prompt_usage(response: &Value) -> Option<ReplyUsage> {
-    let usage = response.get("usage").filter(|u| u.is_object())?;
+    // Grok puts the turn's usage in `_meta`.
+    let usage = response
+        .get("usage")
+        .or_else(|| response.get("_meta").and_then(|m| m.get("usage")))
+        .filter(|u| u.is_object())?;
     let mut reply = ReplyUsage {
         input_tokens: count(usage.get("inputTokens")),
         output_tokens: count(usage.get("outputTokens")),
         cached_read_tokens: count(usage.get("cachedReadTokens")),
         cached_write_tokens: count(usage.get("cachedWriteTokens")),
-        reasoning_tokens: count(usage.get("thoughtTokens")),
+        reasoning_tokens: count(usage.get("thoughtTokens").or_else(|| usage.get("reasoningTokens"))),
         total_tokens: count(usage.get("totalTokens")),
         cost_usd: None,
         charge_usd: None,
@@ -175,6 +179,21 @@ mod tests {
         assert_eq!(prompt_usage(&bare).unwrap().total_tokens, 12);
         assert_eq!(prompt_usage(&json!({ "stopReason": "end_turn" })), None);
         assert_eq!(prompt_usage(&json!({ "usage": null })), None);
+        // Grok: the turn's usage in `_meta`, reasoning as `reasoningTokens`.
+        let grok = json!({ "stopReason": "end_turn", "_meta": { "inputTokens": 16911, "usage": {
+            "inputTokens": 31453, "outputTokens": 119, "totalTokens": 31572, "cachedReadTokens": 16128,
+            "cacheCreationTokens": 0, "reasoningTokens": 76, "costUsdTicks": 134_055_200 } } });
+        let usage = prompt_usage(&grok).unwrap();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_read_tokens,
+                usage.reasoning_tokens,
+                usage.total_tokens
+            ),
+            (31453, 119, 16128, 76, 31572)
+        );
     }
 
     #[test]

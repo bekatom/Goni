@@ -86,6 +86,7 @@ type Backend = {
   /** Whether the ChatGPT adapter is installed. */
   codexAdapter: boolean;
   geminiAdapter: boolean;
+  grokAdapter: boolean;
   /** Gemini accounts that have a key in the (pretend) Keychain. */
   geminiKeys: string[];
   maxHandoffs: number;
@@ -149,6 +150,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     agents: [],
     codexAdapter: true,
     geminiAdapter: true,
+    grokAdapter: true,
     geminiKeys: [],
     maxHandoffs: 6,
     autoApprove: false,
@@ -449,6 +451,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
               { provider: "claude", installed: true, version: "0.115.1", installing: false },
               { provider: "codex", installed: db.codexAdapter, version: "2.13.0", installing: false },
               { provider: "gemini", installed: db.geminiAdapter, version: "0.73.0", installing: false },
+              { provider: "grok", installed: db.grokAdapter, version: "1.0.114", installing: false },
             ],
           };
         case "set_api_key":
@@ -1458,6 +1461,62 @@ describe("accounts", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("radio", { name: /ChatGPT/ }));
     expect(within(dialog).getByText("ChatGPT accounts need the ChatGPT adapter first.")).toBeTruthy();
+    expect(
+      (within(dialog).getByRole("button", { name: "Add and sign in" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(db.calls.some((c) => c.cmd === "create_account")).toBe(false);
+  });
+});
+
+describe("grok accounts", () => {
+  it("adds a Grok account with its own sign-in and shows the code to confirm", async () => {
+    const db = mockBackend();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /Grok/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Grok");
+    expect(within(dialog).getByText("SuperGrok or X Premium+")).toBeTruthy();
+    // Goni writes a Grok account's settings, so it never shares this Mac's own Grok login.
+    expect(within(dialog).queryByText(/Use this Mac's existing/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Add and sign in" }));
+
+    await waitFor(() => expect(db.calls.some((c) => c.cmd === "start_login")).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "create_account")?.args).toMatchObject({
+      provider: "grok",
+      label: "Grok",
+      shared: false,
+    });
+    const accountId = db.accounts[0]?.id as string;
+    for (const line of [
+      "To sign in, open this URL in your browser:",
+      "  https://accounts.x.ai/oauth2/device?user_code=4M3T-DCC5",
+      "Confirm this code in your browser:",
+      "  4M3T-DCC5",
+      "Waiting for authorization...",
+    ]) {
+      await act(() => emit("login-progress", { accountId, line, finished: false }));
+    }
+    expect(await screen.findByText("4M3T-DCC5")).toBeTruthy();
+    expect(screen.getByText(/check it shows this code/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open sign-in page" })).toBeTruthy();
+    // The code is confirmed in the browser, not pasted here.
+    expect(screen.queryByLabelText("Sign-in code")).toBeNull();
+  });
+
+  it("asks to install the Grok adapter before adding a Grok account", async () => {
+    const db = mockBackend({ grokAdapter: false });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    // Optional, like Gemini: not listed until there is a Grok account.
+    expect(screen.queryByRole("button", { name: "Install the Grok adapter" })).toBeNull();
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /Grok/ }));
+    expect(within(dialog).getByText("Grok accounts need the Grok adapter first.")).toBeTruthy();
     expect(
       (within(dialog).getByRole("button", { name: "Add and sign in" }) as HTMLButtonElement).disabled,
     ).toBe(true);

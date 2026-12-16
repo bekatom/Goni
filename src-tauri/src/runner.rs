@@ -587,6 +587,7 @@ async fn stream_progress(
     let mut emit_tick = tokio::time::interval(EMIT_EVERY);
     let mut last_save = tokio::time::Instant::now();
     let mut dirty = false;
+    let mut steps_at_text = message.steps.len();
     loop {
         tokio::select! {
             event = rx.recv() => {
@@ -594,6 +595,13 @@ async fn stream_progress(
                 match event {
                     RunEvent::Usage(usage) => reported.usage = Some(usage),
                     RunEvent::Limits(windows) => reported.add_limits(windows),
+                    RunEvent::Text(text) => {
+                        // Text after tool steps starts a new paragraph: some agents (Grok) send
+                        // "I'll check…" before the tools and the answer after, with no break.
+                        join_text(&mut message.body, &text, message.steps.len() != steps_at_text);
+                        steps_at_text = message.steps.len();
+                        dirty = true;
+                    }
                     event => dirty |= apply(&app, &state, &mut message, event),
                 }
             }
@@ -714,6 +722,18 @@ async fn save_usage(
 }
 
 /// Applies one event to the reply; true when the reply changed.
+/// Adds streamed text to a reply; after tool steps, on a new paragraph unless it already is one.
+fn join_text(body: &mut String, text: &str, after_steps: bool) {
+    let needs_break = after_steps
+        && !body.trim_end_matches([' ', '\t']).is_empty()
+        && !body.ends_with('\n')
+        && !text.starts_with(char::is_whitespace);
+    if needs_break {
+        body.push_str("\n\n");
+    }
+    body.push_str(text);
+}
+
 fn apply(app: &AppHandle, state: &AppState, message: &mut Message, event: RunEvent) -> bool {
     match event {
         RunEvent::Text(text) => {
@@ -835,6 +855,8 @@ async fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Accoun
     })?;
     let api_key =
         goni_agents::gemini::prepare(&account_config(account), &goni_agents::gemini::Keychain::default()).await?;
+    // Grok: the account's settings (no telemetry, nothing from the person's own Claude setup).
+    goni_agents::grok::prepare(&account_config(account))?;
     let cwd = expand_home(&agent.working_dir);
     let mut env = account_config(account).env();
     if account.provider == goni_core::Provider::Claude {
@@ -854,6 +876,12 @@ async fn agent_spec(state: &AppState, agent: &Agent, account: &goni_core::Accoun
         let (trust, trust_args) = goni_agents::gemini::trust_args(&cwd, goni_mcp::SERVER_NAME);
         args.extend(trust_args);
         gemini_trust = Some(trust);
+    }
+    if account.provider == goni_core::Provider::Grok
+        && let Some(denied) = goni_agents::grok::denied_tools(&agent.tools)
+    {
+        // Read by the hook in the account's Grok settings, for this agent's process only.
+        env.push((goni_agents::grok::DENIED_TOOLS_ENV.to_owned(), denied.into()));
     }
     if account.provider == goni_core::Provider::Codex && agent.tools.restricts_own_tools() {
         // Codex then asks before editing files or using the network, and Goni turns down what is off.
@@ -1099,6 +1127,24 @@ fn explain_error(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_after_tool_steps_starts_a_paragraph() {
+        let mut body = String::new();
+        join_text(&mut body, "I'll check.", false);
+        join_text(&mut body, " Still here.", false);
+        join_text(&mut body, "The year is 2026.", true);
+        assert_eq!(body, "I'll check. Still here.\n\nThe year is 2026.");
+        // Already on a new line, or the text brings its own break: nothing added.
+        let mut body = "Looking:\n".to_owned();
+        join_text(&mut body, "Done.", true);
+        join_text(&mut body, "\nMore.", true);
+        assert_eq!(body, "Looking:\nDone.\nMore.");
+        // Nothing before the steps: nothing to separate.
+        let mut body = String::new();
+        join_text(&mut body, "Answer.", true);
+        assert_eq!(body, "Answer.");
+    }
 
     fn agent(id: &str, name: &str) -> Agent {
         Agent {

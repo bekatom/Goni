@@ -191,7 +191,7 @@ pub struct PermissionOption {
 // ---------------------------------------------------------------------------------------------
 // Accounts and agents
 
-/// Which provider an account uses: a subscription (Claude, ChatGPT) or an API key (Gemini).
+/// Which provider an account uses: a subscription (Claude, ChatGPT, Grok) or an API key (Gemini).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
@@ -201,6 +201,8 @@ pub enum Provider {
     Codex,
     /// A Gemini API key, through Google's Gemini CLI. Paid per token.
     Gemini,
+    /// A SuperGrok or X Premium+ subscription, through xAI's Grok Build (`grok`).
+    Grok,
 }
 
 impl Provider {
@@ -209,6 +211,7 @@ impl Provider {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Gemini => "gemini",
+            Self::Grok => "grok",
         }
     }
 
@@ -217,12 +220,14 @@ impl Provider {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "gemini" => Some(Self::Gemini),
+            "grok" => Some(Self::Grok),
             _ => None,
         }
     }
 }
 
-/// One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
+/// One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+/// `GEMINI_CLI_HOME` or `GROK_HOME`).
 /// Goni never reads or stores the provider's tokens; the provider's CLI owns them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

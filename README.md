@@ -185,14 +185,17 @@ permission request for a tool that is off is turned down without asking you.
 - For ChatGPT agents: a ChatGPT Plus, Pro or Team plan (the Codex CLI comes with Goni's adapter)
 - For Gemini agents (optional): a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
   Each reply is billed to your Google Cloud account; Google AI Pro and Ultra plans no longer work in Gemini CLI.
+- For Grok agents (optional): a SuperGrok or X Premium+ plan (xAI's Grok Build comes with Goni's adapter)
 
 ## Using agents
 
 1. **Accounts → Install** sets up each provider's official ACP adapter, pinned, in Goni's data folder:
    `@agentclientprotocol/claude-agent-acp` for Claude, `@agentclientprotocol/codex-acp` (OpenAI Codex)
-   for ChatGPT, and Google's `@google/gemini-cli` (run with `--acp`) for Gemini, listed once you add a Gemini
-   account.
-2. **Add account**: choose Claude or ChatGPT, then sign in in the browser. Claude runs
+   for ChatGPT, Google's `@google/gemini-cli` (run with `--acp`) for Gemini, and xAI's Grok Build
+   (`@xai-official/grok`, run as `grok agent --no-leader stdio`) for Grok, the last two listed once you add
+   such an account. Grok is a native program: Goni installs this Mac's package without its install script,
+   checks npm's integrity hash against the one it pins, and unpacks the program into its data folder.
+2. **Add account**: choose Claude, ChatGPT or Grok, then sign in in the browser. Claude runs
    `claude auth login` with its own `CLAUDE_CONFIG_DIR`; ChatGPT runs `codex login` with its own
    `CODEX_HOME`. Or tick "Use this Mac's existing … login" to reuse `~/.claude` or `~/.codex`.
    Add more accounts to run agents on several plans at once. **Gemini** asks for an API key instead of a
@@ -203,7 +206,15 @@ permission request for a tool that is off is turned down without asking you.
    Flash model, which costs much less than Pro. A Gemini agent gets Goni's room tools (hand-offs, shared
    memory, artifacts) only in a working folder without a `.gemini` folder of its own: Gemini CLI loads such a
    folder's settings, hooks and MCP servers once trusted, so Goni doesn't trust it. Web search runs on Flash
-   Lite and needs Google Search quota on your key.
+   Lite and needs Google Search quota on your key. **Grok** signs in with a code: Goni runs
+   `grok login --device-auth` with the account's own `GROK_HOME`, shows the code, and **Open sign-in page**
+   opens grok.com, where you check the code and approve it. A Grok account always has its own folder: before
+   every start Goni rewrites its `config.toml`, which turns off Grok's telemetry, trace upload, crash
+   reports, experiments, auto-update and own memory, and keeps out your Claude Code, Codex and Cursor setup
+   (MCP servers, plugins, skills, hooks, permission rules), which Grok otherwise reads. Grok leaves a git
+   repo untrusted, so the repo's own `.mcp.json`, `.grok/config.toml` and `AGENTS.md` don't load; Goni's
+   room tools still work. Grok runs read-only commands (`ls`, `cat`, `git status`…) and its web tools
+   without asking, so a hook in that `config.toml` turns down the tools switched off for each agent.
 3. **Agents → New agent**: a name (`@claude`, `@gpt`), an avatar, an account, a model, a working folder, the
    tools it may use and optional instructions. The model list comes from the account's adapter (what your plan offers); "Account
    default" leaves the choice to the provider. Changing the model restarts the agent on its next reply.
@@ -218,8 +229,8 @@ permission request for a tool that is off is turned down without asking you.
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop
    button, or ⌘.
 
-Goni never reads or stores your Claude or ChatGPT credentials: the `claude` and `codex` CLIs keep them per
-account folder. A Gemini API key is kept only in the macOS Keychain.
+Goni never reads or stores your Claude, ChatGPT or Grok credentials: the `claude`, `codex` and `grok` CLIs
+keep them per account folder. A Gemini API key is kept only in the macOS Keychain.
 
 ## Run
 

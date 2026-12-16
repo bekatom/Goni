@@ -1,6 +1,6 @@
 //! End-to-end check against a real adapter, with this Mac's own login (`~/.claude` or `~/.codex`).
 //!
-//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir> [claude|codex|gemini] [model]
+//! cargo run -p goni-agents --example smoke -- <runtime dir> <working dir> [claude|codex|gemini|grok] [model]
 //!
 //! Installs the adapter into <runtime dir> if needed, lists the account's models, then asks for a
 //! one-word reply. Uses a little of the signed-in plan's usage. Any permission request is declined.
@@ -8,7 +8,8 @@
 //! Optional environment: GONI_SMOKE_PROMPT replaces the prompt, GONI_SMOKE_IMAGE attaches a PNG,
 //! and GONI_SMOKE_NO_COMMANDS=1 turns the agent's terminal off. For Gemini, GONI_SMOKE_ACCOUNT and
 //! GONI_SMOKE_HOME name a Goni Gemini account (its id and folder): its key is read from the Keychain
-//! and never printed. Gemini replies are billed per token.
+//! and never printed. Gemini replies are billed per token. A Grok account needs them too (its
+//! folder, signed in with `GROK_HOME=<folder> grok login --device-auth`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +33,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => AccountConfig::new("smoke", provider, ConfigDir::Shared),
     };
     let api_key = goni_agents::gemini::prepare(&config, &goni_agents::gemini::Keychain::default()).await?;
+    // Grok: the account's settings, as the app writes them.
+    goni_agents::grok::prepare(&config)?;
     let adapter = adapter::for_provider(provider);
 
     if adapter.installed_entry(&runtime_dir).is_none() {
@@ -50,7 +53,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.extend(goni_agents::gemini::policy_args(&PathBuf::from(home), "smoke", &tools)?);
     }
     std::fs::create_dir_all(&cwd)?;
-    let process = ProcessSpec { program, args, env: config.env(), cwd: cwd.clone(), api_key };
+    let mut env = config.env();
+    if let (Provider::Grok, Some(denied)) = (provider, goni_agents::grok::denied_tools(&tools)) {
+        env.push((goni_agents::grok::DENIED_TOOLS_ENV.to_owned(), denied.into()));
+    }
+    let process = ProcessSpec { program, args, env, cwd: cwd.clone(), api_key };
     let models = list_models(&process, provider, &cwd).await?;
     println!("models: {:?}", models.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     println!("efforts: {:?}", models.efforts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());

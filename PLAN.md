@@ -265,6 +265,76 @@ reply; ticking one marks it done in its file, without another agent turn.
 4. [ ] Done dates for Obsidian's Tasks plugin (`✅ 2026-12-16` when ticked, removed when unticked), if used.
 5. [ ] When a reply lists todos as plain text, offer to ask the agent to mark one done.
 
+## Next: Grok accounts
+
+A fourth kind of account, for a SuperGrok or X Premium+ subscription, through xAI's own agent, Grok Build
+(the `grok` command). It works like Claude and ChatGPT: the subscription signs in in the browser and pays for
+the replies; nothing is billed per token.
+
+### How it works
+
+- **Adapter:** `grok agent --no-leader stdio` speaks ACP (`--no-leader`: no process shared with the person's
+  own Grok). Goni installs a pinned copy into its data folder: the npm package `@xai-official/grok` (published
+  by `security@x.ai`) ships each platform's binary in its own package, brotli-compressed
+  (`@xai-official/grok-darwin-arm64` → `bin/grok.br`); Goni fetches the one for this Mac, checks npm's
+  integrity hash, unpacks it and doesn't run the package's install script (it writes to `~/.grok/bin`). Pick the
+  arm64 package explicitly: Node on this Mac runs as x64, so a plain `npm install` takes the Intel build.
+- **Each account has its own folder** (`GROK_HOME`): sign-in (`auth.json`, owner-only), settings, sessions.
+  `grok login --device-auth` signs in with a code shown in Goni; the browser sign-in (`grok login --oauth`,
+  a callback on 127.0.0.1) never came back in the spike, so the code is the main way. Without a sign-in,
+  `session/new` fails with "Authentication required"; with one, no `authenticate` call is needed.
+- **The account's `config.toml`**, written by Goni:
+  - `[compat.claude]`, `[compat.codex]`, `[compat.cursor]`: everything `false`, and `[claude_compat]
+    imported = true`. Without these Grok loads the person's own `~/.claude.json` MCP servers, Claude plugins
+    (`enabledPlugins`) with their MCP servers, Claude skills and `~/.claude/settings.json` permissions.
+  - Telemetry off: `[features] telemetry = "off"`, `campaigns = false`, `[telemetry] trace_upload = false`,
+    `[diagnostics] error_reporting = false`, `[experiments] enabled = false`, plus `GROK_TELEMETRY_ENABLED=false`
+    in the environment (the log shows `telemetry_mode false`, from the environment).
+  - `[cli] auto_update = false` (Goni pins the version), `[managed_mcps] enabled = false`, `[memory]
+    enabled = false` (Goni's shared memory instead).
+- **Folder trust:** a git repo is untrusted unless trusted in `$GROK_HOME/trusted_folders.toml`, which Goni
+  never writes. In a hostile git folder and a hostile plain folder, neither `.mcp.json` nor
+  `.grok/config.toml` started anything, and their `AGENTS.md` was not read. Goni's own MCP server still
+  worked there. The catch: in an untrusted repo Grok doesn't read the project's `AGENTS.md` either.
+- **Instructions:** `session/new` `_meta.rules` (added to Grok's system prompt; checked).
+- **Models:** sent in `initialize` `_meta.modelState` with effort levels per model (Grok 4.7 once signed in;
+  4.6 and 4.5 before).
+- **Room tools:** Goni's MCP server in `session/new` works (hand-off, memory, todos all made real calls). Grok
+  hides MCP tools behind its own `search_tool`/`use_tool`, and asks permission with the title
+  `goni__<tool>`: Goni must approve those like `mcp__goni__…`. Once it answered "ok" without searching for
+  the tool; the instructions should name the tools.
+- **Permissions:** standard `session/request_permission` for edits and most commands. Grok runs read-only
+  commands (`ls`, `cat`, `date`, `git status`…, also `mkdir` and `touch`) and its web tools without asking,
+  and ignores per-process permission rules (`GROK_CONFIG`, `--disallowed-tools`, an `agentProfile` object).
+  So the account's `config.toml` has a `PreToolUse` hook that turns down the tools named in the agent
+  process's `GONI_DENIED_TOOLS` (a pattern of Grok tool names: `run_terminal_command`, `write`,
+  `search_replace`, `web_fetch`…): one agent can have commands off while another of the same account has
+  them on.
+- **Usage:** each turn ends with tokens (input, output, cache read, reasoning) and `costUsdTicks` in the
+  `session/prompt` result's `_meta.usage`, per model. No limit information seen yet.
+- **Replies:** Grok sends a short "I'll …" message before tools and the answer after them; joined as they
+  come they run together ("them.The"), so Goni should break between them.
+
+### Steps
+
+1. [x] Spike (16 Dec 2026, Grok 1.0.114, in a scratch folder): sign-in, a reply with instructions, a command
+   with a permission prompt, Goni's MCP server (hand-off, memory, todos passed in `handoff_smoke` with a
+   temporary override), hostile folders (nothing ran), usage fields. Not checked: what goes over the network
+   (only Grok's own log says telemetry is off), limits, images, cancel, session resume.
+2. [x] Core and agents: the Grok provider; its adapter (this Mac's package, integrity checked against the
+   pinned hash, unpacked without its install script); the account's `config.toml` rewritten before every
+   start, with the tools hook; `grok login --device-auth`, the sign-in check (`grok models`), `grok logout`;
+   instructions in `_meta.rules`; usage from `_meta.usage`; a paragraph break when reply text follows tool
+   steps (all providers). Rust tests. Tried for real through Goni's own code: install into a fresh folder,
+   sign-in check, models and efforts, a reply with a command, commands switched off (blocked by the hook),
+   and hand-off and todos in a hostile git folder (nothing of the folder's ran).
+   Not tried: web switched off (Grok's `web_search` may run on xAI's side, out of the hook's reach).
+3. [x] App and UI: Add account → Grok ("SuperGrok or X Premium+", no "this Mac's login"; needs the adapter
+   first), the sign-in code shown large with Open sign-in page, the Grok adapter listed once there is a Grok
+   account, `@grok` suggested for a new agent; UI tests; README.
+4. [ ] Try it for real: a reply in a room, then files, commands, web, hand-offs, memory, artifacts and todos.
+5. [ ] Usage: tokens per reply, and limit bars if Grok sends them.
+
 ### Later
 
 Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and

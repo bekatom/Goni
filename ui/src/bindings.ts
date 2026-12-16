@@ -214,7 +214,8 @@ export const events = {
 
 /* Types */
 /**
- *  One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
+ *  One sign-in to a provider, with its own config directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+ *  `GEMINI_CLI_HOME` or `GROK_HOME`).
  *  Goni never reads or stores the provider's tokens; the provider's CLI owns them.
  */
 export type Account = {
@@ -1220,14 +1221,16 @@ export type PermissionRequest = {
 
 export type PermissionRequested = PermissionRequest;
 
-/**  Which provider an account uses: a subscription (Claude, ChatGPT) or an API key (Gemini). */
+/**  Which provider an account uses: a subscription (Claude, ChatGPT, Grok) or an API key (Gemini). */
 export type Provider = 
 /**  A Claude subscription, through Claude Code. */
 "claude" | 
 /**  A ChatGPT subscription, through OpenAI Codex. */
 "codex" | 
 /**  A Gemini API key, through Google's Gemini CLI. Paid per token. */
-"gemini";
+"gemini" | 
+/**  A SuperGrok or X Premium+ subscription, through xAI's Grok Build (`grok`). */
+"grok";
 
 export type Repeat = 
 /**  On one date. */

@@ -472,7 +472,8 @@ async fn authenticate(process: &AcpProcess, spec: &ProcessSpec) -> Result<(), Po
     }
 }
 
-/// `session/new` parameters, with the extra system prompt where each adapter reads it. Gemini CLI
+/// `session/new` parameters, with the extra system prompt where each adapter reads it (Grok:
+/// `_meta.rules`). Gemini CLI
 /// has no such field: its agents get the prompt in each conversation's first message instead.
 fn new_session_params(
     provider: Provider,
@@ -496,6 +497,8 @@ fn new_session_params(
                 params["systemPrompt"] =
                     json!({ "mode": "append", "content": [{ "type": "text", "text": system_prompt }] });
             }
+            // Grok adds `rules` to its own system prompt.
+            Provider::Grok => params["_meta"]["rules"] = json!(system_prompt),
             Provider::Gemini => {}
         }
     }
@@ -1033,6 +1036,8 @@ mod tests {
         // Gemini CLI has no field for it: the first message carries it instead.
         let gemini = new_session_params(Provider::Gemini, cwd, "Be brief.", &[], &AgentTools::default());
         assert!(gemini.get("systemPrompt").is_none() && gemini.get("_meta").is_none());
+        let grok = new_session_params(Provider::Grok, cwd, "Be brief.", &[], &AgentTools::default());
+        assert_eq!(grok["_meta"]["rules"], "Be brief.");
     }
 
     #[test]

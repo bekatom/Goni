@@ -1,7 +1,7 @@
 //! Provider accounts: where each one's config lives, and signing in and out through the
 //! provider's own CLI (`claude` for Claude, the `codex` CLI bundled with the Codex adapter for
-//! ChatGPT). The CLIs keep those credentials; Goni never reads or stores them. Gemini accounts use
-//! an API key instead, kept in the macOS Keychain (see [`crate::gemini`]).
+//! ChatGPT, `grok` for Grok). The CLIs keep those credentials; Goni never reads or stores them.
+//! Gemini accounts use an API key instead, kept in the macOS Keychain (see [`crate::gemini`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use goni_core::Provider;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 
-use crate::{claude, codex, env, gemini};
+use crate::{claude, codex, env, gemini, grok};
 
 /// Where an account's config lives. `Shared` is the CLI's own default (`~/.claude` or
 /// `~/.codex`), used by the provider's apps on this Mac; `Dir` is a folder Goni made for the
@@ -46,6 +46,7 @@ impl AccountConfig {
                 Provider::Claude => "CLAUDE_CONFIG_DIR",
                 Provider::Codex => "CODEX_HOME",
                 Provider::Gemini => "GEMINI_CLI_HOME",
+                Provider::Grok => "GROK_HOME",
             };
             vars.push((key.to_owned(), dir.clone().into_os_string()));
         }
@@ -53,6 +54,9 @@ impl AccountConfig {
             // Gemini CLI otherwise starts itself again as a child process (for a bigger heap),
             // and that child outlives the agent when Goni stops it.
             vars.push(("GEMINI_CLI_NO_RELAUNCH".to_owned(), "true".into()));
+        }
+        if self.provider == Provider::Grok {
+            vars.extend(grok::ENV.iter().map(|(k, v)| ((*k).to_owned(), (*v).into())));
         }
         vars
     }
@@ -104,6 +108,7 @@ pub async fn auth_status(config: &AccountConfig, runtime_dir: &Path) -> Result<A
         Provider::Claude => claude::auth_status(config).await,
         Provider::Codex => codex::auth_status(config, runtime_dir).await,
         Provider::Gemini => gemini::auth_status(config, &gemini::Keychain::default()).await,
+        Provider::Grok => grok::auth_status(config, runtime_dir).await,
     }
 }
 
@@ -112,10 +117,11 @@ pub async fn logout(config: &AccountConfig, runtime_dir: &Path) -> Result<(), Au
         Provider::Claude => claude::logout(config).await,
         Provider::Codex => codex::logout(config, runtime_dir).await,
         Provider::Gemini => gemini::logout(config, &gemini::Keychain::default()).await,
+        Provider::Grok => grok::logout(config, runtime_dir).await,
     }
 }
 
-/// Starts the provider's browser sign-in for the account.
+/// Starts the provider's sign-in for the account: in the browser, or for Grok with a code.
 pub fn start_login(
     config: &AccountConfig,
     runtime_dir: &Path,
@@ -125,6 +131,7 @@ pub fn start_login(
         Provider::Claude => claude::login_command(config)?,
         Provider::Codex => codex::login_command(config, runtime_dir)?,
         Provider::Gemini => return Err(AuthError::UsesApiKey),
+        Provider::Grok => grok::login_command(config, runtime_dir)?,
     };
     LoginSession::start(command, on_event)
 }
@@ -278,6 +285,10 @@ mod tests {
         assert!(!gemini.env().iter().any(|(k, _)| k.contains("API_KEY")));
         let shared = AccountConfig::new("d", Provider::Codex, ConfigDir::Shared);
         assert!(!shared.env().iter().any(|(k, _)| k == "CODEX_HOME" || k == "CLAUDE_CONFIG_DIR"));
+        let grok = AccountConfig::new("e", Provider::Grok, ConfigDir::Dir("/tmp/e".into()));
+        assert!(grok.env().iter().any(|(k, v)| k == "GROK_HOME" && v == "/tmp/e"));
+        assert!(grok.env().iter().any(|(k, v)| k == "GROK_TELEMETRY_ENABLED" && v == "false"));
+        assert!(!codex.env().iter().any(|(k, _)| k.starts_with("GROK_")));
     }
 
     #[test]
