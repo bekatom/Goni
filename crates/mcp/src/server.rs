@@ -6,7 +6,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 
-use crate::bridge::{Call, call};
+use crate::bridge::{Call, TodoArg, call};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PostArgs {
@@ -106,6 +106,14 @@ pub struct ArtifactListArgs {
     pub query: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TodosShowArgs {
+    /// A short heading, for example "Due this week"; leave out for none.
+    pub title: Option<String>,
+    /// The todos, in the order to show them.
+    pub items: Vec<TodoArg>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomServer {
     addr: String,
@@ -121,7 +129,7 @@ impl RoomServer {
     /// Leaves out the room tools, the memory tools or the artifact tools.
     pub fn with_groups(mut self, room: bool, memory: bool, artifacts: bool) -> Self {
         if !artifacts {
-            for name in ["artifact_create", "artifact_update", "artifact_get", "artifact_list"] {
+            for name in ["artifact_create", "artifact_update", "artifact_get", "artifact_list", "todos_show"] {
                 self.tool_router.remove_route(name);
             }
         }
@@ -246,6 +254,18 @@ impl RoomServer {
     ) -> Result<CallToolResult, ErrorData> {
         self.forward(Call::ArtifactList { kind, query }).await
     }
+
+    #[tool(description = "Show the person todos from Markdown files in your working folder (task lines like \
+                       \"- [ ] Call the bank\") as a list under your reply that they can tick: Goni then marks \
+                       the task done in its file. Use it whenever you list todos from files, with each item's \
+                       file, line and text as they are in the file, instead of listing them in your reply. \
+                       Goni checks each item against its file and tells you which it could not find.")]
+    async fn todos_show(
+        &self,
+        Parameters(TodosShowArgs { title, items }): Parameters<TodosShowArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::TodosShow { title, items }).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -256,7 +276,8 @@ impl ServerHandler for RoomServer {
             .with_instructions(
                 "Tools for the Goni room you are working in (post to it, read it, see the other agents), \
                  for the memory Goni shares between all agents (search, add, update, forget), and for the \
-                 room's artifacts (create, update, read and list documents, code, websites and diagrams).",
+                 room's artifacts (create, update, read and list documents, code, websites and diagrams), \
+                 and for showing todos from Markdown files as a list the person can tick.",
             )
     }
 }

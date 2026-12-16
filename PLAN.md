@@ -238,6 +238,33 @@ Flash is the suggested model; 3.1 Pro costs roughly $0.10–0.50 a reply at Goni
 4. [x] Usage: tokens per reply, and an estimated cost from Google's prices, in Usage and the reply's usage
    button.
 
+## Next: tick todos from chat
+
+An agent working in a notes folder (an Obsidian vault, say) shows the todos it finds as a list under its
+reply; ticking one marks it done in its file, without another agent turn.
+
+### How it works
+
+- **Tool:** `todos_show { title?, items: [{ file, line, text }] }`, with the artifact tools. Goni checks each
+  item against its file (inside the agent's working folder after resolving links and `..`; `.md`,
+  `.markdown` or `.txt`; at most 5 MB; a task line with that text, found by line or else by text) and keeps
+  the file's own text, line and box. Items it can't find are left out and named in the tool's answer.
+- **Ticking:** `set_todo_done(list, index, done)` reads the file again, finds the task the same way (exact
+  text only), changes only the character in its box and saves the list. If the task changed or moved
+  ambiguously, the list says so and the file is left alone.
+- **Stored** in `todo_lists` (the reply, the agent, the folder checked in, the items), shown on the reply like
+  artifact cards, live while it streams.
+
+### Steps
+
+1. [x] Core, store and tool: finding and ticking task lines, the `todo_lists` table, `todos_show` (checked
+   against the files) and `set_todo_done`; tests. Claude and Gemini each called `todos_show` with the
+   right files and lines in the smoke test (`handoff_smoke … todos`).
+2. [x] Chat: the list under the reply, with open count, file names and an error line; UI tests; README.
+3. [ ] Try it in the app on a real notes folder, with Claude, ChatGPT and Gemini agents.
+4. [ ] Done dates for Obsidian's Tasks plugin (`✅ 2026-12-16` when ticked, removed when unticked), if used.
+5. [ ] When a reply lists todos as plain text, offer to ask the agent to mark one done.
+
 ### Later
 
 Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and

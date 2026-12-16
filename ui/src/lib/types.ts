@@ -48,6 +48,8 @@ export type {
   SentFile_Serialize as SentFile,
   Settings,
   StepStatus,
+  TodoItem,
+  TodoList_Serialize as TodoList,
   TokenCounts,
   ToolStep,
   UsageSummary_Serialize as UsageSummary,

@@ -13,6 +13,7 @@ mod room_tools;
 mod runner;
 mod schedules;
 mod state;
+mod todos;
 
 use goni_store::Store;
 use tauri::Manager;
@@ -116,6 +117,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             artifacts::list_artifact_versions,
             artifacts::create_artifact,
             artifacts::update_artifact,
+            todos::set_todo_done,
             artifacts::restore_artifact_version,
             artifacts::duplicate_artifact,
             artifacts::archive_artifact,

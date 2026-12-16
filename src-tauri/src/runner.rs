@@ -97,6 +97,8 @@ struct ActiveRunState {
     again: Option<u32>,
     /// Artifacts this run made or changed, shown on its reply while it streams.
     artifacts: Vec<goni_core::ArtifactRef>,
+    /// Todo lists this run showed, on its reply while it streams.
+    todos: Vec<goni_core::TodoList>,
     /// Artifact creates, updates and restores so far, capped per run.
     artifact_writes: u32,
 }
@@ -150,6 +152,7 @@ impl Runs {
                 hops,
                 again: None,
                 artifacts: Vec::new(),
+                todos: Vec::new(),
                 artifact_writes: 0,
             },
         );
@@ -215,6 +218,26 @@ impl Runs {
                 None => run.artifacts.push(artifact),
             }
         }
+    }
+
+    /// Notes a todo list the run showed.
+    pub fn note_todos(&self, agent_id: &str, conv: &Conv, list: goni_core::TodoList) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(run) = inner.active.get_mut(&(agent_id.to_owned(), conv.clone()))
+        {
+            run.todos.push(list);
+        }
+    }
+
+    /// The todo lists the run writing `message_id` showed so far.
+    fn todos_of_message(&self, message_id: &str) -> Vec<goni_core::TodoList> {
+        let Ok(inner) = self.inner.lock() else { return Vec::new() };
+        inner
+            .active
+            .values()
+            .find(|run| run.message_id.as_deref() == Some(message_id))
+            .map(|run| run.todos.clone())
+            .unwrap_or_default()
     }
 
     /// The artifacts the run writing `message_id` made so far.
@@ -580,6 +603,10 @@ async fn stream_progress(
                 let artifacts = state.runs.artifacts_of_message(&message.id);
                 if !artifacts.is_empty() {
                     message.artifacts = artifacts;
+                }
+                let todos = state.runs.todos_of_message(&message.id);
+                if !todos.is_empty() {
+                    message.todos = todos;
                 }
                 let _ = MessageChanged(message.clone()).emit(&app);
                 if last_save.elapsed() >= SAVE_EVERY {
@@ -1111,6 +1138,7 @@ mod tests {
             pinned_at: None,
             artifacts: vec![],
             effort: None,
+            todos: vec![],
         }
     }
 

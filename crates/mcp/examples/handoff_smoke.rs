@@ -1,13 +1,14 @@
 //! End-to-end check of the room tools with a real adapter and this Mac's own login.
 //!
 //! cargo build -p goni && cargo run -p goni-mcp --example handoff_smoke -- \
-//!     <runtime dir> <working dir> <goni executable> [claude|codex|gemini] [model] [handoff|memory|artifact]
+//!     <runtime dir> <working dir> <goni executable> [claude|codex|gemini] [model] [handoff|memory|artifact|todos]
 //!
 //! Starts a bridge that only records calls, gives the agent the room MCP server (the Goni
 //! executable in MCP mode) and asks it to hand off with `room_post` (or, with `memory`, tells it
 //! something worth remembering and checks it calls `memory_add` on its own). Permission requests for the
 //! room tools are approved and printed; any other is declined. Uses a little of the plan's usage.
-//! With `artifact`, it asks for a small Markdown artifact (`artifact_create`). For Gemini,
+//! With `artifact`, it asks for a small Markdown artifact (`artifact_create`); with `todos`, it writes
+//! an Inbox.md into the working dir and asks for its open todos (`todos_show`). For Gemini,
 //! GONI_SMOKE_ACCOUNT and GONI_SMOKE_HOME name a Goni Gemini account (its id and folder): its key
 //! is read from the Keychain and never printed.
 
@@ -38,6 +39,9 @@ impl RoomHost for Recorder {
             }
             Call::ArtifactCreate { .. } | Call::ArtifactUpdate { .. } => "Saved the artifact.".to_owned(),
             Call::ArtifactGet { .. } | Call::ArtifactList { .. } => "No artifacts in this room.".to_owned(),
+            Call::TodosShow { items, .. } => {
+                format!("Showing {} todo(s) under your reply; don't list them again.", items.len())
+            }
         };
         if let Ok(mut calls) = self.0.lock() {
             calls.push(call);
@@ -75,6 +79,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         adapter_args.extend(args);
     }
     std::fs::create_dir_all(&cwd)?;
+    if task == "todos" {
+        // A note with open and finished todos for the agent to find.
+        std::fs::write(
+            cwd.join("Inbox.md"),
+            "# Inbox\n\nSome notes.\n\n- [ ] Call the bank\n- [x] Pay rent\n- [ ] Email Ana about the trip\n",
+        )?;
+    }
 
     let recorder = Arc::new(Recorder::default());
     let bridge = Bridge::start(Arc::clone(&recorder)).await?;
@@ -93,7 +104,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         room_post tool with a message that @mentions it. Goni keeps a memory shared by every \
                         agent: when you learn something lasting about the person, save it with Goni's memory_add \
                         tool, never in memory files of your own. To make a document, use Goni's \
-                        artifact_create tool."
+                        artifact_create tool. When you list todos from Markdown files, show them with Goni's \
+                        todos_show tool."
             .into(),
         model,
         effort: None,
@@ -109,6 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(async move {
             let prompt = if task == "memory" {
                 "For the future: I always want code examples in Rust, never Python. Reply with one word: ok"
+            } else if task == "todos" {
+                "What are my open todos in Inbox.md? Show them so I can tick them. Then reply with one word: done"
             } else if task == "artifact" {
                 "Create a Markdown artifact titled \"Smoke test\" whose content is a short checklist of \
                  three items. Then reply with one word: done"
@@ -133,7 +147,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             RunEvent::Permission { id, title, options } => {
                 // Only a call of one of Goni's tools: its title starts with the tool's name. A
                 // shell command that merely mentions one (`which room_post`) is turned down.
-                let room_tool = ["mcp__goni__", "room_", "memory_", "artifact_"].iter().any(|p| title.starts_with(p));
+                let room_tool =
+                    ["mcp__goni__", "room_", "memory_", "artifact_", "todos_"].iter().any(|p| title.starts_with(p));
                 println!("permission asked: {title:?} → {}", if room_tool { "approving" } else { "declining" });
                 let allow = options.iter().find(|o| o.kind.contains("allow")).map(|o| o.id.clone());
                 pool.respond_permission(&id, if room_tool { allow.as_deref() } else { None });
@@ -152,6 +167,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         calls.iter().any(|c| matches!(c, Call::MemoryAdd { text, .. } if text.to_lowercase().contains("rust")))
     } else if task == "artifact" {
         calls.iter().any(|c| matches!(c, Call::ArtifactCreate { .. }))
+    } else if task == "todos" {
+        calls.iter().any(|c| {
+            matches!(c, Call::TodosShow { items, .. }
+                if items.iter().any(|i| i.file.ends_with("Inbox.md") && i.line == 5 && i.text == "Call the bank"))
+        })
     } else {
         calls.iter().any(|c| matches!(c, Call::Post { text } if text.contains("@gpt")))
     };
@@ -159,6 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tool = match task.as_str() {
             "memory" => "memory_add",
             "artifact" => "artifact_create",
+            "todos" => "todos_show",
             _ => "room_post",
         };
         println!("PASS: the agent used the {tool} tool");

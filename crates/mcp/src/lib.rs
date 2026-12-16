@@ -9,7 +9,7 @@
 mod bridge;
 mod server;
 
-pub use bridge::{Bridge, Call, RoomHost, Session};
+pub use bridge::{Bridge, Call, RoomHost, Session, TodoArg};
 pub use server::RoomServer;
 
 /// The bridge's address (`127.0.0.1:port`), in the MCP server's environment.

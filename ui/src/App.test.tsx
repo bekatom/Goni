@@ -205,6 +205,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     pinnedAt: null,
     effort: null,
     artifacts: [],
+    todos: [],
   });
 
   mockIPC(
@@ -250,6 +251,18 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
             throw { kind: "invalid", message: "An agent is still writing this message." };
           db.messages = db.messages.filter((x) => x.id !== a.id && x.threadId !== a.id);
           return null;
+        }
+        case "set_todo_done": {
+          const m = db.messages.find((x) => x.todos.some((l) => l.id === a.listId)) as Message;
+          const item = m.todos.find((l) => l.id === a.listId)?.items[a.index as number];
+          if (!item) throw { kind: "invalid", message: "No such todo." };
+          if (item.text.includes("moved"))
+            throw {
+              kind: "invalid",
+              message: `"${item.text}" is no longer a todo in ${item.file}: the file changed.`,
+            };
+          item.done = a.done as boolean;
+          return structuredClone(m);
         }
         case "pin_message": {
           const m = db.messages.find((x) => x.id === a.id) as Message;
@@ -953,6 +966,7 @@ describe("agents in rooms", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     };
     await act(() => emit("message-changed", reply));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
@@ -1031,6 +1045,7 @@ describe("agents in rooms", () => {
         pinnedAt: null,
         effort: null,
         artifacts: [],
+        todos: [],
       } satisfies Message),
     );
     const card = await screen.findByRole("region", { name: "Reply failed" });
@@ -1063,6 +1078,7 @@ describe("error cards and usage limits", () => {
     pinnedAt: null,
     effort: null,
     artifacts: [],
+    todos: [],
     ...extra,
   });
 
@@ -1164,6 +1180,7 @@ describe("threads", () => {
         pinnedAt: null,
         effort: null,
         artifacts: [],
+        todos: [],
       } satisfies Message),
     );
     expect(await within(panel).findByText("Here is a draft.")).toBeTruthy();
@@ -1300,6 +1317,7 @@ describe("search and the command palette", () => {
     pinnedAt: null,
     effort: null,
     artifacts: [],
+    todos: [],
   });
 
   async function openPalette(user: ReturnType<typeof userEvent.setup>) {
@@ -1649,6 +1667,7 @@ describe("hand-offs", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     });
     await act(() => emit("message-changed", post("id-9100", "Plain reply", 0, null)));
     await act(() => emit("message-changed", post("id-9101", "@gpt please review", 1, null)));
@@ -1883,6 +1902,7 @@ describe("mission control", () => {
     pinnedAt: null,
     effort: null,
     artifacts: [],
+    todos: [],
     ...extra,
   });
   const run = (
@@ -2516,6 +2536,7 @@ describe("usage", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     };
     // Two replies in a row from one agent: the second has no header, but it has the button too.
     db.messages = [{ ...reply, id: "m-a-old", body: "Old" }, reply];
@@ -2721,6 +2742,7 @@ describe("recent activity", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     };
     await act(() => emit("message-changed", { ...message, status: "streaming" }));
     await new Promise((r) => setTimeout(r, 500));
@@ -3282,6 +3304,7 @@ describe("scheduled replies", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     };
     mockBackend({
       accounts: [account],
@@ -3347,6 +3370,7 @@ describe("deleting messages", () => {
       pinnedAt: null,
       effort: null,
       artifacts: [],
+      todos: [],
     };
     await act(() => emit("message-changed", writing));
     await screen.findByText("Working on it");
@@ -3583,6 +3607,7 @@ describe("files", () => {
     pinnedAt: null,
     effort: null,
     artifacts: [],
+    todos: [],
   });
 
   it("sorts files by type", () => {
@@ -3887,6 +3912,8 @@ describe("artifacts", () => {
     pinnedAt: null,
     effort: null,
     artifacts: [{ id: "x1", type: "document", title: "Launch plan", description: "The Q4 plan", version: 2 }],
+
+    todos: [],
   };
 
   function setup(artifacts: Backend["artifacts"]) {
@@ -4299,5 +4326,95 @@ describe("briefing", () => {
     expect(periodRange("today", null, now)).toEqual([today, now]);
     expect(periodRange("yesterday", null, now)).toEqual([new Date(2026, 11, 10).getTime(), today]);
     expect(periodRange("week", null, now)).toEqual([new Date(2026, 11, 5).getTime(), now]);
+  });
+});
+
+describe("todo lists", () => {
+  const room: Room = {
+    id: "r1",
+    name: "notes",
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: null,
+    agentIds: ["a1"],
+    archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
+  };
+  const todo = (text: string, line: number, done = false) => ({ file: "Inbox.md", line, text, done });
+  const reply: Message = {
+    id: "m1",
+    roomId: "r1",
+    author: { kind: "agent", id: "a1" },
+    body: "Here are your open todos.",
+    createdAt: 1000,
+    status: "complete",
+    steps: [],
+    error: null,
+    hops: 0,
+    errorAction: null,
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    attachments: [],
+    scheduleId: null,
+    scheduleTitle: null,
+    pinnedAt: null,
+    effort: null,
+    artifacts: [],
+    todos: [
+      {
+        id: "l1",
+        title: "Inbox",
+        items: [todo("Call the bank", 5), todo("Pay rent", 6, true), todo("Email Ana (moved)", 7)],
+      },
+    ],
+  };
+
+  function setup() {
+    const db = mockBackend({
+      accounts: [account],
+      agents: [agent("a1", "claude")],
+      rooms: [room],
+      messages: [structuredClone(reply)],
+    });
+    useApp.setState({ selectedRoomId: "r1" });
+    return db;
+  }
+
+  it("ticks a todo in its file from the reply", async () => {
+    const db = setup();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Inbox" });
+    expect(within(list).getByText(/2 open · Inbox\.md/)).toBeTruthy();
+    const bank = within(list).getByRole("checkbox", { name: "Call the bank" });
+    expect((bank as HTMLInputElement).checked).toBe(false);
+    expect((within(list).getByRole("checkbox", { name: "Pay rent" }) as HTMLInputElement).checked).toBe(true);
+
+    await user.click(bank);
+    await waitFor(() => expect((bank as HTMLInputElement).checked).toBe(true));
+    expect(db.calls.find((c) => c.cmd === "set_todo_done")?.args).toEqual({
+      listId: "l1",
+      index: 0,
+      done: true,
+    });
+    expect(within(list).getByText(/1 open/)).toBeTruthy();
+
+    await user.click(within(list).getByRole("checkbox", { name: "Pay rent" }));
+    await waitFor(() => expect(within(list).getByText(/2 open/)).toBeTruthy());
+  });
+
+  it("says so when the file changed and leaves the box as it was", async () => {
+    setup();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Inbox" });
+    const moved = within(list).getByRole("checkbox", { name: "Email Ana (moved)" });
+    await user.click(moved);
+    expect((await within(list).findByRole("alert")).textContent).toMatch(/the file changed/);
+    expect((moved as HTMLInputElement).checked).toBe(false);
   });
 });

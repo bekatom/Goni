@@ -14,11 +14,13 @@ mod artifacts;
 mod briefing;
 mod memory;
 mod migrations;
+mod todos;
 mod usage;
 
 pub use artifacts::ArtifactPlace;
 
 pub use memory::{MemoryFilter, MemoryInput};
+pub use todos::StoredTodoList;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -197,9 +199,11 @@ const MESSAGE_COLUMNS: &str = "m.id, m.room_id, m.author_kind, m.author_id, m.bo
      FROM (SELECT a.id, a.kind, a.title, a.description, MAX(v.version) AS version, MIN(v.created_at) AS first
            FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id
            WHERE v.message_id = m.id GROUP BY a.id ORDER BY first) x),
-    m.effort";
+    m.effort,
+    (SELECT json_group_array(json_object('id', l.id, 'title', l.title, 'items', json(l.items)))
+     FROM (SELECT * FROM todo_lists WHERE message_id = m.id ORDER BY created_at, id) l)";
 /// Index of the first column after [`MESSAGE_COLUMNS`].
-const AFTER_MESSAGE_COLUMNS: usize = 19;
+const AFTER_MESSAGE_COLUMNS: usize = 20;
 
 /// An agent's fields, checked and ready to save.
 struct CheckedAgent {
@@ -277,6 +281,8 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
         effort: row.get(18)?,
+        // A malformed list only loses the todo lists, never the message.
+        todos: row.get::<_, Option<String>>(19)?.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
     })
 }
 
@@ -1327,7 +1333,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use goni_core::{ActivityItem, BriefingItem};
@@ -1744,7 +1750,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn account_and_agent(store: &Store) -> (Account, Agent) {
+    pub(crate) fn account_and_agent(store: &Store) -> (Account, Agent) {
         let account = store.create_account(Provider::Claude, "Claude Max — work", "/tmp/claude-a", false).unwrap();
         let agent = store.create_agent(&AgentInput::new("@Claude", &account.id, "Be brief.", "/tmp/work")).unwrap();
         (account, agent)

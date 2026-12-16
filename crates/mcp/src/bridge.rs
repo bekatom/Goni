@@ -62,6 +62,20 @@ pub enum Call {
         kind: Option<String>,
         query: Option<String>,
     },
+    /// Todos from Markdown files in the agent's working folder, shown under its reply to tick.
+    TodosShow { title: Option<String>, items: Vec<TodoArg> },
+}
+
+/// One todo as an agent names it: where it is and what it says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct TodoArg {
+    /// The file, relative to your working folder, for example "Inbox.md" or "Projects/Goni.md".
+    pub file: String,
+    /// The task's line in that file, counted from 1.
+    pub line: u32,
+    /// The task's text as it is in the file, without the "- [ ]" box.
+    pub text: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

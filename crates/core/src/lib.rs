@@ -10,6 +10,7 @@ mod briefing;
 mod errors;
 mod memory;
 mod schedule;
+mod todo;
 mod usage;
 pub use activity::*;
 pub use artifact::*;
@@ -18,6 +19,7 @@ pub use briefing::*;
 pub use errors::*;
 pub use memory::*;
 pub use schedule::*;
+pub use todo::*;
 pub use usage::*;
 
 /// Longest room name, in characters.
@@ -161,6 +163,8 @@ pub struct Message {
     /// For my message in a DM: the effort level I asked the agent to reply with; `None` for its
     /// own default.
     pub effort: Option<String>,
+    /// Todo lists an agent showed in this reply, which I can tick.
+    pub todos: Vec<TodoList>,
 }
 
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under

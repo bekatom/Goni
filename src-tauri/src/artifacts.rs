@@ -77,7 +77,7 @@ fn reference(artifact: &Artifact) -> ArtifactRef {
 // Agents' tools
 
 /// The agent may use the room's artifacts: it is a member (or the DM's agent).
-async fn check_member(app: &AppHandle, session: &Session) -> Result<(), String> {
+pub(crate) async fn check_member(app: &AppHandle, session: &Session) -> Result<(), String> {
     let state = app.state::<AppState>();
     let (room_id, agent_id) = (session.room_id.clone(), session.agent_id.clone());
     let room = with_store(&state.store, move |s| {

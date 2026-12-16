@@ -143,6 +143,14 @@ at most 20 changes per reply; documents and code are limited to 512 KB, websites
 data or its commands; diagrams are drawn by Mermaid in strict mode and shown as an image. The Agents page has
 an Artifacts switch to turn the tools off for an agent.
 
+Todo lists: when an agent lists todos from Markdown files in its working folder (task lines like
+`- [ ] Call the bank`, in `.md`, `.markdown` or `.txt` files, an Obsidian vault for example), it shows them with
+Goni's `todos_show` tool as a list under its reply. Tick a box and Goni marks the task done in its file (or
+not done again); only that line's box changes, and no agent reply is needed. Goni checks each item when the
+agent shows it (the file must be inside the agent's working folder, links and `..` included, and hold a task
+line with that text) and again when you tick it: if the line changed or moved and can't be found by its text,
+the list says so and leaves the file alone. The Artifacts switch turns this tool off too.
+
 Delete any finished message (yours or an agent's) from its hover menu in a room, a thread or a DM; a message
 that started a thread takes its replies with it. A reply still being written is stopped first, then deleted.
 

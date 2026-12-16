@@ -248,6 +248,17 @@ const STEPS: &[&str] = &[
     );",
     // Gemini: what a reply is estimated to be charged, from Google's prices.
     "ALTER TABLE run_usage ADD COLUMN charge_usd REAL;",
+    // Todo lists agents show under replies from Markdown files in their working folder.
+    "CREATE TABLE todo_lists (
+        id          TEXT PRIMARY KEY,
+        message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        agent_id    TEXT NOT NULL,
+        root        TEXT NOT NULL,
+        title       TEXT,
+        items       TEXT NOT NULL,
+        created_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX todo_lists_message_id ON todo_lists (message_id);",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

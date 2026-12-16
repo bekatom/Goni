@@ -182,6 +182,8 @@ export const commands = {
 	createArtifact: (roomId: string, threadId: string | null, input: ArtifactInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("create_artifact", { roomId, threadId, input }, options),
 	/**  My edit or rename of an artifact still at `base_version`. */
 	updateArtifact: (id: string, baseVersion: number, changes: ArtifactChanges_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("update_artifact", { id, baseVersion, changes }, options),
+	/**  Ticks or clears a todo in its file (only its box changes) and returns the reply it is on. */
+	setTodoDone: (listId: string, index: number, done: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("set_todo_done", { listId, index, done }, options),
 	/**  Brings back an old version as a new one. */
 	restoreArtifactVersion: (id: string, version: number, baseVersion: number, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("restore_artifact_version", { id, version, baseVersion }, options),
 	duplicateArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("duplicate_artifact", { id }, options),
@@ -1114,6 +1116,8 @@ export type Message_Deserialize = {
 	 *  own default.
 	 */
 	effort?: string | null,
+	/**  Todo lists an agent showed in this reply, which I can tick. */
+	todos: TodoList_Deserialize[],
 };
 
 export type Message_Serialize = {
@@ -1151,6 +1155,8 @@ export type Message_Serialize = {
 	 *  own default.
 	 */
 	effort: string | null,
+	/**  Todo lists an agent showed in this reply, which I can tick. */
+	todos: TodoList_Serialize[],
 };
 
 /**  A model an account offers, as its agent adapter lists it. */
@@ -1502,6 +1508,34 @@ export type Settings = {
 };
 
 export type StepStatus = "pending" | "inProgress" | "completed" | "failed";
+
+/**  One todo: a task line in a file under the agent's working folder. */
+export type TodoItem = {
+	/**  The file, relative to the folder the list was made in. */
+	file: string,
+	/**  Its line, counted from 1, when it was last seen. */
+	line: number,
+	/**  The task's text as it is in the file, without the box. */
+	text: string,
+	done: boolean,
+};
+
+/**  A list of todos an agent showed under a reply. */
+export type TodoList = TodoList_Serialize | TodoList_Deserialize;
+
+/**  A list of todos an agent showed under a reply. */
+export type TodoList_Deserialize = {
+	id: string,
+	title?: string | null,
+	items: TodoItem[],
+};
+
+/**  A list of todos an agent showed under a reply. */
+export type TodoList_Serialize = {
+	id: string,
+	title: string | null,
+	items: TodoItem[],
+};
 
 /**  Tokens a reply used, as the adapter reported them. */
 export type TokenCounts = {

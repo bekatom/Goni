@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "list_artifact_versions",
     "create_artifact",
     "update_artifact",
+    "set_todo_done",
     "restore_artifact_version",
     "duplicate_artifact",
     "archive_artifact",

@@ -19,6 +19,7 @@ import { ArtifactCards } from "@/components/artifacts/ArtifactCard";
 import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { MyAvatar } from "@/components/MyAvatar";
+import { TodoLists } from "@/components/TodoLists";
 import { ReplyUsageButton } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -312,6 +313,7 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
           {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
           <MessageAttachments attachments={message.attachments} />
           <ArtifactCards artifacts={message.artifacts} />
+          {isAgent && <TodoLists lists={message.todos} />}
           {isAgent && <PermissionCards messageId={message.id} />}
           {isAgent && <MessageFooter message={message} />}
           {!inThread && message.replyCount > 0 && (

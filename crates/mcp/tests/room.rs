@@ -26,6 +26,7 @@ impl RoomHost for FakeApp {
             Call::ArtifactUpdate { id, base_version, .. } => Ok(format!("updated {id} from {base_version}")),
             Call::ArtifactGet { id, .. } => Ok(format!("content of {id}")),
             Call::ArtifactList { .. } => Ok("no artifacts".to_owned()),
+            Call::TodosShow { items, .. } => Ok(format!("showing {} todos", items.len())),
         };
         if let Ok(mut calls) = self.calls.lock() {
             calls.push((session, call));
@@ -89,7 +90,8 @@ async fn tools_reach_the_app_as_their_own_session() {
             "memory_update",
             "room_members",
             "room_post",
-            "room_read"
+            "room_read",
+            "todos_show"
         ]
     );
 
@@ -117,8 +119,19 @@ async fn tools_reach_the_app_as_their_own_session() {
     assert!(!tool(&client, "artifact_update", json!({ "id": "x1", "content": "x" })).await.0);
     assert_eq!(tool(&client, "artifact_get", json!({ "id": "x1" })).await, (true, "content of x1".into()));
     assert_eq!(tool(&client, "artifact_list", json!({})).await, (true, "no artifacts".into()));
+    let todos = json!({ "title": "Today", "items": [{ "file": "Inbox.md", "line": 3, "text": "Call the bank" }] });
+    assert_eq!(tool(&client, "todos_show", todos).await, (true, "showing 1 todos".into()));
+    // Each item must say where it is.
+    assert!(!tool(&client, "todos_show", json!({ "items": [{ "text": "Call the bank" }] })).await.0);
 
     let calls = app.calls.lock().unwrap().clone();
+    assert!(calls.contains(&(
+        Session::new("a1", "r1", None),
+        Call::TodosShow {
+            title: Some("Today".into()),
+            items: vec![goni_mcp::TodoArg { file: "Inbox.md".into(), line: 3, text: "Call the bank".into() }],
+        }
+    )));
     assert!(calls.contains(&(
         Session::new("a1", "r1", None),
         Call::ArtifactCreate {

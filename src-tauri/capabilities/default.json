@@ -21,6 +21,7 @@
     "allow-list-artifact-versions",
     "allow-create-artifact",
     "allow-update-artifact",
+    "allow-set-todo-done",
     "allow-restore-artifact-version",
     "allow-duplicate-artifact",
     "allow-archive-artifact",
