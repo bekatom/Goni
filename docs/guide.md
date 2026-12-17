@@ -61,6 +61,13 @@ open another conversation, or when Goni quits. Goni then also deletes the record
 crashes, or the agent restarts during the chat, that record stays. What the provider keeps on its servers is up to
 the provider.
 
+### Dictation
+
+Click the microphone in any message box and talk: your words appear at the caret as you speak, and a
+wave above them moves as macOS hears your words. Click the microphone again or press Esc to stop. Typing, sending or opening another conversation also stops it. Choose the language in Settings →
+Dictation language; it starts as your Mac's, or English if macOS can't dictate that one (Georgian, for example). The
+first time, macOS asks to allow the microphone and speech recognition.
+
 ### What agents remember
 
 When an agent's session is new (Goni restarted, the model or account changed), Goni tells it what was said

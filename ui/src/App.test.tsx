@@ -14,6 +14,7 @@ import { forwardBody } from "@/components/ForwardDialog";
 import { CharacterCount, charCount } from "@/components/MarkdownEditor";
 import { useMissionLayout } from "@/components/MissionControlPage";
 import { describeWhen, taskPreview } from "@/components/SchedulePage";
+import { dictationLanguage, insertSpoken, type Recognition } from "@/lib/dictation";
 import type {
   Account,
   AccountLimit,
@@ -1483,6 +1484,160 @@ describe("multi-threaded agents", () => {
     expect(within(dialog).getByText(/kept as one chat, "Earlier messages"/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(db.agents[0]?.threaded).toBe(true));
+  });
+});
+
+/** A microphone the test speaks into. */
+class FakeRecognition implements Recognition {
+  static all: FakeRecognition[] = [];
+  lang = "";
+  continuous = false;
+  interimResults = false;
+  onstart: Recognition["onstart"] = null;
+  onresult: Recognition["onresult"] = null;
+  onerror: Recognition["onerror"] = null;
+  onend: Recognition["onend"] = null;
+  state = "new";
+  constructor() {
+    FakeRecognition.all.push(this);
+  }
+  start() {
+    this.state = "listening";
+  }
+  stop() {
+    this.state = "stopped";
+  }
+  abort() {
+    this.state = "aborted";
+  }
+  begin() {
+    act(() => this.onstart?.());
+  }
+  hear(...parts: string[]) {
+    act(() =>
+      this.onresult?.({ results: parts.map((transcript) => ({ isFinal: false, 0: { transcript } })) }),
+    );
+  }
+  end() {
+    act(() => this.onend?.());
+  }
+}
+
+describe("dictation", () => {
+  beforeEach(() => {
+    FakeRecognition.all = [];
+    vi.stubGlobal("webkitSpeechRecognition", FakeRecognition);
+    return () => vi.unstubAllGlobals();
+  });
+
+  async function openDm() {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Message an agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: "@claude" }));
+    const field = (await screen.findByLabelText("Message @claude")) as HTMLTextAreaElement;
+    const button = screen.getByRole("button", { name: "Dictate" });
+    const mic = () => FakeRecognition.all[FakeRecognition.all.length - 1] as FakeRecognition;
+    return { db, user, nav, field, button, mic };
+  }
+
+  it("types what I say at the caret and keeps the last words when I stop", async () => {
+    const { user, field, button, mic } = await openDm();
+    await user.type(field, "Hello team");
+    field.setSelectionRange(5, 5);
+    await user.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    mic().hear("dear");
+    mic().hear("dear old");
+    expect(field.value).toBe("Hello dear old team");
+
+    // macOS ended it by itself: it goes on listening and keeps what it heard.
+    mic().end();
+    expect(FakeRecognition.all).toHaveLength(2);
+    mic().hear("and new");
+    expect(field.value).toBe("Hello dear old and new team");
+
+    await user.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    mic().hear("and newest");
+    mic().end();
+    expect(field.value).toBe("Hello dear old and newest team");
+    expect(FakeRecognition.all).toHaveLength(2);
+  });
+
+  it("stops when I type, send or leave, and drops words that arrive late", async () => {
+    const { db, user, nav, field, button, mic } = await openDm();
+    await user.click(button);
+    mic().hear("First");
+    await user.type(field, "!");
+    expect(mic().state).toBe("aborted");
+    mic().hear("First late");
+    expect(field.value).toBe("First!");
+
+    await user.click(button);
+    mic().hear("Second");
+    await user.type(field, "{Enter}");
+    expect(mic().state).toBe("aborted");
+    mic().hear("Second late");
+    await waitFor(() =>
+      expect(db.calls.find((c) => c.cmd === "post_message")?.args.body).toBe("First! Second"),
+    );
+    await waitFor(() => expect(field.value).toBe(""));
+
+    await user.click(button);
+    expect(mic().state).toBe("listening");
+    await user.click(within(nav).getByRole("button", { name: "Memory" }));
+    expect(mic().state).toBe("aborted");
+  });
+
+  it("shows a wave as words arrive, without opening the microphone itself", async () => {
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    const { user, button, mic } = await openDm();
+    const wave = () => screen.queryByRole("img", { name: "Listening" });
+    const last = () => (wave()?.lastElementChild as HTMLElement | null | undefined)?.style.height;
+
+    // Not before macOS listens: it may still be asking for permission.
+    await user.click(button);
+    expect(wave()).toBeNull();
+    mic().begin();
+    expect(last()).toBe("2px");
+    mic().hear("a");
+    await waitFor(() => expect(last()).not.toBe("2px"));
+    await waitFor(() => expect(last()).toBe("2px"));
+
+    await user.click(button);
+    expect(wave()).toBeNull();
+    expect(mic().state).toBe("stopped");
+    expect(getUserMedia).not.toHaveBeenCalled();
+    Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+
+  it("says how to allow the microphone, and listens in the language from Settings", async () => {
+    const { user, nav, button, mic } = await openDm();
+    await user.click(button);
+    expect(mic().lang).toBe("en-US");
+    act(() => mic().onerror?.({ error: "not-allowed" }));
+    mic().end();
+    expect(await screen.findByText(/allow Goni under Microphone/)).toBeTruthy();
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+
+    act(() => useApp.setState({ view: "settings" }));
+    await user.selectOptions(await screen.findByLabelText("Dictation language"), "ru-RU");
+    await user.click(within(nav).getByRole("button", { name: "@claude" }));
+    await user.click(await screen.findByRole("button", { name: "Dictate" }));
+    expect(mic().lang).toBe("ru-RU");
+  });
+
+  it("starts in the Mac's language when it can, else in English", () => {
+    const none = { getItem: () => null };
+    expect(dictationLanguage(none, "de-DE")).toBe("de-DE");
+    expect(dictationLanguage(none, "fr-LU")).toBe("fr-FR");
+    expect(dictationLanguage(none, "ka-GE")).toBe("en-US");
+    expect(insertSpoken("", "Hi", "").text).toBe("Hi");
+    expect(insertSpoken("Yes", "sure", ", go").text).toBe("Yes sure, go");
   });
 });
 

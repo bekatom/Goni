@@ -6,6 +6,7 @@ import { EmptyState, Page } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AVATAR_TYPES, squareAvatar } from "@/lib/avatarImage";
+import { DICTATION_LANGUAGES, dictationLanguage, languageName, saveDictationLanguage } from "@/lib/dictation";
 import type { ThemePreference } from "@/lib/theme";
 import type { Settings } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -62,9 +63,44 @@ export function SettingsPage() {
             </button>
           ))}
         </fieldset>
+        <DictationSetting />
         <HandoffSetting />
       </div>
     </Page>
+  );
+}
+
+/** The language I speak when dictating; kept on this Mac. */
+function DictationSetting() {
+  const [language, setLanguage] = useState(() => dictationLanguage());
+  const options = DICTATION_LANGUAGES.map((id) => ({ id, name: languageName(id) })).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  return (
+    <section className="mt-8">
+      <h2 className="text-[13px] font-semibold">
+        <label htmlFor="dictation-language">Dictation language</label>
+      </h2>
+      <p className="mt-0.5 text-[13px] text-muted-foreground">
+        The language you speak when you use the microphone in a message. macOS turns your speech into text;
+        for some languages it sends the audio to Apple to do so. Goni never keeps the audio.
+      </p>
+      <select
+        id="dictation-language"
+        value={language}
+        onChange={(e) => {
+          saveDictationLanguage(e.target.value);
+          setLanguage(e.target.value);
+        }}
+        className="mt-3 h-8 rounded-md border border-input bg-background px-2 text-[13px]"
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.name}
+          </option>
+        ))}
+      </select>
+    </section>
   );
 }
 

@@ -28,6 +28,7 @@ and has no server of its own to set up or sign in to.
 - **One shared memory.** A fact one agent learns is there for all of them. You approve what gets saved.
 - **Direct messages.** One conversation with an agent or, if you prefer, separate chats you can pin and rename.
   Temporary chats aren't saved at all.
+- **Dictation.** Talk instead of typing, in any language macOS can dictate.
 - **Artifacts.** Documents, code, small websites and diagrams that agents make, with every version kept.
 - **Mission Control.** What every agent is doing, what is waiting for you, and what it used.
 - **Schedule.** Give an agent a task once, daily, on weekdays or weekly.
@@ -67,6 +68,7 @@ On an Intel Mac, [build it from source](#build-from-source).
   Gemini and Grok.
 - What you write to an agent, with the files and memories that go with it, is sent to that agent's provider
   (Anthropic, OpenAI, Google or xAI), under that provider's terms.
+- Dictation uses macOS speech recognition. For some languages macOS sends the audio to Apple; Goni never keeps it.
 - Goni never reads your Claude, ChatGPT or Grok sign-ins: their own command-line tools keep them. Gemini API keys are
   kept in the macOS Keychain.
 - Agents run on your Mac with your access, and some edit files in their folder without asking. Give each one a working folder and only the tools it needs.
@@ -91,6 +93,8 @@ pnpm lint        # Biome, rustfmt and clippy
 pnpm format      # fix formatting
 pnpm bindings    # regenerate ui/src/bindings.ts from the Rust commands
 ```
+
+Dictation is off under `pnpm dev`, because macOS ties microphone access to the terminal; try it in the built app.
 
 Goni is a [Tauri 2](https://tauri.app) app: a Rust core with a React and TypeScript interface. It talks to agents
 over the [Agent Client Protocol](https://agentclientprotocol.com) and gives them its tools over

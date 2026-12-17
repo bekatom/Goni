@@ -1,4 +1,4 @@
-import { ArrowUp, Gauge, MessageCircleDashed, Paperclip, Square, Users } from "lucide-react";
+import { ArrowUp, Gauge, MessageCircleDashed, Mic, Paperclip, Square, Users } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -14,7 +14,9 @@ import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { DraftAttachments, type DraftFile, readAsBase64 } from "@/components/Attachments";
 import { ProviderBadge } from "@/components/ProviderBadge";
+import { SoundWave } from "@/components/SoundWave";
 import { Button } from "@/components/ui/button";
+import { insertSpoken, useDictation } from "@/lib/dictation";
 import { effortName } from "@/lib/effort";
 import type { Agent, Message } from "@/lib/types";
 import { cn, errorMessage, isMac } from "@/lib/utils";
@@ -108,11 +110,13 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const setError = useApp((s) => s.setError);
+  const dictation = useDictation(setError);
   const [sending, setSending] = useState(false);
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const pendingCaret = useRef<number | null>(null);
   const value = drafts[draftKey] ?? "";
   const files = draftFiles[draftKey] ?? [];
   const staging = files.some((f) => f.status === "staging");
@@ -145,6 +149,11 @@ export function Composer({
     ref.current?.focus();
   }, [draftKey]);
 
+  // What I say belongs to the draft I started in: leaving it turns the microphone off.
+  const { cancel: cancelDictation } = dictation;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs whenever the room or thread changes.
+  useEffect(() => cancelDictation, [draftKey]);
+
   // A quote from a selection: added to this thread's draft, with the caret after it.
   const pendingQuote = useApp((s) =>
     threadId && s.pendingQuote?.threadId === threadId ? s.pendingQuote : null,
@@ -170,11 +179,19 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`;
   }, [value]);
 
+  // Moves the caret in the same update as the text, so a key pressed right after lands where it should.
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
+    if (at === null) return;
+    pendingCaret.current = null;
+    ref.current?.setSelectionRange(at, at);
+  });
+
   function setValue(next: string, nextCaret?: number) {
     setDrafts((d) => ({ ...d, [draftKey]: next }));
     if (nextCaret !== undefined) {
       setCaret(nextCaret);
-      requestAnimationFrame(() => ref.current?.setSelectionRange(nextCaret, nextCaret));
+      pendingCaret.current = nextCaret;
     }
   }
 
@@ -185,6 +202,22 @@ export function Composer({
     const to = temporary ? (openThread ?? roomId) : useTemporary.getState().start(roomId);
     setDrafts((d) => ({ ...d, [to]: d[from] ?? "", [from]: "" }));
     setDraftFiles((d) => ({ ...d, [to]: d[from] ?? [], [from]: [] }));
+  }
+
+  /** Types what I say at the caret, as I say it, until I click again. */
+  function toggleDictation() {
+    ref.current?.focus();
+    if (dictation.listening) {
+      dictation.stop();
+      return;
+    }
+    const at = ref.current?.selectionStart ?? value.length;
+    const before = value.slice(0, at);
+    const after = value.slice(ref.current?.selectionEnd ?? at);
+    dictation.start((heard) => {
+      const { text, caret: end } = insertSpoken(before, heard, after);
+      setValue(text, end);
+    });
   }
 
   function insertMention(name: string) {
@@ -254,6 +287,7 @@ export function Composer({
 
   async function send() {
     if (!canSend) return;
+    dictation.cancel();
     setSending(true);
     const asked = dmAgent && effort ? effort : null;
     const sent = temporary
@@ -287,6 +321,11 @@ export function Composer({
     if (showSuggestions && event.key === "Escape") {
       event.preventDefault();
       setDismissed(true);
+      return;
+    }
+    if (event.key === "Escape" && dictation.listening) {
+      event.preventDefault();
+      dictation.stop();
       return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
@@ -368,6 +407,7 @@ export function Composer({
         )}
       >
         <DraftAttachments files={files} onRemove={removeFile} />
+        {dictation.hearing && <SoundWave heard={dictation.heard} />}
         <div className="flex items-end gap-2">
           <input
             ref={fileInput}
@@ -420,6 +460,8 @@ export function Composer({
             rows={1}
             value={value}
             onChange={(e) => {
+              // Typing takes over from dictation, so the two never write over each other.
+              dictation.cancel();
               setValue(e.target.value);
               setCaret(e.target.selectionStart);
               setDismissed(false);
@@ -441,6 +483,22 @@ export function Composer({
             aria-autocomplete="list"
             className="max-h-60 min-h-7 flex-1 resize-none bg-transparent py-1 text-[14px] leading-5 outline-none placeholder:text-muted-foreground/70"
           />
+          {dictation.supported && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-pressed={dictation.listening}
+              onClick={toggleDictation}
+              title={dictation.listening ? "Stop dictating (Esc)" : "Dictate"}
+              className={cn(
+                dictation.listening &&
+                  "bg-destructive/10 text-destructive hover:bg-destructive/20 hover:text-destructive",
+              )}
+            >
+              <Mic />
+              <span className="sr-only">Dictate</span>
+            </Button>
+          )}
           {working > 0 && (
             <Button
               variant="secondary"
