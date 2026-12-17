@@ -391,7 +391,6 @@ export function Composer({
             <Paperclip />
             <span className="sr-only">Attach files</span>
           </Button>
-          {dmAgent && <EffortPicker agent={dmAgent} value={effort} onChange={setEffort} />}
           {offersTemporary && (
             <button
               type="button"
@@ -407,16 +406,15 @@ export function Composer({
                     : "Temporary chat: not saved, not remembered"
               }
               className={cn(
-                "flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors duration-150",
-                temporary
-                  ? "bg-primary-soft font-medium text-primary"
-                  : "text-muted-foreground hover:bg-hover",
+                "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150",
+                temporary ? "bg-primary-soft text-primary" : "text-muted-foreground hover:bg-hover",
               )}
             >
               <MessageCircleDashed className="size-4" aria-hidden />
-              Temporary
+              <span className="sr-only">Temporary</span>
             </button>
           )}
+          {dmAgent && <EffortPicker agent={dmAgent} value={effort} onChange={setEffort} />}
           <textarea
             ref={ref}
             rows={1}
