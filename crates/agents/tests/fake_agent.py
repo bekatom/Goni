@@ -3,7 +3,7 @@
 hello -> streams two chunks and a tool call; permission -> asks, then says what was chosen;
 slow -> streams, then waits for session/cancel; silent -> sends nothing until session/cancel (like an
 overloaded Gemini model); crash -> exits with an error on stderr;
-model -> says the session's model; effort? -> says its effort; cwd? -> says its folder; mcp? -> names the session's MCP servers;
+model -> says the session's model; effort? -> says its effort; cwd? -> says its folder; closed? / deleted? -> its session and those closed / deleted; heard? -> the prompt it got; mcp? -> names the session's MCP servers;
 whoami? -> how it was authenticated and what the prompt held (like Gemini CLI: `authenticate` with an API key
 in _meta; with FAKE_REQUIRES_AUTH set, sessions need it first, and a key starting "AIzaBad" is refused).
 Sessions offer the models "default" and "fast", and an effort option (like Codex's reasoning_effort):
@@ -32,6 +32,8 @@ servers = {}  # session -> names of its MCP servers
 cwds = {}  # session -> its folder
 api_key = None  # the key `authenticate` gave
 auth_calls = 0
+closed = []  # sessions closed, in order
+deleted = []  # sessions deleted, in order
 
 def model_options(session):
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": models[session],
@@ -55,7 +57,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
         continue
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}, "delete": {}}}, "authMethods": []}})
     elif method == "session/new":
         sessions += 1
         prompt = (params.get("_meta") or {}).get("systemPrompt", {}).get("append", "")
@@ -71,6 +73,12 @@ for line in sys.stdin:
                 "availableModels": [{"modelId": m, "name": m.title()} for m in MODELS]}}})
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": session, "configOptions": model_options(session)}})
+    elif method == "session/delete":
+        deleted.append(params["sessionId"].split(":")[0])
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/close":
+        closed.append(params["sessionId"].split(":")[0])
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/set_model":
         session, value = params["sessionId"], params["modelId"]
         if value not in MODELS:
@@ -116,6 +124,15 @@ for line in sys.stdin:
             leaked = bool(api_key) and (any(api_key in v for v in os.environ.values()) or any(api_key in a for a in sys.argv))
             first = parts[0].get("text", "")[:20]
             chunk(session, f"auth={auth_calls} key={api_key[-4:] if api_key else 'none'} parts={len(parts)} first={first} leaked={leaked} model={models[session]}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "deleted?" in text:
+            chunk(session, f"{session.split(':')[0]} deleted={','.join(deleted)}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "closed?" in text:
+            chunk(session, f"{session.split(':')[0]} closed={','.join(closed)}")
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif "heard?" in text:
+            chunk(session, " | ".join(p.get("text", "") for p in parts))
             send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif "mcp?" in text:
             chunk(session, servers[session] or "none")

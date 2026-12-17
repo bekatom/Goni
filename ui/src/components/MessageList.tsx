@@ -60,13 +60,46 @@ export function toRows(messages: Message[]): Row[] {
   });
 }
 
+/** A room's timeline. */
 export function MessageList({ room }: { room: Room }) {
   const messages = useApp((s) => s.messages[room.id]);
   const hasOlder = useApp((s) => s.hasOlder[room.id] ?? false);
   const loadingOlder = useApp((s) => s.loadingOlder[room.id] ?? false);
   const loadLatest = useApp((s) => s.loadLatest);
   const loadOlder = useApp((s) => s.loadOlder);
+  useEffect(() => {
+    if (!useApp.getState().messages[room.id]) void loadLatest(room.id);
+  }, [room.id, loadLatest]);
+  return (
+    <Messages
+      key={room.id}
+      roomId={room.id}
+      messages={messages}
+      intro={messages && !hasOlder && <RoomIntro room={room} />}
+      loadOlder={hasOlder && !loadingOlder ? () => loadOlder(room.id) : undefined}
+    />
+  );
+}
 
+/** A scrolling list of messages that follows new ones and jumps to a message picked elsewhere. */
+export function Messages({
+  roomId,
+  messages,
+  intro,
+  loadOlder,
+  inChat = false,
+  temporary = false,
+}: {
+  roomId: string;
+  messages: Message[] | undefined;
+  intro?: React.ReactNode;
+  /** Loads an older page and returns its length; missing when there is none (or one is coming). */
+  loadOlder?: () => Promise<number>;
+  /** The messages are one chat with a multi-threaded agent. */
+  inChat?: boolean;
+  /** They are not saved: they can be copied, and nothing else. */
+  temporary?: boolean;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const rows = messages ? toRows(messages) : [];
@@ -79,11 +112,6 @@ export function MessageList({ room }: { room: Room }) {
     overscan: 10,
     initialRect: { width: 800, height: 600 },
   });
-
-  useEffect(() => {
-    stickToBottom.current = true;
-    if (!useApp.getState().messages[room.id]) void loadLatest(room.id);
-  }, [room.id, loadLatest]);
 
   // Follow the conversation when we are at the bottom (first load, my own messages, replies).
   // Also follows a streaming reply as it grows.
@@ -99,14 +127,14 @@ export function MessageList({ room }: { room: Room }) {
   const focus = useApp((s) => s.focus);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (!focus || focus.roomId !== room.id) return;
+    if (!focus || focus.roomId !== roomId) return;
     const index = rows.findIndex((r) => r.message.id === focus.messageId);
     if (index === -1) return;
     stickToBottom.current = false;
     virtualizer.scrollToIndex(index, { align: "center" });
     setHighlighted(focus.messageId);
     useApp.setState({ focus: null });
-  }, [focus, room.id, rows, virtualizer]);
+  }, [focus, roomId, rows, virtualizer]);
   useEffect(() => {
     if (!highlighted) return;
     const timer = setTimeout(() => setHighlighted(null), HIGHLIGHT_MS);
@@ -117,12 +145,12 @@ export function MessageList({ room }: { room: Room }) {
     const el = scrollRef.current;
     if (!el) return;
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
-    if (el.scrollTop < 200 && hasOlder && !loadingOlder) {
-      const added = await loadOlder(room.id);
+    if (el.scrollTop < 200 && loadOlder) {
+      const added = await loadOlder();
       // Keep the message that was at the top in place after older ones are prepended.
       if (added > 0) virtualizer.scrollToIndex(added, { align: "start" });
     }
-  }, [hasOlder, loadingOlder, loadOlder, room.id, virtualizer]);
+  }, [loadOlder, virtualizer]);
 
   return (
     <div
@@ -131,7 +159,7 @@ export function MessageList({ room }: { room: Room }) {
       className="selectable flex-1 overflow-y-auto"
       data-testid="message-list"
     >
-      {messages && !hasOlder && <RoomIntro room={room} />}
+      {intro}
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
           const row = rows[item.index];
@@ -148,7 +176,7 @@ export function MessageList({ room }: { room: Room }) {
               data-highlighted={row.message.id === highlighted || undefined}
               style={{ transform: `translateY(${item.start}px)` }}
             >
-              <MessageRow row={row} />
+              <MessageRow row={row} inThread={inChat} inChat={inChat} temporary={temporary} />
             </div>
           );
         })}
@@ -216,13 +244,23 @@ function RoomIntro({ room }: { room: Room }) {
   );
 }
 
-export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boolean }) {
+export function MessageRow({
+  row,
+  inThread = false,
+  inChat = false,
+  temporary = false,
+}: {
+  row: Row;
+  inThread?: boolean;
+  inChat?: boolean;
+  temporary?: boolean;
+}) {
   const { message, showHeader, showDay } = row;
   const openThread = useApp((s) => s.openThread);
-  const threadOpen = useApp((s) => s.openThreadId === message.id);
+  const threadOpen = useApp((s) => !inChat && s.openThreadId === message.id);
   const canThread = !inThread && !message.threadId && message.status !== "streaming";
   // A reply being written can only be stopped; it can be deleted once it ends.
-  const canDelete = message.status !== "streaming";
+  const canDelete = !temporary && message.status !== "streaming";
   const [deleting, setDeleting] = useState(false);
   const agents = useWorkspace((s) => s.agents);
   const isMe = message.author.kind === "me";
@@ -332,6 +370,13 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
             </button>
           )}
         </div>
+        {temporary && message.status !== "streaming" && message.body.trim() && (
+          <div className="absolute top-1 right-4 hidden items-center gap-px rounded-md border border-border bg-background p-px shadow-sm focus-within:flex group-hover:flex">
+            <ToolbarButton label="Copy as Markdown" onClick={() => void copyMarkdown(message.body)}>
+              <Copy />
+            </ToolbarButton>
+          </div>
+        )}
         {(canThread || canDelete) && (
           <div className="absolute top-1 right-4 hidden items-center gap-px rounded-md border border-border bg-background p-px shadow-sm focus-within:flex group-hover:flex">
             {isAgent && message.status !== "streaming" && <ReplyUsageButton messageId={message.id} />}
@@ -371,21 +416,33 @@ export function MessageRow({ row, inThread = false }: { row: Row; inThread?: boo
             )}
           </div>
         )}
-        {deleting && <DeleteMessageDialog message={message} onClose={() => setDeleting(false)} />}
+        {deleting && (
+          <DeleteMessageDialog message={message} inChat={inChat} onClose={() => setDeleting(false)} />
+        )}
       </article>
     </div>
   );
 }
 
-function DeleteMessageDialog({ message, onClose }: { message: Message; onClose: () => void }) {
+function DeleteMessageDialog({
+  message,
+  inChat,
+  onClose,
+}: {
+  message: Message;
+  inChat: boolean;
+  onClose: () => void;
+}) {
   const deleteMessage = useApp((s) => s.deleteMessage);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const replies = message.threadId ? 0 : message.replyCount;
   const description =
-    replies > 0
-      ? `Its thread goes too: ${replies === 1 ? "1 reply" : `${replies} replies`}. This can't be undone.`
-      : "It goes for good, with any files attached to it. This can't be undone.";
+    inChat && !message.threadId
+      ? "It started this chat, so the whole chat goes too. This can't be undone."
+      : replies > 0
+        ? `Its thread goes too: ${replies === 1 ? "1 reply" : `${replies} replies`}. This can't be undone.`
+        : "It goes for good, with any files attached to it. This can't be undone.";
   return (
     <Dialog
       open

@@ -4,6 +4,7 @@ import { Dialog } from "@/components/ui/dialog";
 import type { Room } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useWorkspace } from "@/state/workspace";
 
 type Props = { room: Room; open: boolean; onOpenChange: (open: boolean) => void };
 
@@ -12,6 +13,7 @@ export function ConfirmDeleteDialog({ room, open, onOpenChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const dm = room.dmAgentId !== null;
+  const chats = useWorkspace((s) => s.agents.some((a) => a.id === room.dmAgentId && a.threaded));
 
   async function confirm() {
     setDeleting(true);
@@ -32,7 +34,13 @@ export function ConfirmDeleteDialog({ room, open, onOpenChange }: Props) {
         setError(null);
         onOpenChange(next);
       }}
-      title={dm ? `Delete your conversation with @${room.name}?` : `Delete #${room.name}?`}
+      title={
+        chats
+          ? `Delete all your chats with @${room.name}?`
+          : dm
+            ? `Delete your conversation with @${room.name}?`
+            : `Delete #${room.name}?`
+      }
       description={
         dm
           ? "All its messages are deleted from this Mac. This cannot be undone. The agent stays."
@@ -49,7 +57,7 @@ export function ConfirmDeleteDialog({ room, open, onOpenChange }: Props) {
           Cancel
         </Button>
         <Button variant="destructive" onClick={confirm} disabled={deleting}>
-          {dm ? "Delete conversation" : "Delete room"}
+          {chats ? "Delete all chats" : dm ? "Delete conversation" : "Delete room"}
         </Button>
       </div>
     </Dialog>

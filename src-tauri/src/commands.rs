@@ -2,8 +2,8 @@
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
 use goni_core::{
-    ActivityFilter, ActivityItem, AgentActivity, Author, Message, MessageStatus, PermissionRequest, Room, SearchHit,
-    Settings,
+    ActivityFilter, ActivityItem, AgentActivity, Author, Chat, Message, MessageStatus, PermissionRequest, Room,
+    SearchHit, Settings,
 };
 use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
@@ -115,6 +115,26 @@ pub async fn list_thread(state: State<'_, AppState>, thread_id: String) -> Resul
     with_store(&state.store, move |s| s.list_thread(&thread_id, 1000)).await
 }
 
+/// The chats in a multi-threaded agent's direct messages: pinned first, then by latest activity.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_chats(state: State<'_, AppState>, room_id: String) -> Result<Vec<Chat>, CommandError> {
+    with_store(&state.store, move |s| s.list_chats(&room_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_chat(state: State<'_, AppState>, id: String, title: String) -> Result<Chat, CommandError> {
+    with_store(&state.store, move |s| s.rename_chat(&id, &title)).await
+}
+
+/// Pins a chat to the top of its agent's list, or unpins it.
+#[tauri::command]
+#[specta::specta]
+pub async fn pin_chat(state: State<'_, AppState>, id: String, pinned: bool) -> Result<Chat, CommandError> {
+    with_store(&state.store, move |s| s.set_chat_pinned(&id, pinned)).await
+}
+
 /// The direct-message room with an agent, created the first time.
 #[tauri::command]
 #[specta::specta]
@@ -154,6 +174,12 @@ pub async fn search_messages(state: State<'_, AppState>, query: String) -> Resul
 #[tauri::command]
 #[specta::specta]
 pub async fn retry_message(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    if let Some((agent_id, message)) = state.temporary.take_failed(&id) {
+        let conv = runner::Conv::of(&message);
+        let _ = MessageDeleted { id: message.id, room_id: message.room_id, thread_id: message.thread_id }.emit(&app);
+        runner::start(app, agent_id, conv, 0);
+        return Ok(());
+    }
     let message = with_store(&state.store, {
         let id = id.clone();
         move |s| s.get_message(&id)
@@ -164,6 +190,10 @@ pub async fn retry_message(app: AppHandle, state: State<'_, AppState>, id: Strin
     };
     if message.status != MessageStatus::Failed {
         return Err(CommandError::invalid("Only a failed reply can be tried again."));
+    }
+    if message.reply_count > 0 {
+        // Trying again replaces it, and its thread would go with it.
+        return Err(CommandError::invalid("This reply has a thread. Send a new message instead."));
     }
     let conv = runner::Conv::of(&message);
     if state.runs.hops(&agent_id, &conv).is_some() {

@@ -196,6 +196,10 @@ struct Conn {
     /// ACP session id → the run listening to it.
     runs: Runs,
     costs: Costs,
+    /// Whether the adapter can close a session (ACP `session/close`).
+    can_close: bool,
+    /// Whether it can delete one, with the record it keeps on disk (ACP `session/delete`).
+    can_delete: bool,
 }
 
 /// What one prompt asks of its session, beyond the agent's spec.
@@ -207,7 +211,14 @@ pub struct PromptOptions<'a> {
     pub effort: Option<&'a str>,
     /// Folder for the session instead of the agent's; a session in another folder is replaced.
     pub cwd: Option<&'a std::path::Path>,
+    /// What was said before in this conversation. Sent only when the session is new: the agent
+    /// restarted, moved to another model or account, or its session was closed.
+    pub history: Option<&'a str>,
 }
+
+/// Sessions an agent keeps open besides those working. Each may hold a process of its own
+/// (Claude), so older ones are closed; they come back with their history.
+const IDLE_SESSIONS: usize = 8;
 
 /// One room's ACP session.
 struct Session {
@@ -219,6 +230,9 @@ struct Session {
     instructions: Option<String>,
     /// Its effort option, if the model has one.
     effort: Option<EffortState>,
+    /// No prompt has been sent to it yet.
+    fresh: bool,
+    last_used: std::time::Instant,
 }
 
 /// A session's effort option: how to set it, what the model started at and what it is now.
@@ -278,7 +292,11 @@ impl AgentPool {
         let conn = self.conn_for(spec).await?;
         let session_id = conn.session_for(room_id, options).await?;
         let mut parts = parts;
-        if let Some(instructions) = conn.take_instructions(room_id).await {
+        let (fresh, instructions) = conn.take_first(room_id).await;
+        if fresh && let Some(history) = options.history {
+            parts.insert(0, PromptPart::Text(history.to_owned()));
+        }
+        if let Some(instructions) = instructions {
             parts.insert(0, PromptPart::Text(format!("{INSTRUCTIONS_INTRO}\n\n{instructions}\n\n---")));
         }
         let cost_before = conn.cost(&session_id);
@@ -345,6 +363,27 @@ impl AgentPool {
         // ACP: the client must answer pending permission requests with "cancelled".
         self.withdraw_permissions(&session_id);
         conn.process.notify("session/cancel", json!({ "sessionId": session_id }));
+    }
+
+    /// Drops a conversation's session for good: the agent deletes it with its own record on disk,
+    /// or closes it and Goni deletes the record. Call it once no prompt is running there.
+    pub async fn forget_session(&self, agent_id: &str, room_id: &str) {
+        let Some(conn) = self.existing(agent_id).await else { return };
+        let Some(session) = conn.sessions.lock().await.remove(room_id) else { return };
+        if let Ok(mut costs) = conn.costs.lock() {
+            costs.remove(&session.id);
+        }
+        let method = if conn.can_delete { "session/delete" } else { "session/close" };
+        if (conn.can_delete || conn.can_close)
+            && let Err(error) = conn.process.request(method, json!({ "sessionId": session.id })).await
+        {
+            tracing::warn!(%error, method, "could not drop a session");
+        }
+        if !conn.can_delete
+            && let Err(error) = crate::forget::delete_record(conn.spec.provider, &conn.spec.process, &session.id).await
+        {
+            tracing::warn!(error, "could not delete a session's record");
+        }
     }
 
     /// Answers a permission request: `Some(option id)` to pick an option, `None` to decline.
@@ -430,14 +469,23 @@ impl AgentPool {
             Arc::clone(&self.permissions),
             spec.tools.denied_kinds(),
         ));
-        initialize(&process).await?;
+        let (can_close, can_delete) = initialize(&process).await?;
         authenticate(&process, &spec.process).await?;
         tracing::info!(agent = %spec.agent_id, "agent process started");
-        Ok(Arc::new(Conn { spec: spec.clone(), process, sessions: tokio::sync::Mutex::default(), runs, costs }))
+        Ok(Arc::new(Conn {
+            spec: spec.clone(),
+            process,
+            sessions: tokio::sync::Mutex::default(),
+            runs,
+            costs,
+            can_close,
+            can_delete,
+        }))
     }
 }
 
-async fn initialize(process: &AcpProcess) -> Result<(), PoolError> {
+/// Starts the protocol; returns whether the agent can close sessions, and delete them.
+async fn initialize(process: &AcpProcess) -> Result<(bool, bool), PoolError> {
     let init = process.request(
         "initialize",
         json!({
@@ -447,7 +495,14 @@ async fn initialize(process: &AcpProcess) -> Result<(), PoolError> {
         }),
     );
     match tokio::time::timeout(START_TIMEOUT, init).await {
-        Ok(result) => result.map(|_| ()).map_err(PoolError::from),
+        Ok(result) => result
+            .map(|r| {
+                let can = |what: &str| {
+                    r.pointer(&format!("/agentCapabilities/sessionCapabilities/{what}")).is_some_and(|c| !c.is_null())
+                };
+                (can("close"), can("delete"))
+            })
+            .map_err(PoolError::from),
         Err(_) => {
             process.kill();
             Err(PoolError::StartTimeout)
@@ -635,15 +690,47 @@ impl Conn {
         self.costs.lock().ok()?.get(session_id).copied()
     }
 
-    /// The system prompt to put before this room's first message, once.
-    async fn take_instructions(&self, room_id: &str) -> Option<String> {
-        self.sessions.lock().await.get_mut(room_id)?.instructions.take()
+    /// Whether this is the session's first prompt, and the system prompt to put before it, if
+    /// the adapter has no field for one. Once per session.
+    async fn take_first(&self, room_id: &str) -> (bool, Option<String>) {
+        match self.sessions.lock().await.get_mut(room_id) {
+            Some(session) => (std::mem::take(&mut session.fresh), session.instructions.take()),
+            None => (false, None),
+        }
+    }
+
+    /// Closes the sessions used longest ago, beyond [`IDLE_SESSIONS`], that no run is using.
+    fn close_idle(&self, sessions: &mut HashMap<String, Session>, keep: &str) {
+        if !self.can_close {
+            return;
+        }
+        let Ok(runs) = self.runs.lock() else { return };
+        let mut idle: Vec<(std::time::Instant, String)> = sessions
+            .iter()
+            .filter(|(room, s)| room.as_str() != keep && !runs.contains_key(&s.id))
+            .map(|(room, s)| (s.last_used, room.clone()))
+            .collect();
+        drop(runs);
+        idle.sort();
+        for (_, room) in idle.iter().take(idle.len().saturating_sub(IDLE_SESSIONS)) {
+            let Some(session) = sessions.remove(room) else { continue };
+            if let Ok(mut costs) = self.costs.lock() {
+                costs.remove(&session.id);
+            }
+            let process = Arc::clone(&self.process);
+            // In the background: the next prompt does not wait for it.
+            tokio::spawn(async move {
+                if let Err(error) = process.request("session/close", json!({ "sessionId": session.id })).await {
+                    tracing::debug!(%error, "could not close an idle session");
+                }
+            });
+        }
     }
 
     /// The room's session, created the first time, set to the effort this prompt asks for (or the
     /// agent's, or else the model's own default).
     async fn session_for(&self, room_id: &str, options: PromptOptions<'_>) -> Result<String, PoolError> {
-        let PromptOptions { mcp_servers, effort, cwd } = options;
+        let PromptOptions { mcp_servers, effort, cwd, .. } = options;
         let cwd = cwd.unwrap_or(&self.spec.cwd);
         let mut sessions = self.sessions.lock().await;
         // The room's folder changed: its next session starts there (the old one is left to close
@@ -655,12 +742,15 @@ impl Conn {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(self.new_session(mcp_servers, cwd).await?),
         };
+        session.last_used = std::time::Instant::now();
         if let Some(state) = &mut session.effort {
             self.apply_effort(&session.id, state, effort).await;
         } else if let Some(wanted) = effort.or(self.spec.effort.as_deref()) {
             tracing::warn!(effort = %wanted, "this model has no effort setting; using its default");
         }
-        Ok(session.id.clone())
+        let id = session.id.clone();
+        self.close_idle(&mut sessions, room_id);
+        Ok(id)
     }
 
     async fn new_session(&self, mcp_servers: &[McpServer], cwd: &std::path::Path) -> Result<Session, PoolError> {
@@ -702,7 +792,7 @@ impl Conn {
         });
         let instructions = (self.spec.provider == Provider::Gemini && !self.spec.system_prompt.trim().is_empty())
             .then(|| self.spec.system_prompt.clone());
-        Ok(Session { id, cwd: cwd.to_owned(), instructions, effort })
+        Ok(Session { id, cwd: cwd.to_owned(), instructions, effort, fresh: true, last_used: std::time::Instant::now() })
     }
 
     /// Switches the session to the first offered of: the prompt's effort, the agent's, the

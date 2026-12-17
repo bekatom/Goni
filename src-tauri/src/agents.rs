@@ -41,6 +41,8 @@ pub struct AgentForm {
     /// One of Goni's avatar colours, or blank.
     pub color: String,
     pub tools: AgentTools,
+    /// Separate chats in its direct messages, instead of one conversation.
+    pub threaded: bool,
 }
 
 impl From<AgentForm> for AgentInput {
@@ -56,6 +58,7 @@ impl From<AgentForm> for AgentInput {
             avatar: f.avatar,
             color: f.color,
             tools: f.tools,
+            threaded: f.threaded,
         }
     }
 }
@@ -72,6 +75,20 @@ pub async fn create_agent(state: State<'_, AppState>, agent: AgentForm) -> Resul
 #[specta::specta]
 pub async fn update_agent(state: State<'_, AppState>, id: String, agent: AgentForm) -> Result<Agent, CommandError> {
     let input = AgentInput::from(agent);
+    let (dm, switching) = with_store(&state.store, {
+        let (id, threaded) = (id.clone(), input.threaded);
+        move |s| {
+            let dm = s.list_rooms()?.into_iter().find(|r| r.dm_agent_id.as_deref() == Some(id.as_str()));
+            Ok((dm, s.get_agent(&id)?.threaded != threaded))
+        }
+    })
+    .await?;
+    // Switching moves its direct messages into (or out of) chats: not under a reply being written.
+    if switching && dm.is_some_and(|r| !state.runs.in_room(&r.id).is_empty()) {
+        return Err(CommandError::invalid(
+            "This agent is replying in its direct messages. Wait or stop it, then change Multi-threaded.",
+        ));
+    }
     with_store(&state.store, move |s| s.update_agent(&id, &input)).await
 }
 

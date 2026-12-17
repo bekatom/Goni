@@ -259,6 +259,14 @@ const STEPS: &[&str] = &[
         created_at  INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX todo_lists_message_id ON todo_lists (message_id);",
+    // Multi-threaded agents: their direct messages are chats, each a thread with a title.
+    "ALTER TABLE agents ADD COLUMN threaded INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE chats (
+        id     TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        title  TEXT NOT NULL
+    ) STRICT;",
+    // Chats I pin stay at the top of their list.
+    "ALTER TABLE chats ADD COLUMN pinned_at INTEGER;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

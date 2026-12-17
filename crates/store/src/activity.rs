@@ -37,6 +37,8 @@ const ENTRIES: &str = "
            END AS detail
     FROM messages m
     WHERE m.status != 'streaming'
+      -- A scheduled job's task, posted to start its chat: the job's reply is the news.
+      AND NOT (m.author_kind = 'me' AND m.schedule_title IS NOT NULL)
     UNION ALL
     SELECT 'artifact',
            v.created_at,

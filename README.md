@@ -225,9 +225,27 @@ permission request for a tool that is off is turned down without asking you.
    In a DM you can also pick an effort for your messages from the gauge beside the attach button. It
    applies to the agent's replies to them, stays chosen for that DM until you switch back to Default, and is
    shown on each message it was used for.
+   **Multi-threaded** turns the agent's direct messages into separate chats, like ChatGPT. Your first message
+   starts a chat and names it. The chats are in a column beside the open one, with New chat on top and Pin,
+   Rename and Delete on each; pinned chats stay first. The agent can answer in several at once. Each chat has its own history; shared memory still
+   reaches all of them. A scheduled job or a forwarded message to the agent starts a new chat. Rooms are not
+   affected. Turning it on keeps the conversation so far as one chat, "Earlier messages"; turning it off
+   leaves each chat as a thread in the one conversation.
 4. In a room, write `@claude …`. One run per agent and room at a time; mention it again while it
    works and it runs once more afterwards. Stop with the reply's Stop link, the composer's stop
    button, or ⌘.
+
+**Temporary** in a direct message's composer starts a chat that Goni doesn't save: it stays in memory, so it is
+never in the chats, search, Mission Control or Files, and its tokens aren't on the Usage page. The agent gets no
+shared memory or room tools there (its own tools, like editing files, still work). It ends with End chat, when you
+open another conversation, or when Goni quits. Goni then also deletes the record the agent's CLI kept of it
+(`session/delete` for Claude and ChatGPT; the session's files in the account's folder for Gemini and Grok). If Goni
+crashes, or the agent restarts during the chat, that record stays. What the provider keeps on its servers is up to
+the provider.
+
+When an agent's session is new (Goni restarted, the model or account changed), Goni tells it what was said
+before in that room, thread or chat: up to the newest 200 messages or 60,000 characters. An agent keeps its 8
+latest idle sessions open and closes older ones, where its adapter supports that; they come back the same way.
 
 Goni never reads or stores your Claude, ChatGPT or Grok credentials: the `claude`, `codex` and `grok` CLIs
 keep them per account folder. A Gemini API key is kept only in the macOS Keychain.

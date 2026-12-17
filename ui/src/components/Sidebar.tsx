@@ -20,6 +20,7 @@ import { DropdownMenu } from "radix-ui";
 import { type ReactNode, useState } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
+import { showChat } from "@/components/Chats";
 import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
@@ -479,7 +480,7 @@ function DirectMessages({
             <li key={room.id}>
               <NavItem
                 active={room.id === activeRoomId}
-                onClick={() => selectRoom(room.id)}
+                onClick={() => (agent?.threaded ? showChat(room.id, null) : selectRoom(room.id))}
                 icon={<AgentAvatar agent={agent} size="xs" />}
                 star={
                   room.dmAgentId
@@ -561,7 +562,11 @@ function Favorites({
               <li key={agent.id}>
                 <NavItem
                   active={dm !== undefined && dm.id === activeRoomId}
-                  onClick={() => (dm ? selectRoom(dm.id) : void openDm(agent.id))}
+                  onClick={() => {
+                    if (!dm) void openDm(agent.id);
+                    else if (agent.threaded) showChat(dm.id, null);
+                    else selectRoom(dm.id);
+                  }}
                   icon={<AgentAvatar agent={agent} size="xs" />}
                   star={{ starred: true, name: `@${agent.name}`, toggle: () => toggleAgent(agent.id) }}
                 >

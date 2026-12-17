@@ -23,6 +23,7 @@ export type {
   Author,
   Briefing_Serialize as Briefing,
   BriefingItem_Serialize as BriefingItem,
+  Chat,
   ErrorAction,
   ExportFormat,
   ImportItem,

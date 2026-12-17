@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 mod activity;
 mod artifacts;
 mod briefing;
+mod chats;
 mod memory;
 mod migrations;
 mod todos;
@@ -54,6 +55,8 @@ pub struct AgentInput {
     /// One of Goni's avatar colours, or blank.
     pub color: String,
     pub tools: AgentTools,
+    /// Separate chats in its direct messages.
+    pub threaded: bool,
 }
 
 impl AgentInput {
@@ -69,6 +72,7 @@ impl AgentInput {
             avatar: String::new(),
             color: String::new(),
             tools: AgentTools::default(),
+            threaded: false,
         }
     }
 }
@@ -81,7 +85,8 @@ pub fn now_ms() -> TimestampMs {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).unwrap_or(0)
 }
 
-fn new_id() -> String {
+/// A new id. UUIDv7, so ids sort by time.
+pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
@@ -300,7 +305,7 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id, avatar, color, tools, effort";
+const AGENT_COLUMNS: &str = "id, name, account_id, instructions, working_dir, created_at, model, fallback_account_id, avatar, color, tools, effort, threaded";
 
 fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -315,6 +320,7 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         avatar: row.get(8)?,
         color: row.get(9)?,
         tools: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
+        threaded: row.get(12)?,
         created_at: row.get(5)?,
     })
 }
@@ -582,6 +588,19 @@ impl Store {
                 return Err(StoreError::NotFound("Attachment"));
             }
         }
+        if thread_id.is_none() && self.has_chats(room_id)? {
+            let title = match goni_core::chat_title_from(&body) {
+                Some(title) => title,
+                // Only files: named after the first.
+                None => tx
+                    .query_row("SELECT name FROM attachments WHERE message_id = ?1 ORDER BY id LIMIT 1", [&id], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .unwrap_or_else(|| "New chat".into()),
+            };
+            chats::insert(&tx, &id, &title)?;
+        }
         tx.commit()?;
         self.get_message(&id)
     }
@@ -729,6 +748,28 @@ impl Store {
              WHERE status = 'streaming'",
             [],
         )?)
+    }
+
+    /// The finished messages of a conversation before the message `before` (or all of it), at most
+    /// `limit` (the newest), oldest first: what an agent whose session is gone has to be told again.
+    pub fn messages_before(
+        &self,
+        room_id: &str,
+        thread_id: Option<&str>,
+        before: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m
+             WHERE m.room_id = ?1 AND m.status NOT IN ('streaming', 'failed') AND {}
+               AND (?2 IS NULL OR m.id < ?2)
+             ORDER BY m.id DESC LIMIT ?3",
+            in_conversation("m", "?4"),
+        ))?;
+        let rows = stmt.query_map(params![room_id, before, limit.clamp(1, 500), thread_id], message_from_row)?;
+        let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+        messages.reverse();
+        Ok(messages)
     }
 
     /// What an agent has not seen yet in a conversation (a room's timeline, or one thread when
@@ -952,8 +993,8 @@ impl Store {
         let id = new_id();
         self.conn.execute(
             "INSERT INTO agents (id, name, account_id, instructions, working_dir, model, fallback_account_id,
-                                 avatar, color, tools, created_at, effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                 avatar, color, tools, created_at, effort, threaded)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 a.name,
@@ -966,7 +1007,8 @@ impl Store {
                 a.color,
                 a.tools,
                 now_ms(),
-                a.effort
+                a.effort,
+                input.threaded
             ],
         )?;
         self.get_agent(&id)
@@ -974,9 +1016,12 @@ impl Store {
 
     pub fn update_agent(&self, id: &str, input: &AgentInput) -> Result<Agent> {
         let a = self.check_agent_input(input, Some(id))?;
-        let changed = self.conn.execute(
+        let was_threaded = self.get_agent(id)?.threaded;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE agents SET name = ?2, account_id = ?3, instructions = ?4, working_dir = ?5, model = ?6,
-                               fallback_account_id = ?7, avatar = ?8, color = ?9, tools = ?10, effort = ?11
+                               fallback_account_id = ?7, avatar = ?8, color = ?9, tools = ?10, effort = ?11,
+                               threaded = ?12
              WHERE id = ?1",
             params![
                 id,
@@ -989,12 +1034,14 @@ impl Store {
                 a.avatar,
                 a.color,
                 a.tools,
-                a.effort
+                a.effort,
+                input.threaded
             ],
         )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound("Agent"));
+        if input.threaded && !was_threaded {
+            chats::adopt_timeline(&tx, id)?;
         }
+        tx.commit()?;
         self.get_agent(id)
     }
 

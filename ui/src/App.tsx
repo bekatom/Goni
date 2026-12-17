@@ -91,10 +91,10 @@ export function App() {
         event.preventDefault();
         useApp.getState().setView("settings");
       } else if (key === ".") {
-        const { selectedRoomId, stopRoom } = useApp.getState();
+        const { selectedRoomId, stopHere } = useApp.getState();
         if (selectedRoomId) {
           event.preventDefault();
-          void stopRoom(selectedRoomId);
+          void stopHere();
         }
       }
     }

@@ -8,9 +8,6 @@ use tauri::State;
 use crate::error::CommandError;
 use crate::state::{AppState, with_store};
 
-/// Staged files not sent within a day are cleaned up when Goni starts.
-const STAGED_FOR_MS: i64 = 24 * 60 * 60 * 1000;
-
 pub fn attachments_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("attachments")
 }
@@ -114,10 +111,11 @@ pub async fn reveal_attachment(state: State<'_, AppState>, id: String) -> Result
         .map_err(|e| CommandError::internal(format!("could not show the file: {e}")))
 }
 
-/// Forgets staged files that were never sent and deletes every folder no attachment uses
+/// Run as Goni starts, when no draft is open: forgets staged files that were never sent (or were in
+/// a temporary chat) and deletes every folder no attachment uses
 /// (those of deleted messages, too).
 pub fn prune(store: &goni_store::Store, data_dir: &Path) {
-    let kept = match store.prune_attachments(goni_store::now_ms() - STAGED_FOR_MS) {
+    let kept = match store.prune_attachments(goni_store::now_ms()) {
         Ok(kept) => kept,
         Err(error) => {
             tracing::warn!("could not clean up attachments: {error}");
@@ -137,7 +135,7 @@ pub fn prune(store: &goni_store::Store, data_dir: &Path) {
     }
 }
 
-async fn remove_folder_of(path: &Path) {
+pub async fn remove_folder_of(path: &Path) {
     if let Some(folder) = path.parent() {
         let _ = tokio::fs::remove_dir_all(folder).await;
     }

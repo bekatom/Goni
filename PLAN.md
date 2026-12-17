@@ -265,6 +265,22 @@ reply; ticking one marks it done in its file, without another agent turn.
 4. [ ] Done dates for Obsidian's Tasks plugin (`✅ 2026-12-16` when ticked, removed when unticked), if used.
 5. [ ] When a reply lists todos as plain text, offer to ask the agent to mark one done.
 
+## Multi-threaded agents
+
+A tick box on an agent makes its direct messages separate chats, like ChatGPT, instead of one conversation.
+
+1. [x] **Storage.** `agents.threaded`; a chat is a thread in the DM plus a title (`chats`, keyed by the message
+   that started it). Turning it on folds the DM so far into one chat, "Earlier messages".
+2. [x] **Runs.** Each chat has its own session and runs; a new session is told the earlier messages (rooms,
+   threads and DMs too); the longest-idle sessions are closed.
+3. [x] **UI.** Chat page with its chats in a resizable column beside it (not in the sidebar); pin, rename and
+   delete; Stop for the open chat only.
+4. [x] Scheduled jobs and forwarded messages start a new chat.
+5. [x] **Temporary chats**, in any direct message: in memory only (`src-tauri/src/temporary.rs`), without shared
+   memory or room tools; ending one deletes the CLI's own record too (`crates/agents/src/forget.rs`).
+6. [ ] Try a temporary chat in the app with each provider, and check its CLI's record is gone.
+7. [ ] Try it in the app: two chats at once, a restart in the middle of a chat, switching an agent on and off.
+
 ## Next: Grok accounts
 
 A fourth kind of account, for a SuperGrok or X Premium+ subscription, through xAI's own agent, Grok Build

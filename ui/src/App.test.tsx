@@ -25,6 +25,7 @@ import type {
   Attachment,
   Briefing,
   BriefingItem,
+  Chat,
   Memory,
   Message,
   PermissionRequest,
@@ -38,6 +39,7 @@ import type {
 import { agentStatus, useApp } from "@/state/app";
 import { useArtifacts } from "@/state/artifacts";
 import { periodRange, useBriefing } from "@/state/briefing";
+import { useChats } from "@/state/chats";
 import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useSchedules } from "@/state/schedules";
@@ -87,6 +89,13 @@ type Backend = {
   codexAdapter: boolean;
   geminiAdapter: boolean;
   grokAdapter: boolean;
+  /** Titles given to chats; others are named after their first message. */
+  chatTitles: Record<string, string>;
+  /** When chats were pinned. */
+  chatPins: Record<string, number>;
+  /** Messages in temporary chats, and the chats that were ended (null: all). */
+  temporary: Message[];
+  endedTemporary: (string | null)[];
   /** Gemini accounts that have a key in the (pretend) Keychain. */
   geminiKeys: string[];
   maxHandoffs: number;
@@ -130,6 +139,7 @@ const fromForm = (f: AgentForm_Deserialize) => ({
   fallbackAccountId: f.fallbackAccountId || null,
   avatar: f.avatar || null,
   color: f.color || null,
+  threaded: f.threaded,
   tools: {
     editFiles: true,
     runCommands: true,
@@ -139,6 +149,18 @@ const fromForm = (f: AgentForm_Deserialize) => ({
     artifacts: true,
     ...f.tools,
   },
+});
+
+const chatOf = (db: Backend, m: Message): Chat => ({
+  id: m.id,
+  roomId: m.roomId,
+  title: db.chatTitles[m.id] ?? m.body,
+  pinnedAt: db.chatPins[m.id] ?? null,
+  createdAt: m.createdAt,
+  lastActivityAt: Math.max(
+    m.createdAt,
+    ...db.messages.filter((r) => r.threadId === m.id).map((r) => r.createdAt),
+  ),
 });
 
 /** A small in-memory stand-in for the Rust commands. */
@@ -151,6 +173,10 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     codexAdapter: true,
     geminiAdapter: true,
     grokAdapter: true,
+    chatTitles: {},
+    chatPins: {},
+    temporary: [],
+    endedTemporary: [],
     geminiKeys: [],
     maxHandoffs: 6,
     autoApprove: false,
@@ -357,9 +383,36 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
           db.messages.push(m);
           return m;
         }
+        case "post_temporary_message": {
+          const m = {
+            ...message(String(a.roomId), String(a.body)),
+            threadId: String(a.chatId),
+            effort: (a.effort as string | null) ?? null,
+          };
+          db.temporary.push(m);
+          return m;
+        }
+        case "end_temporary_chat":
+          db.endedTemporary.push(a.chatId as string | null);
+          return null;
         case "list_thread": {
           const root = db.messages.find((m) => m.id === a.threadId);
           return structuredClone([root, ...db.messages.filter((m) => m.threadId === a.threadId)]);
+        }
+        case "list_chats":
+          return db.messages
+            .filter((m) => m.roomId === a.roomId && !m.threadId)
+            .map((m) => chatOf(db, m))
+            .sort((x, y) => y.lastActivityAt - x.lastActivityAt);
+        case "rename_chat": {
+          const m = db.messages.find((x) => x.id === a.id) as Message;
+          db.chatTitles[m.id] = String(a.title).trim();
+          return chatOf(db, m);
+        }
+        case "pin_chat": {
+          if (a.pinned) db.chatPins[String(a.id)] = Date.now();
+          else delete db.chatPins[String(a.id)];
+          return chatOf(db, db.messages.find((x) => x.id === a.id) as Message);
         }
         case "open_dm": {
           const existing = db.rooms.find((r) => r.dmAgentId === a.agentId);
@@ -763,6 +816,7 @@ const agent = (id: string, name: string): Agent => ({
   avatar: null,
   color: null,
   tools: { editFiles: true, runCommands: true, web: true, handoffs: true, memory: true, artifacts: true },
+  threaded: false,
   createdAt: 1,
 });
 
@@ -787,6 +841,7 @@ function emptyBriefing(since: number, until: number): Briefing {
 
 beforeEach(() => {
   useFavorites.getState().reload();
+  useChats.setState({ byRoom: {} });
   useUsage.setState({ range: "today", summary: null, limits: {} });
   useBriefing.setState({ readAt: null, readLoaded: false, unread: null });
   localStorage.removeItem("goni.missionHidden");
@@ -1217,7 +1272,252 @@ describe("threads", () => {
   });
 });
 
+describe("multi-threaded agents", () => {
+  const dm = (agentId: string, name: string): Room => ({
+    id: "dm1",
+    name,
+    topic: "",
+    createdAt: 1,
+    lastActivityAt: 1,
+    dmAgentId: agentId,
+    agentIds: [],
+    archivedAt: null,
+    instructions: "",
+    workingDir: null,
+    defaultAgentId: null,
+  });
+  const said = (
+    id: string,
+    body: string,
+    threadId: string | null = null,
+    by: string | null = null,
+  ): Message => ({
+    id,
+    roomId: "dm1",
+    author: by ? { kind: "agent", id: by } : { kind: "me" },
+    body,
+    createdAt: 1_700_000_000_000 + Number(id.slice(-2)),
+    status: "complete",
+    steps: [],
+    error: null,
+    errorAction: null,
+    hops: 0,
+    threadId,
+    replyCount: 0,
+    lastReplyAt: null,
+    attachments: [],
+    scheduleId: null,
+    scheduleTitle: null,
+    pinnedAt: null,
+    artifacts: [],
+    effort: null,
+    todos: [],
+  });
+  const threaded = { ...agent("a1", "claude"), threaded: true };
+  const seeded = () =>
+    mockBackend({
+      accounts: [account],
+      agents: [threaded],
+      rooms: [dm("a1", "claude")],
+      messages: [
+        said("id-9001", "Plan a trip"),
+        said("id-9002", "Rome is lovely", "id-9001", "a1"),
+        said("id-9003", "Fix the bug"),
+        said("id-9004", "Fixed it", "id-9003", "a1"),
+      ],
+    });
+  const chatList = () => screen.findByRole("navigation", { name: "Chats with @claude" });
+
+  it("starts a chat with the first message and keeps writing in it", async () => {
+    const db = mockBackend({ accounts: [account], agents: [threaded] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Message an agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: "@claude" }));
+    expect(await screen.findByRole("heading", { name: "New chat with @claude" })).toBeTruthy();
+
+    await user.type(await screen.findByLabelText("Message @claude"), "Plan a trip{Enter}");
+    expect(await within(await chatList()).findByRole("button", { name: "Plan a trip" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "New chat with @claude" })).toBeNull());
+    expect(await screen.findByRole("article", { name: "You" })).toBeTruthy();
+    // The chat fills the page: there is no thread panel.
+    expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
+
+    await user.type(screen.getByLabelText("Message @claude"), "To Rome{Enter}");
+    const posts = () => db.calls.filter((c) => c.cmd === "post_message");
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[0]?.args.threadId).toBeNull();
+    expect(posts()[1]?.args.threadId).toBe(db.messages[0]?.id);
+
+    await user.click(within(await chatList()).getByRole("button", { name: "New chat" }));
+    expect(await screen.findByRole("heading", { name: "New chat with @claude" })).toBeTruthy();
+  });
+
+  it("shows one chat at a time, and stops only the open one", async () => {
+    const db = seeded();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await chatList();
+    await user.click(await within(list).findByRole("button", { name: "Plan a trip" }));
+    expect(await screen.findByText("Rome is lovely")).toBeTruthy();
+    expect(screen.queryByText("Fixed it")).toBeNull();
+
+    const run = (messageId: string, threadId: string): ActiveRun => ({
+      messageId,
+      agentId: "a1",
+      roomId: "dm1",
+      threadId,
+      startedAt: 0,
+      hops: 0,
+    });
+    // Working in the other chat: marked there, with nothing to stop here.
+    await act(() => emit("runs-changed", { active: [run("id-9010", "id-9003")] }));
+    expect(within(list).getByRole("img", { name: "Replying" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop this reply" })).toBeNull();
+    await act(() => emit("runs-changed", { active: [run("id-9010", "id-9003"), run("id-9011", "id-9001")] }));
+    await user.click(await screen.findByRole("button", { name: "Stop this reply" }));
+    await waitFor(() =>
+      expect(db.calls.filter((c) => c.cmd === "stop_message").map((c) => c.args.messageId)).toEqual([
+        "id-9011",
+      ]),
+    );
+    expect(db.calls.some((c) => c.cmd === "stop_room")).toBe(false);
+  });
+
+  it("renames and deletes a chat", async () => {
+    const db = seeded();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await chatList();
+    await user.click(await within(list).findByRole("button", { name: "Plan a trip" }));
+    await user.click(within(list).getByRole("button", { name: "Options for Plan a trip" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rename chat" }));
+    const title = await screen.findByLabelText("Chat title");
+    await user.clear(title);
+    await user.type(title, "Italy{Enter}");
+    expect(await within(list).findByRole("button", { name: "Italy" })).toBeTruthy();
+
+    await user.click(within(list).getByRole("button", { name: "Options for Italy" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete chat" }));
+    await user.click(await screen.findByRole("button", { name: "Delete chat" }));
+    await waitFor(() => expect(within(list).queryByRole("button", { name: "Italy" })).toBeNull());
+    expect(db.messages.map((m) => m.id)).toEqual(["id-9003", "id-9004"]);
+    // It was open, so a new chat takes its place.
+    expect(await screen.findByRole("heading", { name: "New chat with @claude" })).toBeTruthy();
+  });
+
+  it("pins a chat to the top of the column, and unpins it", async () => {
+    const db = seeded();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await chatList();
+    // The chats are on the agent's page, not in the sidebar.
+    const sidebar = screen.getByRole("navigation", { name: "Workspace" });
+    expect(within(sidebar).queryByRole("button", { name: "Plan a trip" })).toBeNull();
+
+    expect(within(list).queryByText("Pinned")).toBeNull();
+    await user.click(await within(list).findByRole("button", { name: "Options for Plan a trip" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pin chat" }));
+    const pinned = await within(list).findByRole("list", { name: "Pinned chats" });
+    expect(within(pinned).getByRole("button", { name: "Plan a trip" })).toBeTruthy();
+    expect(within(pinned).queryByRole("button", { name: "Fix the bug" })).toBeNull();
+    expect(Object.keys(db.chatPins)).toEqual(["id-9001"]);
+
+    await user.click(within(list).getByRole("button", { name: "Options for Plan a trip" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Unpin chat" }));
+    await waitFor(() => expect(within(list).queryByRole("list", { name: "Pinned chats" })).toBeNull());
+  });
+
+  it("keeps a temporary chat out of the chats, and ends it when I open another", async () => {
+    const db = seeded();
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await chatList();
+    const box = await screen.findByLabelText("Message @claude");
+    await user.type(box, "A secret");
+    await user.click(screen.getByRole("button", { name: "Temporary" }));
+    expect(await screen.findByRole("heading", { name: "Temporary chat with @claude" })).toBeTruthy();
+    // What I had typed came along.
+    expect((screen.getByLabelText("Message @claude") as HTMLTextAreaElement).value).toBe("A secret");
+    await user.type(screen.getByLabelText("Message @claude"), "{Enter}");
+
+    expect(await screen.findByRole("button", { name: "End chat" })).toBeTruthy();
+    expect(await screen.findByRole("article", { name: "You" })).toBeTruthy();
+    expect(db.temporary.map((m) => m.body)).toEqual(["A secret"]);
+    expect(db.messages.some((m) => m.body === "A secret")).toBe(false);
+    expect(within(list).queryByText("A secret")).toBeNull();
+    expect(screen.queryByTitle("Delete message")).toBeNull();
+
+    const id = db.temporary[0]?.threadId as string;
+    await user.click(within(list).getByRole("button", { name: "Plan a trip" }));
+    await waitFor(() => expect(db.endedTemporary).toContain(id));
+    expect(screen.queryByText("A secret")).toBeNull();
+    // A reply that comes in late shows nowhere.
+    act(() => useApp.getState().upsertMessage({ ...(db.temporary[0] as Message), id: "late", body: "Late" }));
+    expect(useApp.getState().threads[id]).toBeUndefined();
+  });
+
+  it("opens a message found elsewhere in its chat", async () => {
+    seeded();
+    render(<App />);
+    await chatList();
+    await act(() => useApp.getState().openMessage("dm1", "id-9004", "id-9003"));
+    expect(await screen.findByText("Fixed it")).toBeTruthy();
+    expect(screen.queryByText("Rome is lovely")).toBeNull();
+    // A message that started a chat opens that chat.
+    await act(() => useApp.getState().openMessage("dm1", "id-9001"));
+    expect(await screen.findByText("Rome is lovely")).toBeTruthy();
+  });
+
+  it("is a tick box on the agent, off by default", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Agents" }));
+    await user.click((await screen.findAllByRole("button", { name: "Edit @claude" }))[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    const box = within(dialog).getByRole("checkbox", { name: /Multi-threaded/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await user.click(box);
+    expect(within(dialog).getByText(/kept as one chat, "Earlier messages"/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(db.agents[0]?.threaded).toBe(true));
+  });
+});
+
 describe("direct messages", () => {
+  it("has a temporary chat beside the one conversation, kept while I visit a page", async () => {
+    const db = mockBackend({ accounts: [account], agents: [agent("a1", "claude")] });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Workspace" });
+    await user.click(within(nav).getByRole("button", { name: "Message an agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: "@claude" }));
+    await user.type(await screen.findByLabelText("Message @claude"), "Draft");
+    const toggle = () => screen.getByRole("button", { name: "Temporary" });
+    const text = () => (screen.getByLabelText("Message @claude") as HTMLTextAreaElement).value;
+
+    // On and off again before sending: back in the conversation with my draft, and nothing to end.
+    await user.click(toggle());
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    await user.click(toggle());
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(text()).toBe("Draft");
+    expect(db.endedTemporary.filter((id) => id !== null)).toEqual([]);
+
+    await user.click(toggle());
+    await user.type(screen.getByLabelText("Message @claude"), "{Enter}");
+    await screen.findByRole("button", { name: "End chat" });
+    expect(toggle().hasAttribute("disabled")).toBe(true);
+    await user.click(within(nav).getByRole("button", { name: "Memory" }));
+    await user.click(within(nav).getByRole("button", { name: "@claude" }));
+    await user.click(await screen.findByRole("button", { name: "End chat" }));
+    expect(db.endedTemporary.filter((id) => id !== null)).toHaveLength(1);
+    expect(screen.queryByText("Draft")).toBeNull();
+    expect(db.messages).toEqual([]);
+  });
+
   it("asks the agent for an effort, kept for the DM until changed", async () => {
     const db = mockBackend({ accounts: [account], agents: [{ ...agent("a1", "claude"), effort: "high" }] });
     const user = userEvent.setup();

@@ -29,9 +29,18 @@ const DISABLE_CLAUDE_MEMORY: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 const MEMORY_ABOUT_MESSAGES: usize = 4;
 /// Most relevant memories considered for one prompt (before the size budget).
 const MEMORY_RELEVANT: u32 = 12;
+/// Most earlier messages told again to an agent whose session is new, and their size in all and
+/// each, in characters.
+const HISTORY_LIMIT: u32 = 200;
+const HISTORY_CHARS: usize = 60_000;
+const HISTORY_MESSAGE_CHARS: usize = 8_000;
 /// How often a streaming message is pushed to the UI, and saved.
 const EMIT_EVERY: Duration = Duration::from_millis(50);
 const SAVE_EVERY: Duration = Duration::from_millis(750);
+
+/// Put before the prompt in a temporary chat.
+const TEMPORARY_NOTE: &str = "This is a temporary chat: Goni does not save it, and it is gone once the person ends it. \
+     Shared memory and the room tools are off here. Don't keep notes about this chat anywhere unless the person asks.";
 
 /// Where a run happens: a room's timeline, or one thread in it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -51,7 +60,7 @@ impl Conv {
     }
 
     /// The agent's ACP session for it: one per room timeline and one per thread.
-    fn session_key(&self) -> String {
+    pub fn session_key(&self) -> String {
         match &self.thread_id {
             Some(thread) => format!("{}/{thread}", self.room_id),
             None => self.room_id.clone(),
@@ -278,7 +287,8 @@ fn emit_runs(app: &AppHandle, runs: &Runs) {
 /// Starts runs for a message I wrote, a new chain 0 hand-offs deep: in a DM, the DM's agent; in
 /// a room, every agent it @mentions, or every agent in the room for `@all`. Mentioning an agent
 /// that is not in the room invites it.
-/// They answer where I wrote it (the timeline or the thread).
+/// They answer where I wrote it (the timeline or the thread), or in the chat my message starts
+/// with a multi-threaded agent.
 pub async fn on_my_message(app: &AppHandle, message: &Message) {
     let state = app.state::<AppState>();
     let room_id = message.room_id.clone();
@@ -286,8 +296,14 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
     else {
         return;
     };
+    let mut conv = Conv::of(message);
     let targets: Vec<String> = match &room.dm_agent_id {
-        Some(agent_id) => vec![agent_id.clone()],
+        Some(agent_id) => {
+            if conv.thread_id.is_none() && agents.iter().any(|a| a.id == *agent_id && a.threaded) {
+                conv.thread_id = Some(message.id.clone());
+            }
+            vec![agent_id.clone()]
+        }
         None => {
             let names = goni_core::mentions(&message.body);
             let mut mentioned: Vec<String> =
@@ -324,7 +340,7 @@ pub async fn on_my_message(app: &AppHandle, message: &Message) {
         }
     };
     for agent_id in targets {
-        start(app.clone(), agent_id, Conv::of(message), 0);
+        start(app.clone(), agent_id, conv.clone(), 0);
     }
 }
 
@@ -357,12 +373,17 @@ fn start_with(app: AppHandle, agent_id: String, conv: Conv, hops: u32, job: Opti
     if !state.runs.claim(&agent_id, &conv, hops, job.into_iter().collect()) {
         return;
     }
+    let temporary = state.temporary.has(&conv);
     tauri::async_runtime::spawn(async move {
         loop {
             run_once(&app, &agent_id, &conv).await;
             let state = app.state::<AppState>();
             let again = state.runs.release(&agent_id, &conv);
             emit_runs(&app, &state.runs);
+            if temporary && !state.temporary.has(&conv) {
+                crate::temporary::forget_session(&app, &agent_id, &conv);
+                break;
+            }
             let Some((hops, jobs)) = again else { break };
             if !state.runs.claim(&agent_id, &conv, hops, jobs) {
                 break;
@@ -375,22 +396,42 @@ fn start_with(app: AppHandle, agent_id: String, conv: Conv, hops: u32, job: Opti
 pub async fn cancel_message(app: &AppHandle, message_id: &str) {
     let state = app.state::<AppState>();
     if let Some((agent_id, conv)) = state.runs.find_by_message(message_id) {
-        state.runs.clear_again(&agent_id, &conv);
-        state.pool.cancel(&agent_id, &conv.session_key()).await;
+        cancel_conv(app, &agent_id, &conv).await;
     }
+}
+
+/// Asks an agent to stop in one conversation, and not to run there again.
+pub async fn cancel_conv(app: &AppHandle, agent_id: &str, conv: &Conv) {
+    let state = app.state::<AppState>();
+    state.runs.clear_again(agent_id, conv);
+    state.pool.cancel(agent_id, &conv.session_key()).await;
 }
 
 /// Asks every agent working in this room, or in its threads, to stop.
 pub async fn cancel_room(app: &AppHandle, room_id: &str) {
     let state = app.state::<AppState>();
     for (agent_id, conv) in state.runs.in_room(room_id) {
-        state.runs.clear_again(&agent_id, &conv);
-        state.pool.cancel(&agent_id, &conv.session_key()).await;
+        cancel_conv(app, &agent_id, &conv).await;
     }
 }
 
 pub fn respond_permission(app: &AppHandle, permission_id: &str, option_id: Option<&str>) -> bool {
     app.state::<AppState>().pool.respond_permission(permission_id, option_id)
+}
+
+/// What a run needs, read before it starts.
+struct Loaded {
+    agent: Agent,
+    account: goni_core::Account,
+    fallback: Option<goni_core::Account>,
+    room: Room,
+    context: Vec<Message>,
+    agents: Vec<Agent>,
+    memories: Vec<goni_core::Memory>,
+    files: Vec<goni_store::AttachmentFile>,
+    artifacts: Vec<goni_core::Artifact>,
+    history: Option<String>,
+    reply: Message,
 }
 
 async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
@@ -400,11 +441,42 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     let job_db = job.clone();
     let (agent_id_owned, room_id_owned, thread_id) =
         (agent_id.to_owned(), conv.room_id.clone(), conv.thread_id.clone());
+    // A temporary chat keeps its messages in memory, and neither uses nor adds to shared memory.
+    let temporary = state.temporary.has(conv);
+    let chats = Arc::clone(&state.temporary);
+    let conv_db = conv.clone();
     let loaded = with_store(&store, move |s| {
         let agent = s.get_agent(&agent_id_owned)?;
         let account = s.get_account(&agent.account_id)?;
         let room = s.get_room(&room_id_owned)?;
-        let context = s.context_for_agent(&room_id_owned, &agent_id_owned, thread_id.as_deref(), CONTEXT_LIMIT)?;
+        if temporary {
+            let gone = || goni_store::StoreError::NotFound("Temporary chat");
+            let turn = chats.turn(&conv_db).ok_or_else(gone)?;
+            let agents = s.list_agents()?;
+            let fallback = agent.fallback_account_id.as_deref().and_then(|id| s.get_account(id).ok());
+            let history = build_history(&agent, &turn.earlier, &agents);
+            let reply = chats.start_reply(&conv_db).ok_or_else(gone)?;
+            return Ok(Loaded {
+                agent,
+                account,
+                fallback,
+                room,
+                context: turn.context,
+                agents,
+                memories: Vec::new(),
+                files: turn.files,
+                artifacts: Vec::new(),
+                history,
+                reply,
+            });
+        }
+        let mut context = s.context_for_agent(&room_id_owned, &agent_id_owned, thread_id.as_deref(), CONTEXT_LIMIT)?;
+        let before = context.first().map(|m| m.id.clone());
+        let earlier = s.messages_before(&room_id_owned, thread_id.as_deref(), before.as_deref(), HISTORY_LIMIT)?;
+        if job_db.is_some() {
+            // The task that starts a job's chat: the job itself is in the prompt.
+            context.retain(|m| m.author != Author::Me || m.schedule_title.is_none());
+        }
         let agents = s.list_agents()?;
         // A missing fallback account only means there is nothing to switch to.
         let fallback = agent.fallback_account_id.as_deref().and_then(|id| s.get_account(id).ok());
@@ -416,12 +488,19 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             context.iter().filter(|m| !m.attachments.is_empty()).map(|m| m.id.as_str()).collect();
         let files = s.attachments_of(&with_files)?;
         let schedule = job_db.as_ref().map(|j| (j.schedule_id.as_str(), j.title.as_str()));
-        let artifacts = if agent.tools.artifacts { s.list_artifacts(&room_id_owned, false)? } else { Vec::new() };
+        let mut artifacts = if agent.tools.artifacts { s.list_artifacts(&room_id_owned, false)? } else { Vec::new() };
+        if room.dm_agent_id.is_some() && agent.threaded {
+            // Another chat's artifacts stay there.
+            artifacts.retain(|a| a.thread_id.is_none() || a.thread_id == thread_id);
+        }
         let reply = s.start_agent_message_for(&room_id_owned, &agent_id_owned, thread_id.as_deref(), schedule)?;
-        Ok((agent, account, fallback, room, context, agents, memories, files, artifacts, reply))
+        let history = build_history(&agent, &earlier, &agents);
+        Ok(Loaded { agent, account, fallback, room, context, agents, memories, files, artifacts, history, reply })
     })
     .await;
-    let Ok((agent, account, fallback, room, context, agents, memories, files, artifacts, reply)) = loaded else {
+    let Ok(Loaded { agent, account, fallback, room, context, agents, memories, files, artifacts, history, reply }) =
+        loaded
+    else {
         tracing::warn!("could not start a run: agent, account or room is gone");
         return;
     };
@@ -429,18 +508,28 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
     let _ = MessageChanged(reply.clone()).emit(app);
     emit_runs(app, &state.runs);
 
-    let text = build_prompt(
-        &agent,
+    // What the agent is told it can use; its process keeps the agent's own settings.
+    let mut told = agent.clone();
+    if temporary {
+        told.tools.handoffs = false;
+        told.tools.memory = false;
+        told.tools.artifacts = false;
+    }
+    let mut text = build_prompt(
+        &told,
         &room,
-        conv.thread_id.is_some(),
+        conv.thread_id.is_some() && !temporary,
         &context,
         &agents,
         Shared { memories: &memories, artifacts: &artifacts },
         job.as_ref(),
     );
+    if temporary {
+        text.insert_str(0, &format!("{TEMPORARY_NOTE}\n\n"));
+    }
     let mut prompt = vec![PromptPart::Text(text)];
     prompt.extend(attachment_parts(&files).await);
-    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, &agent.tools, conv).into_iter().collect();
+    let servers: Vec<McpServer> = room_tools_server(&state, agent_id, &told.tools, conv).into_iter().collect();
     let session_key = conv.session_key();
     let effort = asked_effort(&context, agent_id);
     // The room's folder, if it has one, instead of the agent's own.
@@ -467,6 +556,10 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             return;
         }
 
+        // Ended before the agent was asked: nothing to say.
+        if temporary && !state.temporary.has(conv) {
+            return;
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         let started_at = goni_store::now_ms();
         let started = tokio::time::Instant::now();
@@ -478,7 +571,12 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
                 &session_key,
                 prompt.clone(),
                 tx,
-                PromptOptions { mcp_servers: &servers, effort: effort.as_deref(), cwd: room_dir.as_deref() },
+                PromptOptions {
+                    mcp_servers: &servers,
+                    effort: effort.as_deref(),
+                    cwd: room_dir.as_deref(),
+                    history: history.as_deref(),
+                },
             )
             .await;
         // The channel closes when the pool drops its sender; `stream_progress` then returns the totals.
@@ -514,7 +612,10 @@ async fn run_once(app: &AppHandle, agent_id: &str, conv: &Conv) {
             let _ = AccountLimitChanged { account_id: account.id.clone() }.emit(app);
         }
         finish(app, &reply.id, body, steps, status, error).await;
-        save_usage(app, &reply, &agent, account, started_at, duration, reported.usage).await;
+        // Usage is kept by reply, and a temporary one leaves nothing behind.
+        if !temporary {
+            save_usage(app, &reply, &agent, account, started_at, duration, reported.usage).await;
+        }
         return;
     }
 }
@@ -588,6 +689,7 @@ async fn stream_progress(
     let mut last_save = tokio::time::Instant::now();
     let mut dirty = false;
     let mut steps_at_text = message.steps.len();
+    let temporary = state.temporary.has(&Conv::of(&message));
     loop {
         tokio::select! {
             event = rx.recv() => {
@@ -617,7 +719,7 @@ async fn stream_progress(
                     message.todos = todos;
                 }
                 let _ = MessageChanged(message.clone()).emit(&app);
-                if last_save.elapsed() >= SAVE_EVERY {
+                if !temporary && last_save.elapsed() >= SAVE_EVERY {
                     last_save = tokio::time::Instant::now();
                     let (id, body, steps) = (message.id.clone(), message.body.clone(), message.steps.clone());
                     let _ = with_store(&state.store, move |s| s.save_agent_progress(&id, &body, &steps)).await;
@@ -805,6 +907,10 @@ async fn finish(
         }
     }
     let state = app.state::<AppState>();
+    if let Some(message) = state.temporary.finish_reply(message_id, &body, &steps, status, error.as_deref()) {
+        let _ = MessageChanged(message).emit(app);
+        return;
+    }
     let id = message_id.to_owned();
     let saved = with_store(&state.store, move |s| {
         s.save_agent_progress(&id, &body, &steps)?;
@@ -992,6 +1098,62 @@ fn asked_effort(context: &[Message], agent_id: &str) -> Option<String> {
         .and_then(|m| m.effort.clone())
 }
 
+/// What was said before the messages in this prompt, for an agent whose session is new: the newest
+/// that fit, oldest first. `None` if the agent has said nothing here yet: then it missed nothing.
+fn build_history(agent: &Agent, earlier: &[Message], agents: &[Agent]) -> Option<String> {
+    if !earlier.iter().any(|m| matches!(&m.author, Author::Agent { id } if *id == agent.id)) {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for message in earlier.iter().rev() {
+        let text = message_text(message, agents, HISTORY_MESSAGE_CHARS);
+        size += text.chars().count();
+        if size > HISTORY_CHARS && !kept.is_empty() {
+            break;
+        }
+        kept.push(text);
+    }
+    let cut = if kept.len() < earlier.len() { " Older messages are left out." } else { "" };
+    kept.reverse();
+    Some(format!(
+        "Earlier in this conversation, oldest first (your session started afresh, so here is what you and the \
+         others already said; \"@{}\" is you). It is for context only: don't answer it again.{cut}\n{}\n=== End of the \
+         earlier messages ===\n",
+        agent.name,
+        kept.concat()
+    ))
+}
+
+/// A message as agents read it: who wrote it, its text (at most `max` characters), and what is
+/// attached.
+fn message_text(message: &Message, agents: &[Agent], max: usize) -> String {
+    let who = match &message.author {
+        Author::Me => "You".to_owned(),
+        Author::Agent { id } => {
+            format!("@{}", agents.iter().find(|a| a.id == *id).map_or("agent", |a| a.name.as_str()))
+        }
+    };
+    let body = message.body.trim();
+    let mut text = match body.char_indices().nth(max) {
+        Some((end, _)) => format!("\n--- {who} ---\n{} […]\n", &body[..end]),
+        None => format!("\n--- {who} ---\n{body}\n"),
+    };
+    for file in &message.attachments {
+        text.push_str(&format!("[Attached: {} ({}, {})]\n", file.name, file.mime, human_size(file.size)));
+    }
+    for artifact in &message.artifacts {
+        text.push_str(&format!(
+            "[Artifact: \"{}\" ({}, id {}, v{})]\n",
+            artifact.title,
+            artifact.kind.as_str(),
+            artifact.id,
+            artifact.version
+        ));
+    }
+    text
+}
+
 pub fn build_prompt(
     agent: &Agent,
     room: &Room,
@@ -1002,7 +1164,7 @@ pub fn build_prompt(
     job: Option<&JobTask>,
 ) -> String {
     let Shared { memories, artifacts } = shared;
-    let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
+    let is_chat = room.dm_agent_id.is_some() && agent.threaded;
     let mut prompt = if room.dm_agent_id.is_some() {
         "Direct messages: a private conversation between you and the person. No other agent is here, \
          and room_post starts no one."
@@ -1036,7 +1198,12 @@ pub fn build_prompt(
         prompt.push_str(room.instructions.trim());
         prompt.push('\n');
     }
-    if in_thread {
+    if in_thread && is_chat {
+        prompt.push_str(
+            "\nThis is one of several separate chats with the person, each on its own subject. What is said in \
+             the others is not here.",
+        );
+    } else if in_thread {
         prompt.push_str(
             "\nYou are in a thread: the replies to one message. Your reply, and anything you post with \
              room_post, goes into this thread.",
@@ -1066,23 +1233,7 @@ pub fn build_prompt(
         prompt.push_str("\n\nNew messages since your last reply, oldest first:\n");
     }
     for message in context {
-        let who = match &message.author {
-            Author::Me => "You".to_owned(),
-            Author::Agent { id } => format!("@{}", names.get(id.as_str()).copied().unwrap_or("agent")),
-        };
-        prompt.push_str(&format!("\n--- {who} ---\n{}\n", message.body.trim()));
-        for file in &message.attachments {
-            prompt.push_str(&format!("[Attached: {} ({}, {})]\n", file.name, file.mime, human_size(file.size)));
-        }
-        for artifact in &message.artifacts {
-            prompt.push_str(&format!(
-                "[Artifact: \"{}\" ({}, id {}, v{})]\n",
-                artifact.title,
-                artifact.kind.as_str(),
-                artifact.id,
-                artifact.version
-            ));
-        }
+        prompt.push_str(&message_text(message, agents, usize::MAX));
     }
     match job {
         Some(job) => prompt.push_str(&format!(
@@ -1158,6 +1309,7 @@ mod tests {
             fallback_account_id: None,
             avatar: None,
             color: None,
+            threaded: false,
             tools: goni_core::AgentTools::default(),
             created_at: 0,
         }
@@ -1504,6 +1656,34 @@ mod tests {
             build_prompt(&claude, &room, true, &context, &[], Shared { memories: &[], ..Shared::default() }, None)
                 .contains("You are in a thread")
         );
+        // A multi-threaded agent's DM is separate chats.
+        let chatty = Agent { threaded: true, ..claude };
+        let dm = Room { dm_agent_id: Some("a1".into()), ..room };
+        let prompt = build_prompt(&chatty, &dm, true, &context, &[], Shared::default(), None);
+        assert!(prompt.contains("one of several separate chats") && !prompt.contains("You are in a thread"));
+    }
+
+    #[test]
+    fn history_is_the_newest_that_fits_and_only_for_an_agent_that_spoke() {
+        let claude = agent("a1", "claude");
+        let agents = [claude.clone(), agent("a2", "gpt")];
+        let mine = message(Author::Me, "Name it Otto");
+        let other = message(Author::Agent { id: "a2".into() }, "Nice");
+        assert_eq!(build_history(&claude, &[mine.clone(), other.clone()], &agents), None);
+        let own = message(Author::Agent { id: "a1".into() }, "Otto it is");
+        let history = build_history(&claude, &[mine.clone(), other, own.clone()], &agents).unwrap();
+        let at = |text: &str| history.find(text).unwrap();
+        assert!(at("--- You ---\nName it Otto") < at("--- @gpt ---\nNice"));
+        assert!(at("--- @gpt ---\nNice") < at("--- @claude ---\nOtto it is"));
+        assert!(!history.contains("left out"));
+        // One long message is cut, and the oldest are dropped when there are too many.
+        let long = message(Author::Me, &"é".repeat(HISTORY_MESSAGE_CHARS * 2));
+        let mut many = vec![mine];
+        many.extend(std::iter::repeat_n(long, 10));
+        many.push(own);
+        let history = build_history(&claude, &many, &agents).unwrap();
+        assert!(history.contains("left out") && history.contains("Otto it is") && !history.contains("Name it Otto"));
+        assert!(history.chars().count() < HISTORY_CHARS + 1_000);
     }
 
     #[test]

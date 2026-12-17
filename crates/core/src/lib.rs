@@ -267,8 +267,28 @@ pub struct Agent {
     /// One of [`AVATAR_COLORS`]; `None` is the default.
     pub color: Option<String>,
     pub tools: AgentTools,
+    /// Its direct messages are separate chats, each with its own history, instead of one
+    /// conversation. Rooms are not affected.
+    pub threaded: bool,
     #[specta(type = specta_typescript::Number)]
     pub created_at: TimestampMs,
+}
+
+/// One chat with a multi-threaded agent: a thread in its direct messages, with a title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    /// The message that started it, which is also its thread id.
+    pub id: String,
+    pub room_id: String,
+    pub title: String,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: TimestampMs,
+    #[specta(type = specta_typescript::Number)]
+    pub last_activity_at: TimestampMs,
+    /// When I pinned it to the top of the list; `None` if it isn't pinned.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub pinned_at: Option<TimestampMs>,
 }
 
 /// A model an account offers, as its agent adapter lists it.
@@ -318,6 +338,31 @@ fn check(field: &'static str, value: &str, max: usize, allow_empty: bool) -> Res
         return Err(ValidationError::TooLong { field, max });
     }
     Ok(trimmed.to_owned())
+}
+
+/// Longest chat title, in characters.
+pub const CHAT_TITLE_MAX: usize = 80;
+/// How much of a chat's first message becomes its title.
+const CHAT_TITLE_AUTO: usize = 60;
+
+/// Trims a chat title and checks its length.
+pub fn chat_title(value: &str) -> Result<String, ValidationError> {
+    check("Chat title", value, CHAT_TITLE_MAX, false)
+}
+
+/// A title for a chat from its first message: the first line with text, without Markdown marks
+/// at its start, cut at a word. `None` if there is no text.
+pub fn chat_title_from(body: &str) -> Option<String> {
+    let line = body
+        .lines()
+        .map(|l| l.trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '`') || c.is_whitespace()).trim())
+        .find(|l| !l.is_empty())?;
+    if line.chars().count() <= CHAT_TITLE_AUTO {
+        return Some(line.to_owned());
+    }
+    let cut: String = line.chars().take(CHAT_TITLE_AUTO).collect();
+    let at_word = cut.rfind(' ').filter(|at| *at > CHAT_TITLE_AUTO / 2).map_or(cut.as_str(), |at| &cut[..at]);
+    Some(format!("{}…", at_word.trim_end()))
 }
 
 /// Trims a room name and checks it is 1..=ROOM_NAME_MAX characters.
@@ -581,6 +626,16 @@ impl LoopGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_is_named_after_its_first_message() {
+        assert_eq!(chat_title_from("\n\n## Plan my trip\nto Rome").as_deref(), Some("Plan my trip"));
+        assert_eq!(chat_title_from(" \n```\n"), None);
+        let long = chat_title_from(&"word ".repeat(40)).unwrap();
+        assert!(long.ends_with("word…") && long.chars().count() <= CHAT_TITLE_AUTO);
+        assert!(chat_title_from(&"é".repeat(200)).unwrap().chars().count() <= CHAT_TITLE_AUTO + 1);
+        assert!(chat_title("").is_err() && chat_title(&"x".repeat(CHAT_TITLE_MAX + 1)).is_err());
+    }
 
     #[test]
     fn room_name_is_trimmed_and_required() {

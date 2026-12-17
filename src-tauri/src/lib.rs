@@ -13,6 +13,7 @@ mod room_tools;
 mod runner;
 mod schedules;
 mod state;
+mod temporary;
 mod todos;
 
 use goni_store::Store;
@@ -42,6 +43,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::delete_room,
             commands::list_messages,
             commands::post_message,
+            temporary::post_temporary_message,
+            temporary::end_temporary_chat,
             commands::search_messages,
             commands::retry_message,
             commands::delete_message,
@@ -56,6 +59,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             attachments::list_files,
             links::open_message_link,
             commands::list_thread,
+            commands::list_chats,
+            commands::rename_chat,
+            commands::pin_chat,
             commands::open_dm,
             commands::list_active_runs,
             commands::list_permissions,
@@ -194,9 +200,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Stop every agent process before the app goes.
-                let pool = std::sync::Arc::clone(&app.state::<state::AppState>().pool);
-                tauri::async_runtime::block_on(pool.shutdown());
+                // Forget temporary chats and stop every agent process before the app goes.
+                let state = app.state::<state::AppState>();
+                tauri::async_runtime::block_on(async {
+                    temporary::end_all(&state).await;
+                    state.pool.shutdown().await;
+                });
             }
         });
     Ok(())

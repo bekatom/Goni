@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { cn } from "@/lib/utils";
 
 /** A width remembered under `storageKey`, at least `min`. */
 export function useStoredWidth(
@@ -29,20 +30,24 @@ export function useStoredWidth(
 const STEP = 40;
 
 /**
- * The draggable left edge of a panel on the right: dragging left widens it. Arrow keys work too.
+ * The draggable edge of a panel: its left one for a panel on the right (dragging left widens it), or
+ * its right one for a panel on the left. Arrow keys work too.
  * The drag is measured from where it started, so the panel need not touch the window's edge.
  */
 export function ResizeHandle({
   label,
   width,
   min,
+  edge = "left",
   onResize,
 }: {
   label: string;
   width: number;
   min: number;
+  edge?: "left" | "right";
   onResize: (width: number) => void;
 }) {
+  const grow = edge === "left" ? -1 : 1;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a draggable splitter, with arrow keys for the keyboard.
     <div
@@ -53,7 +58,10 @@ export function ResizeHandle({
       aria-valuemin={min}
       tabIndex={0}
       title="Drag to resize"
-      className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize transition-colors hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none"
+      className={cn(
+        "absolute inset-y-0 z-10 w-2 cursor-col-resize transition-colors hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none",
+        edge === "left" ? "-left-1" : "-right-1",
+      )}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
@@ -66,7 +74,8 @@ export function ResizeHandle({
         const { cursor, userSelect } = document.body.style;
         document.body.style.cursor = "col-resize";
         document.body.style.userSelect = "none";
-        const move = (event: PointerEvent) => onResize(Math.max(min, startWidth + startX - event.clientX));
+        const move = (event: PointerEvent) =>
+          onResize(Math.max(min, startWidth + grow * (event.clientX - startX)));
         const up = () => {
           document.body.style.cursor = cursor;
           document.body.style.userSelect = userSelect;
@@ -79,8 +88,8 @@ export function ResizeHandle({
         handle.addEventListener("pointercancel", up);
       }}
       onKeyDown={(e) => {
-        if (e.key === "ArrowLeft") onResize(width + STEP);
-        if (e.key === "ArrowRight") onResize(Math.max(min, width - STEP));
+        if (e.key === "ArrowLeft") onResize(Math.max(min, width - grow * STEP));
+        if (e.key === "ArrowRight") onResize(Math.max(min, width + grow * STEP));
       }}
     />
   );

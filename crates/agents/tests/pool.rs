@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use goni_agents::acp::ProcessSpec;
-use goni_agents::pool::{AgentPool, AgentSpec, McpServer, Outcome, PoolError, PromptOptions, RunEvent, list_models};
+use goni_agents::pool::{
+    AgentPool, AgentSpec, McpServer, Outcome, PoolError, PromptOptions, PromptPart, RunEvent, list_models,
+};
 use goni_core::{Provider, StepStatus};
 use tokio::sync::mpsc;
 
@@ -458,5 +460,64 @@ async fn gemini_agents_get_their_key_once_and_instructions_in_each_first_message
     // Listing models authenticates first too.
     let models = list_models(&agent.process, Provider::Gemini, &agent.cwd).await.unwrap();
     assert_eq!(models.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["default", "fast"]);
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_is_told_the_history_once() {
+    let pool = AgentPool::new();
+    let ask = async |spec: &AgentSpec, text: &str| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let options = PromptOptions { history: Some("EARLIER"), ..Default::default() };
+        pool.prompt_with(spec, "r1", vec![PromptPart::Text(text.into())], tx, options).await.unwrap();
+        text_of(&drain(rx).await)
+    };
+    let first = spec("a1", "");
+    assert_eq!(ask(&first, "heard?").await, "EARLIER | heard?");
+    assert_eq!(ask(&first, "heard?").await, "heard?", "the session remembers by itself");
+    // Another model restarts the agent, which then knows nothing.
+    let other = AgentSpec { model: Some("fast".into()), ..first };
+    assert_eq!(ask(&other, "heard?").await, "EARLIER | heard?");
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_session_is_deleted_by_the_agent() {
+    let pool = AgentPool::new();
+    let spec = spec("a1", "");
+    let ask = async |room: &str| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        pool.prompt(&spec, room, "deleted?".into(), tx).await.unwrap();
+        text_of(&drain(rx).await)
+    };
+    assert_eq!(ask("r1/t1").await, "s1 deleted=");
+    assert_eq!(ask("r1").await, "s2 deleted=");
+    pool.forget_session("a1", "r1/t1").await;
+    // Again, or for an agent that never ran: nothing to do.
+    pool.forget_session("a1", "r1/t1").await;
+    pool.forget_session("a2", "r1").await;
+    assert_eq!(ask("r1").await, "s2 deleted=s1", "the other conversation keeps its session");
+    assert_eq!(ask("r1/t1").await, "s3 deleted=s1");
+    pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_idle_sessions_are_closed() {
+    let pool = AgentPool::new();
+    let spec = spec("a1", "");
+    let ask = async |room: &str| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        pool.prompt(&spec, room, "closed?".into(), tx).await.unwrap();
+        text_of(&drain(rx).await)
+    };
+    for n in 1..=9 {
+        ask(&format!("r{n}")).await;
+    }
+    // r1 is used again, so r2 has been idle longest when a tenth opens.
+    assert_eq!(ask("r1").await, "s1 closed=");
+    ask("r10").await;
+    assert_eq!(ask("r10").await, "s10 closed=s2");
+    // A closed one comes back as a new session.
+    assert!(ask("r2").await.starts_with("s11 "));
     pool.shutdown().await;
 }

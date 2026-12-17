@@ -273,6 +273,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
   const [avatar, setAvatar] = useState("");
   const [color, setColor] = useState("");
   const [tools, setTools] = useState<AgentTools>(ALL_TOOLS);
+  const [threaded, setThreaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -284,6 +285,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
     setAvatar(look?.avatar ?? "");
     setColor(look?.color ?? "");
     setTools(look?.tools ?? ALL_TOOLS);
+    setThreaded(look?.threaded ?? false);
     if (source) {
       const sourceAccount = accounts.find((a) => a.id === source.accountId);
       const other = accounts.find((a) => a.id !== source.accountId);
@@ -345,6 +347,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
         avatar,
         color,
         tools,
+        threaded,
       });
       onClose();
     } catch (e) {
@@ -427,6 +430,27 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
             The agent reads and edits files here, asking you first. Created if missing.
           </p>
         </div>
+        <label className="flex cursor-default items-start gap-2 rounded-lg border border-border px-2.5 py-2 has-checked:border-primary/40 has-checked:bg-primary/5">
+          <input
+            type="checkbox"
+            checked={threaded}
+            onChange={(e) => setThreaded(e.target.checked)}
+            className="mt-0.5 accent-primary"
+          />
+          <span className="min-w-0">
+            <span className="block text-[13px] font-medium">Multi-threaded</span>
+            <span className="block text-[12px] leading-4 text-muted-foreground">
+              Direct messages become separate chats, each with its own history. Off: one conversation.
+            </span>
+          </span>
+        </label>
+        {editing && editing.threaded !== threaded && (
+          <p className="text-[12px] text-muted-foreground">
+            {threaded
+              ? 'Your conversation so far is kept as one chat, "Earlier messages".'
+              : "Nothing is deleted: each chat becomes a thread in the one conversation."}
+          </p>
+        )}
         <ToolsField tools={tools} onChange={setTools} />
         <InstructionsField
           id="agent-instructions"

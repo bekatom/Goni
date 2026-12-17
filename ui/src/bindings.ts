@@ -22,6 +22,13 @@ export const commands = {
 	 *  for: those it @mentions, or the agent of a DM.
 	 */
 	postMessage: (roomId: string, body: string, threadId: string | null, attachmentIds: string[], effort: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_message", { roomId, body, threadId, attachmentIds, effort }, options),
+	/**
+	 *  Writes in a temporary chat with a direct message's agent, which answers there. The first
+	 *  message starts the chat.
+	 */
+	postTemporaryMessage: (roomId: string, chatId: string, body: string, attachmentIds: string[], effort: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize>("post_temporary_message", { roomId, chatId, body, attachmentIds, effort }, options),
+	/**  Ends a temporary chat (all of them without an id): its messages, files and the agent's session go. */
+	endTemporaryChat: (chatId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("end_temporary_chat", { chatId }, options),
 	searchMessages: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit_Serialize[]>("search_messages", { query }, options),
 	/**  Tries a failed reply again: the failed card goes and the agent answers afresh. */
 	retryMessage: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_message", { id }, options),
@@ -52,6 +59,11 @@ export const commands = {
 	openMessageLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_message_link", { url }, options),
 	/**  A thread: the message that started it, then its replies. */
 	listThread: (threadId: string, options?: InvokeOptions) => __TAURI_INVOKE<Message_Serialize[]>("list_thread", { threadId }, options),
+	/**  The chats in a multi-threaded agent's direct messages: pinned first, then by latest activity. */
+	listChats: (roomId: string, options?: InvokeOptions) => __TAURI_INVOKE<Chat_Serialize[]>("list_chats", { roomId }, options),
+	renameChat: (id: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<Chat_Serialize>("rename_chat", { id, title }, options),
+	/**  Pins a chat to the top of its agent's list, or unpins it. */
+	pinChat: (id: string, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Chat_Serialize>("pin_chat", { id, pinned }, options),
 	/**  The direct-message room with an agent, created the first time. */
 	openDm: (agentId: string, options?: InvokeOptions) => __TAURI_INVOKE<Room_Serialize>("open_dm", { agentId }, options),
 	/**  Agents working right now. */
@@ -469,6 +481,8 @@ export type AgentForm_Deserialize = {
 	/**  One of Goni's avatar colours, or blank. */
 	color: string,
 	tools: AgentTools_Deserialize,
+	/**  Separate chats in its direct messages, instead of one conversation. */
+	threaded: boolean,
 };
 
 /**  An agent's settings as the agent dialog sends them. */
@@ -488,6 +502,8 @@ export type AgentForm_Serialize = {
 	/**  One of Goni's avatar colours, or blank. */
 	color: string,
 	tools: AgentTools_Serialize,
+	/**  Separate chats in its direct messages, instead of one conversation. */
+	threaded: boolean,
 };
 
 /**  What an agent may use. Everything is on for a new agent. */
@@ -549,6 +565,11 @@ export type Agent_Deserialize = {
 	/**  One of [`AVATAR_COLORS`]; `None` is the default. */
 	color?: string | null,
 	tools: AgentTools_Deserialize,
+	/**
+	 *  Its direct messages are separate chats, each with its own history, instead of one
+	 *  conversation. Rooms are not affected.
+	 */
+	threaded: boolean,
 	createdAt: number,
 };
 
@@ -576,6 +597,11 @@ export type Agent_Serialize = {
 	/**  One of [`AVATAR_COLORS`]; `None` is the default. */
 	color: string | null,
 	tools: AgentTools_Serialize,
+	/**
+	 *  Its direct messages are separate chats, each with its own history, instead of one
+	 *  conversation. Rooms are not affected.
+	 */
+	threaded: boolean,
 	createdAt: number,
 };
 
@@ -888,6 +914,33 @@ export type Briefing_Serialize = {
 	usage: UsageTotals_Serialize,
 	/**  Every account's limit windows, as last seen. */
 	limits: AccountLimit_Serialize[],
+};
+
+/**  One chat with a multi-threaded agent: a thread in its direct messages, with a title. */
+export type Chat = Chat_Serialize | Chat_Deserialize;
+
+/**  One chat with a multi-threaded agent: a thread in its direct messages, with a title. */
+export type Chat_Deserialize = {
+	/**  The message that started it, which is also its thread id. */
+	id: string,
+	roomId: string,
+	title: string,
+	createdAt: number,
+	lastActivityAt: number,
+	/**  When I pinned it to the top of the list; `None` if it isn't pinned. */
+	pinnedAt?: number | null,
+};
+
+/**  One chat with a multi-threaded agent: a thread in its direct messages, with a title. */
+export type Chat_Serialize = {
+	/**  The message that started it, which is also its thread id. */
+	id: string,
+	roomId: string,
+	title: string,
+	createdAt: number,
+	lastActivityAt: number,
+	/**  When I pinned it to the top of the list; `None` if it isn't pinned. */
+	pinnedAt: number | null,
 };
 
 /**  What the UI receives when a command fails. Never carries secrets or message bodies. */

@@ -11,11 +11,14 @@ use goni_store::{Store, StoreError};
 
 use crate::error::CommandError;
 use crate::runner::Runs;
+use crate::temporary::TemporaryChats;
 
 pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub pool: Arc<AgentPool>,
     pub runs: Arc<Runs>,
+    /// Chats kept in memory only.
+    pub temporary: Arc<TemporaryChats>,
     pub data_dir: PathBuf,
     pub logins: Mutex<HashMap<String, Arc<LoginSession>>>,
     /// Adapters being installed right now.
@@ -80,6 +83,7 @@ impl AppState {
             store: Arc::new(Mutex::new(store)),
             pool: Arc::new(AgentPool::new()),
             runs: Arc::default(),
+            temporary: Arc::default(),
             data_dir,
             logins: Mutex::default(),
             installing: Mutex::default(),

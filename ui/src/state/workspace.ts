@@ -3,6 +3,7 @@ import { type AgentForm_Deserialize, commands, events } from "@/bindings";
 import type { Account, AccountStatus, Agent, ModelChoice, Provider, RuntimeStatus } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useChats } from "@/state/chats";
 
 /** Keep this many lines of a sign-in or install log. */
 const LOG_LINES = 200;
@@ -240,7 +241,21 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => ({
   },
 
   async saveAgent(id, fields) {
+    const before = get().agents.find((a) => a.id === id);
     const agent = id ? await commands.updateAgent(id, fields) : await commands.createAgent(fields);
+    const dm = useApp.getState().rooms.find((r) => r.dmAgentId === agent.id);
+    if (dm && before && before.threaded !== agent.threaded) {
+      // Its direct messages moved into chats, or back: load them again.
+      useChats.getState().forget(dm.id);
+      useApp.setState((s) => {
+        const { [dm.id]: _moved, ...messages } = s.messages;
+        return {
+          messages,
+          threads: {},
+          ...(s.selectedRoomId === dm.id ? { openThreadId: null, threadRoot: null } : {}),
+        };
+      });
+    }
     set((s) => ({ agents: [...s.agents.filter((a) => a.id !== agent.id), agent].sort(byName) }));
     return agent;
   },

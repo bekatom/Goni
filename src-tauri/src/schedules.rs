@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
 use crate::error::CommandError;
-use crate::events::{RoomChanged, SchedulesChanged};
+use crate::events::{MessageChanged, RoomChanged, SchedulesChanged};
 use crate::runner;
 use crate::state::{AppState, with_store};
 
@@ -120,6 +120,7 @@ async fn run_job(app: &AppHandle, job: Schedule) -> Schedule {
         let job = job.clone();
         with_store(&state.store, move |s| {
             s.get_agent(&job.agent_id)?;
+            let mut chat = None;
             let (room, opened) = match &job.room_id {
                 Some(room_id) => {
                     let room = s.get_room(room_id)?;
@@ -136,22 +137,31 @@ async fn run_job(app: &AppHandle, job: Schedule) -> Schedule {
                 }
                 None => {
                     let existed = s.list_rooms()?.iter().any(|r| r.dm_agent_id.as_deref() == Some(&job.agent_id));
-                    (s.open_dm(&job.agent_id)?, !existed)
+                    let dm = s.open_dm(&job.agent_id)?;
+                    if s.has_chats(&dm.id)? {
+                        // Each run is a chat of its own.
+                        chat = Some(s.start_job_chat(&dm.id, &job.id, &job.title, &job.task)?);
+                    }
+                    (dm, !existed)
                 }
             };
-            Ok((room, opened))
+            Ok((room, opened, chat))
         })
         .await
     };
     let error = match place {
-        Ok((room, changed)) => {
+        Ok((room, changed, chat)) => {
             if changed {
                 // A new DM, or the agent invited back: the sidebar and header follow.
                 let _ = RoomChanged(room.clone()).emit(app);
             }
+            if let Some(message) = &chat {
+                let _ = MessageChanged(message.clone()).emit(app);
+            }
             let task =
                 runner::JobTask { schedule_id: job.id.clone(), title: job.title.clone(), task: job.task.clone() };
-            runner::start_job(app.clone(), job.agent_id.clone(), runner::Conv::new(&room.id, None), task);
+            let conv = runner::Conv::new(&room.id, chat.as_ref().map(|m| m.id.as_str()));
+            runner::start_job(app.clone(), job.agent_id.clone(), conv, task);
             None
         }
         Err(error) => {

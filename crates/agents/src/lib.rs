@@ -15,6 +15,7 @@ pub mod adapter;
 pub mod claude;
 pub mod codex;
 pub mod env;
+mod forget;
 pub mod gemini;
 pub mod grok;
 pub mod pool;

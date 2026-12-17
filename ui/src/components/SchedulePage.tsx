@@ -512,7 +512,7 @@ function JobDialog({ editing, onClose }: { editing: Editing; onClose: () => void
                 checked={!inRoom}
                 onChange={() => setForm((f) => ({ ...f, roomId: null }))}
               />
-              Direct messages with @{agent?.name ?? "the agent"}
+              {agent?.threaded ? "A new chat with" : "Direct messages with"} @{agent?.name ?? "the agent"}
             </label>
             <label className="flex items-center gap-2 text-[13px]">
               <input

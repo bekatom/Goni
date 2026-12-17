@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { commands, events } from "@/bindings";
 import type { ActiveRun, Message, PermissionRequest, Room, RoomForm } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
+import { hasChats, useChats } from "@/state/chats";
+import { useTemporary } from "@/state/temporary";
 
 export type View =
   | "room"
@@ -86,7 +88,7 @@ type AppState = {
     attachmentIds?: string[],
     /** In a DM: the effort I ask the agent to reply with; null for its own. */
     effort?: string | null,
-  ) => Promise<boolean>;
+  ) => Promise<Message | null>;
   openThread: (threadId: string) => Promise<void>;
   closeThread: () => void;
   /** Opens (creating if needed) the direct-message room with an agent. */
@@ -95,6 +97,8 @@ type AppState = {
   upsertMessage: (message: Message) => void;
   stopMessage: (messageId: string) => Promise<void>;
   stopRoom: (roomId: string) => Promise<void>;
+  /** Stops the agents where I am: the room's, or only the open chat's. */
+  stopHere: () => Promise<void>;
   answerPermission: (id: string, optionId: string | null) => Promise<void>;
   setError: (error: string | null) => void;
   setPaletteOpen: (open: boolean) => void;
@@ -274,14 +278,16 @@ export const useApp = create<AppState>()((set, get) => ({
       const message = await commands.postMessage(roomId, body, threadId, attachmentIds, effort);
       get().upsertMessage(message);
       set({ error: null });
-      return true;
+      return message;
     } catch (error) {
       set({ error: errorMessage(error) });
-      return false;
+      return null;
     }
   },
 
   upsertMessage(message) {
+    if (useTemporary.getState().note(message)) return;
+    useChats.getState().note(message);
     if (message.threadId) {
       const threadId = message.threadId;
       set((s) => {
@@ -325,7 +331,9 @@ export const useApp = create<AppState>()((set, get) => ({
             : r,
         )
         .sort(byActivity);
-      return { messages, rooms };
+      // The open thread's first message changed too (pinned, for example).
+      const threadRoot = s.threadRoot?.id === message.id ? message : s.threadRoot;
+      return { messages, rooms, threadRoot };
     });
   },
 
@@ -343,6 +351,17 @@ export const useApp = create<AppState>()((set, get) => ({
     } catch (error) {
       set({ error: errorMessage(error) });
     }
+  },
+
+  async stopHere() {
+    const { selectedRoomId, openThreadId, activeRuns, stopRoom, stopMessage } = get();
+    if (!selectedRoomId) return;
+    const temporary = useTemporary.getState().open;
+    const chatId = temporary?.roomId === selectedRoomId ? temporary.id : null;
+    if (!chatId && !hasChats(selectedRoomId)) return stopRoom(selectedRoomId);
+    const here = chatId ?? openThreadId;
+    const runs = activeRuns.filter((r) => here !== null && r.threadId === here);
+    await Promise.all(runs.map((r) => stopMessage(r.messageId)));
   },
 
   async answerPermission(id, optionId) {
@@ -364,6 +383,8 @@ export const useApp = create<AppState>()((set, get) => ({
 
   async quoteInThread(threadId, text) {
     set({ pendingQuote: { threadId, text } });
+    // A temporary chat is one thread, and it is open.
+    if (useTemporary.getState().open?.id === threadId) return;
     if (get().openThreadId !== threadId) await get().openThread(threadId);
   },
 
@@ -381,7 +402,8 @@ export const useApp = create<AppState>()((set, get) => ({
   findMessage(id) {
     const s = get();
     if (s.threadRoot?.id === id) return s.threadRoot;
-    for (const list of [...Object.values(s.messages), ...Object.values(s.threads)]) {
+    const temporary = useTemporary.getState().messages;
+    for (const list of [...Object.values(s.messages), ...Object.values(s.threads), temporary]) {
       const found = list.find((m) => m.id === id);
       if (found) return found;
     }
@@ -397,7 +419,17 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   async openMessage(roomId, messageId, threadId = null) {
+    const temporary = useTemporary.getState();
+    // The agent is replying in the temporary chat: that is the page to show.
+    if (threadId && temporary.open?.id === threadId) return get().selectRoom(roomId);
+    temporary.end();
     get().selectRoom(roomId);
+    // In a chat, the message is in the chat's own page.
+    if (hasChats(roomId)) {
+      await get().openThread(threadId ?? messageId);
+      set({ focus: { roomId, messageId, at: Date.now() } });
+      return;
+    }
     // A thread reply: open its thread, and show the message that started it in the room.
     if (threadId) {
       await get().openThread(threadId);
@@ -416,6 +448,8 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   removeMessage(roomId, messageId, threadId = null) {
+    if (useTemporary.getState().remove(threadId, messageId)) return;
+    if (!threadId) useChats.getState().drop(roomId, messageId);
     set((s) => {
       if (threadId) {
         const replies = s.threads[threadId];
@@ -430,10 +464,11 @@ export const useApp = create<AppState>()((set, get) => ({
         };
       }
       const current = s.messages[roomId];
-      if (!current) return {};
       const closing = s.openThreadId === messageId;
       return {
-        messages: { ...s.messages, [roomId]: current.filter((m) => m.id !== messageId) },
+        messages: current
+          ? { ...s.messages, [roomId]: current.filter((m) => m.id !== messageId) }
+          : s.messages,
         ...(closing ? { openThreadId: null, threadRoot: null } : {}),
       };
     });
@@ -444,7 +479,12 @@ export const useApp = create<AppState>()((set, get) => ({
     try {
       const [root, ...replies] = await commands.listThread(threadId);
       if (get().openThreadId !== threadId || !root) return;
-      set((s) => ({ threadRoot: root, threads: { ...s.threads, [threadId]: replies } }));
+      set((s) => {
+        // A reply that arrived while these were loading stays.
+        const last = replies.at(-1)?.id ?? root.id;
+        const newer = (s.threads[threadId] ?? []).filter((m) => m.id > last);
+        return { threadRoot: root, threads: { ...s.threads, [threadId]: [...replies, ...newer] } };
+      });
     } catch (error) {
       set({ openThreadId: null, threadRoot: null, error: errorMessage(error) });
     }
@@ -461,6 +501,8 @@ export const useApp = create<AppState>()((set, get) => ({
         rooms: s.rooms.some((r) => r.id === room.id) ? s.rooms : [room, ...s.rooms].sort(byActivity),
       }));
       get().selectRoom(room.id);
+      // With a multi-threaded agent this starts a new chat.
+      if (hasChats(room.id) && useTemporary.getState().open?.roomId !== room.id) get().closeThread();
     } catch (error) {
       set({ error: errorMessage(error) });
     }
@@ -485,6 +527,13 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 }));
 
+// Opening another room ends a temporary chat. Pages like Accounts don't: I come back to it from there.
+useApp.subscribe((s, before) => {
+  if (s.selectedRoomId === before.selectedRoomId) return;
+  const { open, end } = useTemporary.getState();
+  if (open && open.roomId !== s.selectedRoomId) end();
+});
+
 /** Follows what the Rust side pushes. Call once; returns a function that stops listening. */
 export async function subscribeToBackend(): Promise<() => void> {
   const { upsertMessage } = useApp.getState();
@@ -505,6 +554,8 @@ export async function subscribeToBackend(): Promise<() => void> {
       }),
     ),
   ]);
+  // Temporary chats of a window that was reloaded: nothing can show them any more.
+  commands.endTemporaryChat(null).catch(() => {});
   try {
     const [activeRuns, pending] = await Promise.all([commands.listActiveRuns(), commands.listPermissions()]);
     useApp.setState({ activeRuns, permissions: Object.fromEntries(pending.map((p) => [p.id, p])) });

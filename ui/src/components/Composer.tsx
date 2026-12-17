@@ -1,4 +1,4 @@
-import { ArrowUp, Gauge, Paperclip, Square, Users } from "lucide-react";
+import { ArrowUp, Gauge, MessageCircleDashed, Paperclip, Square, Users } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -16,9 +16,10 @@ import { DraftAttachments, type DraftFile, readAsBase64 } from "@/components/Att
 import { ProviderBadge } from "@/components/ProviderBadge";
 import { Button } from "@/components/ui/button";
 import { effortName } from "@/lib/effort";
-import type { Agent } from "@/lib/types";
+import type { Agent, Message } from "@/lib/types";
 import { cn, errorMessage, isMac } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useTemporary, useTemporaryIn } from "@/state/temporary";
 import { useWorkspace } from "@/state/workspace";
 
 const MAX_HEIGHT = 240;
@@ -40,6 +41,10 @@ type Props = {
   threadId?: string | null;
   /** In a DM: the agent's name. Every message goes to it; no @mention needed. */
   dmAgentName?: string | null;
+  /** Writes in a chat with a multi-threaded agent: the open one, or a new one without `threadId`. */
+  chat?: boolean;
+  /** Called with my message once it is sent. */
+  onSent?: (message: Message) => void;
 };
 
 /** The @handle being typed just before the caret, if any. */
@@ -64,18 +69,35 @@ export function quoteMarkdown(text: string): string {
   return `${lines.join("\n")}\n\n`;
 }
 
-export function Composer({ roomId, roomName, threadId = null, dmAgentName = null }: Props) {
+export function Composer({
+  roomId,
+  roomName,
+  threadId: openThread = null,
+  dmAgentName = null,
+  chat: inChat = false,
+  onSent,
+}: Props) {
+  // A temporary chat takes over the composer of the whole conversation, not a side thread's.
+  const offersTemporary = dmAgentName !== null && (inChat || !openThread);
+  const temporaryHere = useTemporaryIn(roomId);
+  const temporary = offersTemporary ? temporaryHere : null;
+  const temporaryStarted = useTemporary((s) => temporary !== null && s.messages.length > 0);
+  const threadId = temporary ?? openThread;
+  const chat = inChat || temporary !== null;
   const sendMessage = useApp((s) => s.sendMessage);
-  const stopRoom = useApp((s) => s.stopRoom);
+  const { stopRoom, stopHere } = useApp.getState();
   const working = useApp(
-    (s) => s.activeRuns.filter((r) => r.roomId === roomId && (!threadId || r.threadId === threadId)).length,
+    (s) =>
+      s.activeRuns.filter((r) =>
+        // A chat minds only its own runs: the agent may be working in another one.
+        chat
+          ? threadId && r.threadId === threadId
+          : r.roomId === roomId && (!threadId || r.threadId === threadId),
+      ).length,
   );
   const draftKey = threadId ?? roomId;
-  const label = threadId
-    ? "Reply in thread"
-    : dmAgentName
-      ? `Message @${dmAgentName}`
-      : `Message #${roomName}`;
+  const label =
+    threadId && !chat ? "Reply in thread" : dmAgentName ? `Message @${dmAgentName}` : `Message #${roomName}`;
   const agents = useWorkspace((s) => s.agents);
   const defaultAgentId = useApp((s) => s.rooms.find((r) => r.id === roomId)?.defaultAgentId ?? null);
   const defaultAgent = !dmAgentName && !threadId ? agents.find((a) => a.id === defaultAgentId) : undefined;
@@ -156,6 +178,15 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
     }
   }
 
+  /** Turns a temporary chat on or off before its first message, keeping what I typed. */
+  function toggleTemporary() {
+    const from = draftKey;
+    if (temporary) useTemporary.getState().end();
+    const to = temporary ? (openThread ?? roomId) : useTemporary.getState().start(roomId);
+    setDrafts((d) => ({ ...d, [to]: d[from] ?? "", [from]: "" }));
+    setDraftFiles((d) => ({ ...d, [to]: d[from] ?? [], [from]: [] }));
+  }
+
   function insertMention(name: string) {
     if (!mention) return;
     const before = value.slice(0, mention.start);
@@ -224,11 +255,15 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
   async function send() {
     if (!canSend) return;
     setSending(true);
-    const ok = await sendMessage(roomId, value, threadId, readyIds, dmAgent && effort ? effort : null);
+    const asked = dmAgent && effort ? effort : null;
+    const sent = temporary
+      ? await useTemporary.getState().send(value, readyIds, asked)
+      : await sendMessage(roomId, value, threadId, readyIds, asked);
     setSending(false);
-    if (ok) {
+    if (sent) {
       setValue("", 0);
       updateFiles(draftKey, () => []);
+      if (!temporary) onSent?.(sent);
     }
     ref.current?.focus();
   }
@@ -357,6 +392,31 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
             <span className="sr-only">Attach files</span>
           </Button>
           {dmAgent && <EffortPicker agent={dmAgent} value={effort} onChange={setEffort} />}
+          {offersTemporary && (
+            <button
+              type="button"
+              aria-pressed={temporary !== null}
+              // Files still being added belong to the draft they were dropped on.
+              disabled={temporaryStarted || staging}
+              onClick={toggleTemporary}
+              title={
+                temporaryStarted
+                  ? "This chat is temporary: it isn't saved"
+                  : temporary
+                    ? "Turn off temporary chat"
+                    : "Temporary chat: not saved, not remembered"
+              }
+              className={cn(
+                "flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors duration-150",
+                temporary
+                  ? "bg-primary-soft font-medium text-primary"
+                  : "text-muted-foreground hover:bg-hover",
+              )}
+            >
+              <MessageCircleDashed className="size-4" aria-hidden />
+              Temporary
+            </button>
+          )}
           <textarea
             ref={ref}
             rows={1}
@@ -387,11 +447,11 @@ export function Composer({ roomId, roomName, threadId = null, dmAgentName = null
             <Button
               variant="secondary"
               size="icon"
-              onClick={() => void stopRoom(roomId)}
-              title={`Stop agents (${isMac ? "⌘" : "Ctrl+"}.)`}
+              onClick={() => void (chat ? stopHere() : stopRoom(roomId))}
+              title={`${chat ? "Stop this reply" : "Stop agents"} (${isMac ? "⌘" : "Ctrl+"}.)`}
             >
               <Square className="fill-current" />
-              <span className="sr-only">Stop agents in this room</span>
+              <span className="sr-only">{chat ? "Stop this reply" : "Stop agents in this room"}</span>
             </Button>
           )}
           <Button size="icon" onClick={() => void send()} disabled={!canSend} title="Send (Enter)">

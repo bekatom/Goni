@@ -16,19 +16,23 @@ import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { ArtifactLibrary } from "@/components/artifacts/ArtifactLibrary";
 import { ArtifactPanel } from "@/components/artifacts/ArtifactPanel";
+import { ChatList, ChatMenu, ChatPage } from "@/components/Chats";
 import { Composer } from "@/components/Composer";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { MessageList } from "@/components/MessageList";
 import { PinnedMessages } from "@/components/PinnedMessages";
 import { RoomDialog } from "@/components/RoomDialog";
 import { SelectionToolbar } from "@/components/SelectionToolbar";
+import { TemporaryMessages } from "@/components/TemporaryChat";
 import { ThreadPanel } from "@/components/ThreadPanel";
 import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/app";
 import { useArtifacts } from "@/state/artifacts";
+import { useChats } from "@/state/chats";
 import { useFavorites } from "@/state/favorites";
+import { useTemporaryIn } from "@/state/temporary";
 import { useWorkspace } from "@/state/workspace";
 
 export function RoomView({ room }: { room: Room }) {
@@ -39,7 +43,13 @@ export function RoomView({ room }: { room: Room }) {
   );
   const dmAgentName = room.dmAgentId ? (dmAgent?.name ?? room.name) : null;
   const archived = room.archivedAt !== null;
-  const threadOpen = useApp((s) => s.openThreadId !== null);
+  const openThreadId = useApp((s) => s.openThreadId);
+  const temporary = useTemporaryIn(room.id);
+  // A multi-threaded agent: its direct messages are separate chats.
+  const chatAgent = dmAgent?.threaded ? dmAgent : null;
+  const chat = useChats((s) =>
+    chatAgent && openThreadId ? s.byRoom[room.id]?.find((c) => c.id === openThreadId) : undefined,
+  );
   const title = dmAgentName ? `@${dmAgentName}` : `#${room.name}`;
   const showLibrary = useArtifacts((s) => s.library[room.id] ?? false);
 
@@ -66,9 +76,16 @@ export function RoomView({ room }: { room: Room }) {
           <FavoriteButton room={room} name={dmAgentName ? `@${dmAgentName}` : `#${room.name}`} />
           {dmAgentName && (
             <p className="truncate border-l border-border pl-2 text-[13px] text-muted-foreground">
-              Direct messages
+              {temporary
+                ? "Temporary chat"
+                : chatAgent
+                  ? openThreadId
+                    ? (chat?.title ?? "Chat")
+                    : "New chat"
+                  : "Direct messages"}
             </p>
           )}
+          {chat && !temporary && <ChatMenu chat={chat} />}
           {!dmAgentName && room.topic && (
             <p className="truncate border-l border-border pl-2 text-[13px] text-muted-foreground">
               {room.topic}
@@ -108,7 +125,8 @@ export function RoomView({ room }: { room: Room }) {
                     </MenuItem>
                   )}
                   <MenuItem onSelect={() => setDeleting(true)} destructive>
-                    <Trash2 /> {dmAgentName ? "Delete conversation" : "Delete room"}
+                    <Trash2 />{" "}
+                    {chatAgent ? "Delete all chats" : dmAgentName ? "Delete conversation" : "Delete room"}
                   </MenuItem>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
@@ -116,11 +134,22 @@ export function RoomView({ room }: { room: Room }) {
           </div>
         </header>
 
-        {showLibrary ? (
+        {chatAgent ? (
+          <div className="@container flex min-h-0 flex-1">
+            <ChatList roomId={room.id} agentName={chatAgent.name} active={!showLibrary && !temporary} />
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {showLibrary ? <ArtifactLibrary room={room} /> : <ChatPage room={room} agent={chatAgent} />}
+            </div>
+          </div>
+        ) : showLibrary ? (
           <ArtifactLibrary room={room} />
         ) : (
           <>
-            <MessageList room={room} />
+            {temporary && dmAgentName ? (
+              <TemporaryMessages roomId={room.id} agentName={dmAgentName} />
+            ) : (
+              <MessageList room={room} />
+            )}
             {archived ? (
               <ArchivedNotice room={room} />
             ) : (
@@ -132,7 +161,9 @@ export function RoomView({ room }: { room: Room }) {
         <RoomDialog open={editing} onOpenChange={setEditing} room={room} />
         <ConfirmDeleteDialog open={deleting} onOpenChange={setDeleting} room={room} />
       </section>
-      {threadOpen && !showLibrary && <ThreadPanel room={room} dmAgentName={dmAgentName} />}
+      {openThreadId !== null && !showLibrary && !chatAgent && !temporary && (
+        <ThreadPanel room={room} dmAgentName={dmAgentName} />
+      )}
       <ArtifactPanel />
       <SelectionToolbar />
     </div>
