@@ -306,9 +306,9 @@ beside it. It is kept in Goni's database on this Mac and never sent to agents.
 ## Goni on your phone
 
 The iPhone app is a remote for Goni on your Mac: read your rooms, direct messages and threads, watch replies as they
-are written, answer with @mentions, approve what an agent asks for, and stop it. Agents, files and sign-ins stay on the Mac, which must be on,
-awake, running Goni and on the same network as the phone. The app isn't in the App Store yet; to try it, build it
-from source (see the README).
+are written, answer with @mentions, send photos, open files and artifacts, search, tick todos, approve what an agent
+asks for, and stop it. Agents, files and sign-ins stay on the Mac, which must be on, awake, running Goni and on the
+same network as the phone. The app isn't in the App Store yet; to try it, build it from source (see the README).
 
 1. On the Mac, open Settings → Phones and turn on **Let my phones connect**. macOS may ask to allow incoming
    connections.
@@ -319,7 +319,7 @@ from source (see the README).
 
 Everything between the phone and the Mac is encrypted. The phone keeps chats in memory only, so without the Mac it
 says so and shows none. It opens with Face ID or the passcode, and asks again after a minute away; a phone without a
-passcode has nothing to ask for. Pictures in replies are not loaded.
+passcode has nothing to ask for. Pictures that a reply links to on the internet are not loaded.
 
 **A phone can do a lot.** An agent that may run commands without asking also does so when the message comes from your
 phone. If you lose the phone, remove it in Settings → Phones: it is cut off at once.
@@ -329,7 +329,19 @@ waits, or answer under the agent's message. The card shows all that the Mac show
 Send. Allowing asks for Face ID or the passcode; declining doesn't. The phone allows one time only: "always" stays on
 the Mac, and so do requests from temporary chats.
 
-The phone can't yet send files, open artifacts, search or notify you.
+**Photos and files.** Tap **+** to choose up to 10 photos. Goni sees only the ones you pick, and sends them without the
+place they were taken. Pictures and text files in a chat open on the phone; a PDF or another file says to open it on
+your Mac.
+
+**Artifacts.** Tap one to open its newest version; **Source** shows what is behind it. A website runs shut in: it has no
+internet, keeps nothing, and can't reach your chats.
+
+**Search.** The field at the top of the first screen looks through all messages. Tap one to see it in its chat.
+Archived rooms are searched only on the Mac.
+
+**Todos.** Ticking one on the phone changes the file on the Mac.
+
+The phone can't yet send files other than photos, or notify you.
 
 ## When something fails
 

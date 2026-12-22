@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  react-native-webview@14.0.1:
+    hash: zez6mj5aw7aaqvewqk4g2hvbim
+    path: patches/react-native-webview@14.0.1.patch
+
 importers:
 
   .:
@@ -28,7 +33,7 @@ importers:
         version: 2.3.3(@babel/runtime@7.29.20)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
       expo:
         specifier: ~58.1.4
-        version: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+        version: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-camera:
         specifier: ~58.0.15
         version: 58.0.15(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
@@ -38,6 +43,9 @@ importers:
       expo-crypto:
         specifier: ~58.0.9
         version: 58.0.9(expo@58.1.4)
+      expo-image-picker:
+        specifier: ~58.0.10
+        version: 58.0.10(expo@58.1.4)
       expo-linking:
         specifier: ~58.0.17
         version: 58.0.17(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
@@ -65,6 +73,9 @@ importers:
       react-native-screens:
         specifier: ~4.31.0
         version: 4.31.0(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
+      react-native-webview:
+        specifier: 14.0.1
+        version: 14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
       zustand:
         specifier: ^5.1.0
         version: 5.1.1(@types/react@19.3.4)(react@19.3.0)
@@ -1475,6 +1486,10 @@ packages:
     resolution: {integrity: sha512-vbRorB5FUQWvla16U8R/qgaFIya2qGzwDrNmCZuYKrbdSUMG6I1ZCGQRefkRVhuOkIGVne7BQ35DSfo1qvJqFg==}
     engines: {node: '>=0.8.0'}
 
+  escape-string-regexp@4.0.0:
+    resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
+    engines: {node: '>=10'}
+
   etag@1.8.1:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
@@ -1527,6 +1542,16 @@ packages:
       expo: '*'
       react: '*'
       react-native: '*'
+
+  expo-image-loader@58.0.3:
+    resolution: {integrity: sha512-zlHudxC8OObyqCHmvdxJqURI7886KJ0cUJyn7R/a8FOD9fP837xKDN+u4SIt7XsSSVPNXzMd4Y7mN0pmup8NGA==}
+    peerDependencies:
+      expo: '*'
+
+  expo-image-picker@58.0.10:
+    resolution: {integrity: sha512-yqQC9UYMWSUxk6U0jaS1vE1w+b9Ru0FJmQ3KjUf9Q9oVg5xBxmg8+Ts+usazMAuPoskNIXJ++VZ+uK6br9yUGQ==}
+    peerDependencies:
+      expo: '*'
 
   expo-keep-awake@58.0.4:
     resolution: {integrity: sha512-zXJJRBwMpWl2Q2Aj9rksMe1ncz6aphOPqYnG3rTkCFALZiM22xQCqpQqBloDcQ6g4RdGTy++lRnsDX7MWpK1qw==}
@@ -2256,6 +2281,12 @@ packages:
 
   react-native-screens@4.31.0:
     resolution: {integrity: sha512-PbTiP2fN+KTgTOYNnM1f+z2vmK7N67upknSDXw/gIwYynbGX70Ghe/gdFsu6ABuEfbwTAg87Pue5fd7vpLPLBw==}
+    peerDependencies:
+      react: '*'
+      react-native: '*'
+
+  react-native-webview@14.0.1:
+    resolution: {integrity: sha512-lBUuvFk459Mo+5vUNqwzGvn+I8rDJE6zvOulG2hWWudeEOJfWTsQwOfuYnRu+27djUIXrESFfC+EQE3PGu+FWA==}
     peerDependencies:
       react: '*'
       react-native: '*'
@@ -3146,7 +3177,7 @@ snapshots:
       compression: 1.8.2
       connect: 3.7.0
       dnssd-advertise: 1.1.6
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-server: 58.1.2
       fetch-nodeshim: 0.4.12
       lan-network: 0.2.1
@@ -3234,13 +3265,13 @@ snapshots:
     dependencies:
       chalk: 4.1.2
     optionalDependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
   '@expo/dom-webview@58.0.2(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)':
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
@@ -3308,7 +3339,7 @@ snapshots:
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
       stacktrace-parser: 0.1.11
     optionalDependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
 
   '@expo/metro-config@58.0.28(expo@58.1.4)(typescript@7.1.2)':
     dependencies:
@@ -3340,7 +3371,7 @@ snapshots:
       resolve-from: 5.0.0
       tinyglobby: 0.2.17
     optionalDependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -3362,7 +3393,7 @@ snapshots:
     dependencies:
       '@expo/log-box': 58.0.16(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
       anser: 1.4.10
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       pretty-format: 29.7.0
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
@@ -3451,7 +3482,7 @@ snapshots:
   '@expo/router-server@58.0.28(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(expo-router@58.1.1)(expo-server@58.1.2)(expo@58.1.4)(react@19.3.0)':
     dependencies:
       debug: 4.4.3
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-constants: 58.0.16(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(typescript@7.1.2)
       expo-font: 58.0.12(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
       expo-server: 58.1.2
@@ -4032,7 +4063,7 @@ snapshots:
       react-refresh: 0.14.2
     optionalDependencies:
       '@babel/runtime': 7.29.20
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
     transitivePeerDependencies:
       - '@babel/core'
       - supports-color
@@ -4222,12 +4253,14 @@ snapshots:
 
   escape-string-regexp@1.0.5: {}
 
+  escape-string-regexp@4.0.0: {}
+
   etag@1.8.1: {}
 
   expo-asset@58.0.21(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2):
     dependencies:
       '@expo/image-utils': 0.12.7(typescript@7.1.2)
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-constants: 58.0.16(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
@@ -4238,7 +4271,7 @@ snapshots:
   expo-camera@58.0.15(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0):
     dependencies:
       barcode-detector: 3.2.6
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
@@ -4246,7 +4279,7 @@ snapshots:
     dependencies:
       '@expo/env': 2.6.0
       '@expo/require-utils': 58.0.6(typescript@7.1.2)
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
     transitivePeerDependencies:
       - supports-color
@@ -4254,33 +4287,42 @@ snapshots:
 
   expo-crypto@58.0.9(expo@58.1.4):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
 
   expo-file-system@58.0.18(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0)):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
   expo-font@58.0.12(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
   expo-glass-effect@58.0.6(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
+  expo-image-loader@58.0.3(expo@58.1.4):
+    dependencies:
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+
+  expo-image-picker@58.0.10(expo@58.1.4):
+    dependencies:
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo-image-loader: 58.0.3(expo@58.1.4)
+
   expo-keep-awake@58.0.4(expo@58.1.4)(react@19.3.0):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
 
   expo-linking@58.0.17(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-constants: 58.0.16(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(typescript@7.1.2)
       invariant: 2.2.4
       react: 19.3.0
@@ -4291,7 +4333,7 @@ snapshots:
 
   expo-local-authentication@58.0.3(expo@58.1.4):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       invariant: 2.2.4
 
   expo-modules-autolinking@58.1.0(typescript@7.1.2):
@@ -4338,7 +4380,7 @@ snapshots:
       '@radix-ui/react-tabs': 1.2.6(@types/react@19.3.4)(react@19.3.0)
       '@react-native/normalize-colors': 0.88.2
       client-only: 0.0.1
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       expo-constants: 58.0.16(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(typescript@7.1.2)
       expo-glass-effect: 58.0.6(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
       expo-linking: 58.0.17(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
@@ -4361,17 +4403,17 @@ snapshots:
 
   expo-secure-store@58.0.4(expo@58.1.4):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
 
   expo-server@58.1.2: {}
 
   expo-status-bar@58.0.6(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0):
     dependencies:
-      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
+      expo: 58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
       react: 19.3.0
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
-  expo@58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2):
+  expo@58.1.4(@babel/core@7.29.21)(@expo/metro-runtime@58.0.19)(expo-router@58.1.1)(react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2):
     dependencies:
       '@babel/runtime': 7.29.20
       '@expo/cli': 58.1.26(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0))(expo-router@58.1.1)(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)(typescript@7.1.2)
@@ -4402,6 +4444,7 @@ snapshots:
       whatwg-url-minimum: 0.2.0
     optionalDependencies:
       '@expo/metro-runtime': 58.0.19(@expo/log-box@58.0.16)(expo@58.1.4)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
+      react-native-webview: 14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0)
     transitivePeerDependencies:
       - '@babel/core'
       - bufferutil
@@ -5176,6 +5219,13 @@ snapshots:
       react-freeze: 1.0.4(react@19.3.0)
       react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
       warn-once: 0.1.1
+
+  react-native-webview@14.0.1(patch_hash=zez6mj5aw7aaqvewqk4g2hvbim)(react-native@0.88.2(@types/react@19.3.4)(react@19.3.0))(react@19.3.0):
+    dependencies:
+      escape-string-regexp: 4.0.0
+      invariant: 2.2.4
+      react: 19.3.0
+      react-native: 0.88.2(@types/react@19.3.4)(react@19.3.0)
 
   react-native@0.88.2(@types/react@19.3.4)(react@19.3.0):
     dependencies:

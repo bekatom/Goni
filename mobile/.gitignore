@@ -4,3 +4,5 @@ node_modules/
 ios/
 android/
 expo-env.d.ts
+# Made by `pnpm diagram`, which `pnpm start` and `pnpm prebuild` run
+assets/diagram.html

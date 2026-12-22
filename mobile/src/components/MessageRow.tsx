@@ -2,7 +2,9 @@ import { useRouter } from "expo-router";
 import { memo } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { Approvals } from "@/components/Approval";
+import { Artifacts, Files, PhotoRow } from "@/components/Files";
 import { Markdown } from "@/components/Markdown";
+import { Todos } from "@/components/Todos";
 import { Avatar, Label, TextButton, Tile } from "@/components/ui";
 import { isRunning } from "@/lib/messages";
 import { useColors } from "@/lib/theme";
@@ -16,6 +18,8 @@ type Props = {
   named: boolean;
   /** In a room's timeline: replies open in a thread. */
   inRoom: boolean;
+  /** I came here from a search. */
+  found?: boolean;
 };
 
 /** What an agent does right now, or what it did. */
@@ -44,31 +48,6 @@ function Steps({ message }: { message: Message }) {
   );
 }
 
-/** Files, artifacts and todos come to the phone later; until then it says that they exist. */
-function OnTheMac({ message }: { message: Message }) {
-  const colors = useColors();
-  const things = [
-    ...message.attachments.map((a) => ({ id: a.id, text: a.name })),
-    ...message.artifacts.map((a) => ({ id: a.id, text: a.title })),
-    ...message.todos.map((t) => ({ id: t.id, text: t.title ?? "Todos" })),
-  ];
-  if (things.length === 0) return null;
-  return (
-    <View style={{ gap: 6, marginTop: 6 }}>
-      {things.map(({ id, text }) => (
-        <View key={id} style={{ padding: 10, borderRadius: 10, backgroundColor: colors.muted }}>
-          <Label size={14} numberOfLines={1}>
-            {text}
-          </Label>
-          <Label size={12} muted>
-            Open it on your Mac
-          </Label>
-        </View>
-      ))}
-    </View>
-  );
-}
-
 function Failure({ message }: { message: Message }) {
   const colors = useColors();
   const retry = useGoni((s) => s.retry);
@@ -92,7 +71,7 @@ function Failure({ message }: { message: Message }) {
   );
 }
 
-export const MessageRow = memo(function MessageRow({ message, named, inRoom }: Props) {
+export const MessageRow = memo(function MessageRow({ message, named, inRoom, found }: Props) {
   const router = useRouter();
   const colors = useColors();
   const { author } = message;
@@ -105,7 +84,15 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom }: P
   const replies = message.replyCount;
 
   return (
-    <View style={{ flexDirection: "row", gap: 10, paddingHorizontal: 16, paddingTop: named ? 14 : 4 }}>
+    <View
+      style={{
+        flexDirection: "row",
+        gap: 10,
+        paddingHorizontal: 16,
+        paddingTop: named ? 14 : 4,
+        backgroundColor: found ? colors.primarySoft : undefined,
+      }}
+    >
       <View style={{ width: 32 }}>
         {named &&
           (author.kind === "me" ? (
@@ -133,7 +120,9 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom }: P
         <Steps message={message} />
         <Approvals messageId={message.id} />
         <Failure message={message} />
-        <OnTheMac message={message} />
+        <Files files={message.attachments} />
+        <Artifacts artifacts={message.artifacts} />
+        <Todos lists={message.todos} />
         {inRoom && !isRunning(message) && (
           <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4, minHeight: 22 }}>
             <TextButton
@@ -159,7 +148,8 @@ export function OutgoingRow({ item }: { item: Outgoing }) {
   const discard = useGoni((s) => s.discard);
   return (
     <View style={{ paddingLeft: 58, paddingRight: 16, paddingTop: 10, gap: 4 }}>
-      <Label style={{ opacity: 0.6 }}>{item.body}</Label>
+      {item.body !== "" && <Label style={{ opacity: 0.6 }}>{item.body}</Label>}
+      <PhotoRow photos={item.photos} />
       {item.failed ? (
         <>
           <Label size={14} color={colors.destructive}>

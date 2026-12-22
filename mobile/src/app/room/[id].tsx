@@ -10,7 +10,7 @@ import type { Chat } from "@/lib/types";
 import { useGoni } from "@/state/goni";
 
 export default function RoomScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, message } = useLocalSearchParams<{ id: string; message?: string }>();
   const room = useGoni((s) => s.rooms?.find((r) => r.id === id));
   const agent = useGoni((s) => s.agents.find((a) => a.id === room?.dmAgentId));
   return (
@@ -22,7 +22,7 @@ export default function RoomScreen() {
         ) : agent?.threaded ? (
           <Chats roomId={id} />
         ) : (
-          <Conversation roomId={id} threadId={null} />
+          <Conversation key={message} roomId={id} threadId={null} target={message} />
         )}
       </Connected>
     </>

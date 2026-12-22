@@ -181,6 +181,36 @@ describe("sending", () => {
     expect(goni().timelines.r?.messages.map((m) => m.body)).toEqual(["one", "two"]);
   });
 
+  it("sends photos first, and only those the Mac doesn't have yet", async () => {
+    await online();
+    const photo = (id: string) => ({ id, name: `${id}.jpg`, data: "AAAA" });
+    let n = 0;
+    mac.answers.attach = (ask) => {
+      if (++n === 2) {
+        mac.drop();
+        throw new Problem("unreachable");
+      }
+      const name = ask.op === "attach" ? ask.name : "";
+      return { kind: "attachment", attachment: { id: `on-mac-${name}`, name, mime: "image/jpeg", size: 3 } };
+    };
+    mac.answers.post = post("5");
+    await goni().post({ roomId: "r", threadId: null }, "", [photo("a"), photo("b")]);
+    expect(goni().outbox).toHaveLength(1);
+    await settle();
+    expect(mac.asked.flatMap((a) => (a.op === "attach" ? [a.name] : []))).toEqual([
+      "a.jpg",
+      "b.jpg",
+      "b.jpg",
+    ]);
+    expect(mac.asked.filter((a) => a.op === "post")).toMatchObject([
+      { body: "", attachmentIds: ["on-mac-a.jpg", "on-mac-b.jpg"] },
+    ]);
+    expect(goni().outbox).toHaveLength(0);
+    // What I just sent does not come back over the network.
+    await expect(goni().file("on-mac-b.jpg")).resolves.toBe("AAAA");
+    expect(mac.asked.filter((a) => a.op === "file")).toHaveLength(0);
+  });
+
   it("says why the Mac would not take it, and tries again when I ask", async () => {
     await online();
     mac.answers.post = () => {
@@ -289,5 +319,63 @@ describe("live changes", () => {
     mac.send({ kind: "runs", active: [run("7", null), run("8", "1")] });
     await goni().stop({ roomId: "r", threadId: "1" });
     expect(mac.asked).toEqual([{ op: "stop", messageId: "8" }]);
+  });
+});
+
+describe("the rest of chat", () => {
+  it("goes back page by page to a message, and stops when it no longer exists", async () => {
+    await online();
+    const id = (n: number) => String(n).padStart(3, "0");
+    mac.answers.messages = (ask) => {
+      const end = ask.op === "messages" && ask.before ? Number(ask.before) : 201;
+      const count = Math.min(40, end - 1);
+      return {
+        kind: "messages",
+        messages: Array.from({ length: count }, (_, i) => message({ id: id(end - count + i) })),
+      };
+    };
+    await goni().loadRoom("r");
+    expect(await goni().reach("r", "100")).toBe(true);
+    expect(goni().timelines.r?.messages[0]?.id).toBe("081");
+    mac.asked.length = 0;
+    expect(await goni().reach("r", "150x")).toBe(false);
+    expect(mac.asked).toEqual([]);
+  });
+
+  it("asks for a file once, again after a failure, and forgets it without the Mac", async () => {
+    await online();
+    const attachment = { id: "f", name: "a.png", mime: "image/png", size: 1 };
+    mac.answers.file = () => {
+      throw new Refused("a.png is no longer on your Mac.");
+    };
+    await expect(goni().file("f")).rejects.toThrow("no longer on your Mac");
+    mac.answers.file = () => ({ kind: "file", attachment, data: "AAAA" });
+    expect(await goni().file("f")).toBe("AAAA");
+    await goni().file("f");
+    expect(mac.ops()).toEqual(["file", "file"]);
+    vi.mocked(connect).mockRejectedValueOnce(new Problem("unreachable"));
+    mac.drop();
+    await vi.advanceTimersByTimeAsync(6000);
+    await goni().file("f");
+    expect(mac.ops().filter((op) => op === "file")).toHaveLength(3);
+  });
+
+  it("shows a ticked todo as the Mac has it, or why it can't be ticked", async () => {
+    await online();
+    mac.answers.messages = () => ({ kind: "messages", messages: [reply("2")] });
+    await goni().loadRoom("r");
+    const todo = (done: boolean) => ({
+      id: "l",
+      title: null,
+      items: [{ file: "a.md", line: 1, text: "x", done }],
+    });
+    mac.answers.tickTodo = () => ({ kind: "message", message: reply("2", { todos: [todo(true)] }) });
+    await goni().tick("l", 0, true);
+    expect(goni().timelines.r?.messages[0]?.todos[0]?.items[0]?.done).toBe(true);
+    mac.answers.tickTodo = () => {
+      throw new Refused("The file changed.");
+    };
+    await goni().tick("l", 0, false);
+    expect(goni().notice).toBe("The file changed.");
   });
 });

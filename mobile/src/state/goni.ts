@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import type { Bytes } from "@/lib/bytes";
+import type { Photo } from "@/lib/files";
 import { connect, type Line, Problem, type ProblemKind, Refused } from "@/lib/line";
 import { upsert } from "@/lib/messages";
 import { readCode } from "@/lib/pairing";
 import type {
   ActiveRun,
   Answer,
+  ArtifactContent,
   Ask,
   Chat,
   Event,
@@ -13,12 +15,17 @@ import type {
   PermissionRequest,
   PhoneAgent,
   PhoneRoom,
+  SearchHit,
   UnreadMessage,
 } from "@/lib/types";
 import * as device from "@/state/device";
 
 const PAGE = 40;
 const TRY_AGAIN = 5_000;
+/** Pages to go back to a message found by searching. */
+const PAGES_BACK = 50;
+/** Files kept so that scrolling doesn't load them again. */
+const FILES = 12;
 
 /** A message on its way to the Mac. */
 export type Outgoing = {
@@ -27,6 +34,9 @@ export type Outgoing = {
   roomId: string;
   threadId: string | null;
   body: string;
+  photos: Photo[];
+  /** The photos the Mac has already, in their order. */
+  attachmentIds: string[];
   /** Why the Mac would not take it. */
   failed: string | null;
   /** The Mac has it and it is in the chat; only its answer is still on the way. */
@@ -79,27 +89,48 @@ type Goni = Data & {
   loadChats: (roomId: string) => Promise<void>;
   openDm: (agentId: string) => Promise<string | null>;
   /** The message once the Mac has it; `null` if it can't be sent now. */
-  post: (place: Place, body: string) => Promise<Message | null>;
+  post: (place: Place, body: string, photos?: Photo[]) => Promise<Message | null>;
   postAgain: (postId: string) => Promise<void>;
   discard: (postId: string) => void;
   stop: (place: Place) => Promise<void>;
   retry: (messageId: string) => Promise<void>;
   /** Allows once, or declines. Never sent again by itself: after a lost connection I look again. */
   respond: (permissionId: string, allow: boolean) => Promise<void>;
+  tick: (listId: string, index: number, done: boolean) => Promise<void>;
+  /** Loads older messages until this one is there. */
+  reach: (roomId: string, messageId: string) => Promise<boolean>;
+  // These throw what to tell me.
+  /** What is in a file, as base64. */
+  file: (attachmentId: string) => Promise<string>;
+  /** Its newest version. */
+  artifact: (id: string) => Promise<ArtifactContent>;
+  search: (query: string) => Promise<SearchHit[]>;
   say: (notice: string | null) => void;
 };
 
+/** One at a time, so that messages don't wait behind many files. */
+let filing: Promise<unknown> = Promise.resolve();
+const files = new Map<string, Promise<string>>();
+function keepFile(id: string, data: Promise<string>) {
+  files.set(id, data);
+  const [oldest] = files.keys();
+  if (files.size > FILES && oldest) files.delete(oldest);
+}
+
 /** Nothing from the Mac is kept without the Mac. */
-const nothing = (): Data => ({
-  rooms: null,
-  agents: [],
-  unread: [],
-  active: [],
-  waiting: [],
-  timelines: {},
-  threads: {},
-  chats: {},
-});
+const nothing = (): Data => {
+  files.clear();
+  return {
+    rooms: null,
+    agents: [],
+    unread: [],
+    active: [],
+    waiting: [],
+    timelines: {},
+    threads: {},
+    chats: {},
+  };
+};
 
 const pairingProblems: Record<ProblemKind, string> = {
   unreachable:
@@ -246,7 +277,9 @@ export const useGoni = create<Goni>()((set, get) => {
             !o.arrived &&
             o.roomId === roomId &&
             o.threadId === threadId &&
-            o.body.trim() === message.body.trim(),
+            o.body.trim() === message.body.trim() &&
+            o.photos.length === message.attachments.length &&
+            message.attachments.every((a, i) => a.id === o.attachmentIds[i]),
         );
         if (sent) next.outbox = s.outbox.map((o) => (o === sent ? { ...o, arrived: true } : o));
       }
@@ -358,6 +391,9 @@ export const useGoni = create<Goni>()((set, get) => {
     old?.close();
   }
 
+  const change = (postId: string, to: Partial<Outgoing>) =>
+    set((s) => ({ outbox: s.outbox.map((o) => (o.postId === postId ? { ...o, ...to } : o)) }));
+
   /** One after another, so that messages arrive in the order I wrote them. */
   function deliver({ postId }: Outgoing): Promise<Message | null> {
     const turn = sending.then(async () => {
@@ -365,7 +401,16 @@ export const useGoni = create<Goni>()((set, get) => {
       if (!item || item.failed || !line) return null;
       try {
         const { roomId, threadId, body } = item;
-        const post: Ask = { op: "post", postId, roomId, threadId, body, attachmentIds: [] };
+        const attachmentIds = [...item.attachmentIds];
+        for (const { name, data } of item.photos.slice(attachmentIds.length)) {
+          const { attachment } = await ask({ op: "attach", name, mime: "image/jpeg", data }, "attachment");
+          attachmentIds.push(attachment.id);
+          keepFile(attachment.id, Promise.resolve(data));
+          change(postId, { attachmentIds: [...attachmentIds] });
+        }
+        // Deleted while its photos were on the way.
+        if (!get().outbox.some((o) => o.postId === postId)) return null;
+        const post: Ask = { op: "post", postId, roomId, threadId, body, attachmentIds };
         const { message } = await ask(post, "message");
         set((s) => ({ outbox: s.outbox.filter((o) => o.postId !== postId) }));
         // The answer to a repeated post may be older than what is here.
@@ -374,11 +419,8 @@ export const useGoni = create<Goni>()((set, get) => {
         return message;
       } catch (error) {
         // Lost on the way: it stays and is sent again once the Mac is back.
-        if (error instanceof Refused) {
-          set((s) => ({
-            outbox: s.outbox.map((o) => (o.postId === postId ? { ...o, failed: error.message } : o)),
-          }));
-        }
+        // The Mac may no longer have the photos when I send it again.
+        if (error instanceof Refused) change(postId, { failed: error.message, attachmentIds: [] });
         return null;
       }
     });
@@ -519,8 +561,16 @@ export const useGoni = create<Goni>()((set, get) => {
       }
     },
 
-    post(place, body) {
-      const item = { ...place, postId: device.newId(), body, failed: null, arrived: false };
+    post(place, body, photos = []) {
+      const item: Outgoing = {
+        ...place,
+        postId: device.newId(),
+        body,
+        photos,
+        attachmentIds: [],
+        failed: null,
+        arrived: false,
+      };
       set((s) => ({ outbox: [...s.outbox, item] }));
       return deliver(item);
     },
@@ -528,9 +578,8 @@ export const useGoni = create<Goni>()((set, get) => {
     async postAgain(postId) {
       const item = get().outbox.find((o) => o.postId === postId);
       if (!item) return;
-      const again = { ...item, failed: null };
-      set((s) => ({ outbox: s.outbox.map((o) => (o.postId === postId ? again : o)) }));
-      await deliver(again);
+      change(postId, { failed: null });
+      await deliver(item);
     },
 
     discard: (postId) => set((s) => ({ outbox: s.outbox.filter((o) => o.postId !== postId) })),
@@ -554,6 +603,41 @@ export const useGoni = create<Goni>()((set, get) => {
         if (error instanceof Refused) await loadHome();
       }
     },
+
+    async tick(listId, index, done) {
+      try {
+        const { message } = await ask({ op: "tickTodo", listId, index, done }, "message");
+        put(message);
+      } catch (error) {
+        tell(error);
+      }
+    },
+
+    async reach(roomId, messageId) {
+      for (let page = 0; page < PAGES_BACK; page++) {
+        const timeline = get().timelines[roomId];
+        if (timeline?.messages.some((m) => m.id === messageId)) return true;
+        const first = timeline?.messages[0]?.id;
+        // Ids sort by time: it would be here if it still existed.
+        if (!timeline?.more || !first || first < messageId) return false;
+        await get().loadOlder(roomId);
+        if (get().timelines[roomId]?.messages[0]?.id === first) return false;
+      }
+      return false;
+    },
+
+    file(attachmentId) {
+      const kept = files.get(attachmentId);
+      if (kept) return kept;
+      const turn = filing.then(async () => (await ask({ op: "file", attachmentId }, "file")).data);
+      filing = turn.catch(() => files.delete(attachmentId));
+      keepFile(attachmentId, turn);
+      return turn;
+    },
+
+    artifact: async (id) => (await ask({ op: "artifact", id, version: null }, "artifact")).content,
+
+    search: async (query) => (await ask({ op: "search", query }, "found")).hits,
 
     say: (notice) => set({ notice }),
   };

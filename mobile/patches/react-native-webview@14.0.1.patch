@@ -1,0 +1,42 @@
+diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
+index 38904266dc37b006274104f4680778ffbfece369..19b5ded8a75417d2564274a8ee7d0785f3bffc3e 100644
+--- a/apple/RNCWebViewImpl.m
++++ b/apple/RNCWebViewImpl.m
+@@ -9,6 +9,7 @@
+ #import <React/RCTConvert.h>
+ #import <React/RCTAutoInsetsProtocol.h>
+ #import "RNCWKProcessPoolManager.h"
++#import <Network/Network.h>
+ #if !TARGET_OS_OSX
+ #import <UIKit/UIKit.h>
+ #else
+@@ -461,6 +462,15 @@ - (WKWebViewConfiguration *)setUpWkWebViewConfig
+   }
+   if (_incognito) {
+     wkWebViewConfig.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
++    // Goni: a page given as text gets no network at all. Its Content-Security-Policy does not cover
++    // connection hints (rel="preconnect"), so everything goes to a proxy that is not there.
++    if (@available(iOS 17.0, macOS 14.0, *)) {
++      if (_source[@"html"] != nil) {
++        nw_proxy_config_t nowhere = nw_proxy_config_create_socksv5(nw_endpoint_create_host("127.0.0.1", "9"));
++        nw_proxy_config_set_failover_allowed(nowhere, false);
++        wkWebViewConfig.websiteDataStore.proxyConfigurations = @[nowhere];
++      }
++    }
+   } else if (_cacheEnabled) {
+     wkWebViewConfig.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+   }
+@@ -488,8 +498,11 @@ - (WKWebViewConfiguration *)setUpWkWebViewConfig
+ #endif
+ 
+   // Shim the HTML5 history API:
+-  [wkWebViewConfig.userContentController addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self]
+-                                                            name:HistoryShimName];
++  // Goni: every frame of a page could send anything here; its pages get no line to the app at all.
++  if (!_incognito) {
++    [wkWebViewConfig.userContentController addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self]
++                                                              name:HistoryShimName];
++  }
+   [self resetupScripts:wkWebViewConfig];
+ 
+   if(@available(macos 10.11, ios 9.0, *)) {

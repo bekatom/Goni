@@ -120,7 +120,8 @@ mobile/          the phone app: React Native and Expo, with its own packages
 
 ### The phone app
 
-A remote for Goni on your Mac, still in development. You need Xcode and CocoaPods.
+A remote for Goni on your Mac, still in development. You need Xcode and CocoaPods. Run `pnpm install` in the main folder
+first: the phone app draws diagrams with the Mermaid from there.
 
 ```bash
 cd mobile

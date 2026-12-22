@@ -1,7 +1,9 @@
 import Constants from "expo-constants";
 import { getRandomBytes, randomUUID } from "expo-crypto";
+import { launchImageLibraryAsync } from "expo-image-picker";
 import * as Store from "expo-secure-store";
 import { fromHex, toHex } from "@/lib/bytes";
+import { jpegName, type Photo } from "@/lib/files";
 import type { MacAddress } from "@/lib/pairing";
 
 /** My Mac as kept on this phone. */
@@ -34,4 +36,23 @@ export async function savePairing(mac: SavedMac, key: Uint8Array, me: string) {
 export async function forgetPairing() {
   await Store.deleteItemAsync(MAC);
   await Store.deleteItemAsync(KEY);
+}
+
+/**
+ * Photos I choose; Goni sees no others. They are made into new JPEGs, which leaves out where they were taken
+ * and keeps them small enough for agents to look at.
+ */
+export async function pickPhotos(most: number): Promise<Photo[]> {
+  const { assets } = await launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    allowsMultipleSelection: true,
+    selectionLimit: most,
+    orderedSelection: true,
+    base64: true,
+    exif: false,
+    quality: 0.5,
+  });
+  return (assets ?? []).flatMap(({ base64, fileName }) =>
+    base64 ? [{ id: newId(), name: jpegName(fileName), data: base64 }] : [],
+  );
 }

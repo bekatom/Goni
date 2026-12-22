@@ -37,6 +37,24 @@ function Rooms() {
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ paddingBottom: 32 }}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.push("/search")}
+        style={({ pressed }) => ({
+          marginHorizontal: 16,
+          marginTop: 12,
+          paddingHorizontal: 14,
+          minHeight: 40,
+          justifyContent: "center",
+          borderRadius: 10,
+          backgroundColor: colors.muted,
+          opacity: pressed ? 0.7 : 1,
+        })}
+      >
+        <Label size={15} muted>
+          Search messages
+        </Label>
+      </Pressable>
       {waiting > 0 && (
         <Pressable
           accessibilityRole="button"

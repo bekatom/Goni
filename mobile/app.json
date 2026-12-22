@@ -27,6 +27,14 @@
           "recordAudioAndroid": false
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "To send photos you choose.",
+          "cameraPermission": "To scan the code on your Mac.",
+          "microphonePermission": false
+        }
+      ],
       ["expo-local-authentication", { "faceIDPermission": "To open Goni." }]
     ]
   }

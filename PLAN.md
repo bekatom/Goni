@@ -500,7 +500,8 @@ The list is fixed in Rust and refuses everything else; a new Mac command is not 
   `expo-crypto` (secure random numbers), `@noble/curves`, `@noble/ciphers`, `@noble/hashes` (encryption), `zustand`
   (as on the Mac), `@shopify/flash-list` (long chats), and `react-native-enriched-markdown` (formatted replies; the
   spike checks that it copes with streaming and ignores remote images).
-- **Later, asked for again then:** `expo-notifications`, `expo-image-picker`, `react-native-webview` (artifacts).
+- **Step 5:** `expo-image-picker` (photos), `react-native-webview` (artifacts), patched: see step 5.
+- **Later, asked for again then:** `expo-notifications`, `expo-document-picker` (files other than photos).
 
 ### Steps
 
@@ -535,8 +536,22 @@ The list is fixed in Rust and refuses everything else; a new Mac command is not 
    request back, light and dark. An answer lost with the connection is never sent again by itself, and a new card
    ignores taps for a moment, so that a double tap can't answer it unread.
    Approving with Face ID works on the iPhone 15. Not confirmed yet: sending a real email from the phone.
-5. [ ] **The rest of chat.** Photos and files both ways, artifacts in a locked-down web view (no network, no access to
+5. [x] **The rest of chat.** Photos and files both ways, artifacts in a locked-down web view (no network, no access to
    the app), search, todos.
+   Built, and tried on 22 Dec 2026 in the simulator against the real Mac app with a pretend agent, then
+   on the iPhone 15 with the real Goni. What it does and what I learned:
+   - Photos: up to 10 with a message, made into new JPEGs without the place they were taken (checked with one that had
+     it). iOS shows the library; Goni gets only what I choose. The picker leaves a copy in the app's cache, which iOS
+     clears. Other files can't be sent from the phone yet.
+   - Files: pictures and text up to 1 MB open on the phone. PDFs and the rest say "Open it on your Mac".
+   - Artifacts: a page that tried fetch, sockets, workers, video calls, links, forms, downloads and redirects reached
+     nothing and could not leave the screen. Two gaps in `react-native-webview` are closed by
+     `mobile/patches`: hints such as `rel="preconnect"` ignore the page's rules and opened connections, so
+     all its traffic goes to a proxy that isn't there (iOS 17 and later; the phone's own address is still reachable);
+     and every page could send messages to the package. Check the patch again when updating the package.
+   - `injectedJavaScript` runs only for pages with a bridge to the app, so diagrams start from the script that runs first.
+   - Search opens the chat at the message. The list has to start there: once shown at its end it goes back to it.
+   - A Mac that hangs up late was busy; only one that hangs up at once has removed the phone.
 6. [ ] **Away from home.** Ask Apple about 4.2.7 first. A small relay that passes on encrypted messages it cannot
    read, and push that says only "An agent needs you". The relay still sees addresses, times and sizes. It costs
    money every month and must be looked after; choose where it runs then.

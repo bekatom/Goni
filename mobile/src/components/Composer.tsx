@@ -1,37 +1,56 @@
 import { useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
+import { PhotoRow } from "@/components/Files";
 import { Avatar, Label } from "@/components/ui";
+import { PHOTOS_PER_MESSAGE, type Photo } from "@/lib/files";
 import { mentionAt } from "@/lib/mention";
 import { useColors } from "@/lib/theme";
 import type { PhoneAgent } from "@/lib/types";
+import { pickPhotos } from "@/state/device";
 import { type Place, runsIn, useGoni } from "@/state/goni";
 
 /** What I was writing in each place, until Goni quits. */
-const drafts = new Map<string, string>();
+const drafts = new Map<string, { text: string; photos: Photo[] }>();
 
 type Props = {
   place: Place;
   /** Who can be @mentioned here; nobody in direct messages. */
   agents: PhoneAgent[];
   placeholder: string;
-  onSend: (body: string) => void;
+  onSend: (body: string, photos: Photo[]) => void;
 };
 
 export function Composer({ place, agents, placeholder, onSend }: Props) {
   const colors = useColors();
   const { bottom } = useSafeAreaInsets();
   const key = `${place.roomId}/${place.threadId}`;
-  const [text, setText] = useState(drafts.get(key) ?? "");
+  const [{ text, photos }, setDraft] = useState(drafts.get(key) ?? { text: "", photos: [] });
+  const [picking, setPicking] = useState(false);
   const [caret, setCaret] = useState(text.length);
   const runs = useGoni(useShallow((s) => runsIn(s.active, place)));
   const stop = useGoni((s) => s.stop);
 
-  const change = (next: string) => {
-    setText(next);
-    if (next) drafts.set(key, next);
-    else drafts.delete(key);
+  const change = (to: { text?: string; photos?: Photo[] }) => {
+    setDraft((now) => {
+      const next = { ...now, ...to };
+      if (next.text || next.photos.length > 0) drafts.set(key, next);
+      else drafts.delete(key);
+      return next;
+    });
+  };
+
+  const pick = async () => {
+    setPicking(true);
+    try {
+      const picked = await pickPhotos(PHOTOS_PER_MESSAGE - photos.length);
+      change({ photos: [...photos, ...picked] });
+    } catch {
+      useGoni.getState().say("Goni couldn't read that photo. If it is in iCloud, open it in Photos first.");
+    } finally {
+      setPicking(false);
+    }
   };
 
   const mention = mentionAt(text, caret);
@@ -39,15 +58,15 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
   const found = mention ? agents.filter((a) => a.name.startsWith(mention.query)) : [];
   const complete = (name: string) => {
     if (!mention) return;
-    change(`${text.slice(0, mention.start)}@${name} ${text.slice(caret)}`);
+    change({ text: `${text.slice(0, mention.start)}@${name} ${text.slice(caret)}` });
     setCaret(mention.start + name.length + 2);
   };
 
-  const ready = text.trim() !== "";
+  const ready = (text.trim() !== "" || photos.length > 0) && !picking;
   const send = () => {
     if (!ready) return;
-    onSend(text);
-    change("");
+    onSend(text, photos);
+    change({ text: "", photos: [] });
     setCaret(0);
   };
   // With nothing written, the button stops who is working here.
@@ -66,15 +85,45 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
           {all && <Suggestion name="all" onPress={() => complete("all")} />}
         </View>
       )}
+      {photos.length > 0 && (
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <PhotoRow
+            photos={photos}
+            onRemove={(id) => change({ photos: photos.filter((p) => p.id !== id) })}
+          />
+        </View>
+      )}
       <View
         style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingHorizontal: 12, paddingTop: 8 }}
       >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add photos"
+          disabled={picking || photos.length >= PHOTOS_PER_MESSAGE}
+          hitSlop={6}
+          onPress={() => void pick()}
+          style={({ pressed }) => ({
+            width: 32,
+            height: 40,
+            alignItems: "center",
+            justifyContent: "center",
+            opacity: photos.length >= PHOTOS_PER_MESSAGE ? 0.35 : pressed ? 0.5 : 1,
+          })}
+        >
+          {picking ? (
+            <ActivityIndicator size="small" />
+          ) : (
+            <Label size={28} color={colors.primary} allowFontScaling={false} style={{ lineHeight: 32 }}>
+              +
+            </Label>
+          )}
+        </Pressable>
         <TextInput
           // While it is empty, the placeholder is read out.
           accessibilityLabel={text ? placeholder : undefined}
           multiline
           value={text}
-          onChangeText={change}
+          onChangeText={(next) => change({ text: next })}
           onSelectionChange={(e) => setCaret(e.nativeEvent.selection.end)}
           placeholder={placeholder}
           placeholderTextColor={colors.mutedForeground}

@@ -1,7 +1,7 @@
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { useFocusEffect } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Keyboard,
@@ -16,6 +16,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Composer } from "@/components/Composer";
 import { MessageRow, OutgoingRow } from "@/components/MessageRow";
 import { Empty, Label } from "@/components/ui";
+import type { Photo } from "@/lib/files";
 import { startsGroup } from "@/lib/messages";
 import { formatDay, isSameDay } from "@/lib/time";
 import type { Message } from "@/lib/types";
@@ -23,6 +24,8 @@ import { type Outgoing, type Place, useGoni } from "@/state/goni";
 
 /** How far from the end still counts as the end. */
 const NEAR_END = 60;
+/** How much stays visible above a message from a search. */
+const ABOVE = 90;
 
 type Row =
   | { kind: "day"; id: string; at: number }
@@ -48,10 +51,12 @@ type Props = {
   /** A chat that starts with my first message. */
   isNew?: boolean;
   onPosted?: (message: Message) => void;
+  /** The message to show first, from a search; otherwise the newest. */
+  target?: string;
 };
 
 /** The messages of a room, thread or chat, and the box to write one. */
-export function Conversation({ roomId, threadId, isNew = false, onPosted }: Props) {
+export function Conversation({ roomId, threadId, isNew = false, onPosted, target }: Props) {
   const place: Place = useMemo(() => ({ roomId, threadId }), [roomId, threadId]);
   const messages = useGoni((s) => (threadId ? s.threads[threadId] : s.timelines[roomId]?.messages));
   const round = useGoni((s) => s.round);
@@ -61,7 +66,7 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
   const outgoing = useGoni(
     useShallow((s) => s.outbox.filter((o) => !o.arrived && o.roomId === roomId && o.threadId === threadId)),
   );
-  const { loadRoom, loadOlder, loadThread, look, post } = useGoni.getState();
+  const { loadRoom, loadOlder, loadThread, look, post, reach, say } = useGoni.getState();
   const header = useHeaderHeight();
   const { bottom } = useSafeAreaInsets();
 
@@ -85,7 +90,7 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
 
   // Follows a reply as it grows, unless I scrolled up to read.
   const list = useRef<FlashListRef<Row>>(null);
-  const atEnd = useRef(true);
+  const atEnd = useRef(!target);
   const later = useRef<ReturnType<typeof setTimeout>>(undefined);
   const follow = useCallback(() => {
     const toEnd = () => {
@@ -106,9 +111,32 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
     atEnd.current = e.contentSize.height - e.layoutMeasurement.height - e.contentOffset.y < NEAR_END;
   };
 
-  const send = async (body: string) => {
+  // Shows nothing until the message I searched for is here, then starts at it: a list that is already
+  // there keeps going back to its end.
+  const [seeking, setSeeking] = useState(target !== undefined);
+  const loaded = messages !== undefined;
+  useEffect(() => {
+    if (!seeking || !target || !loaded) return;
+    let wanted = true;
+    const here = threadId
+      ? Promise.resolve(useGoni.getState().threads[threadId]?.some((m) => m.id === target) ?? false)
+      : reach(roomId, target);
+    void here.then((found) => {
+      if (!wanted) return;
+      atEnd.current = !found;
+      setSeeking(false);
+      if (!found && useGoni.getState().status === "online")
+        say("Goni can't show this message here. Look for it on your Mac.");
+    });
+    return () => {
+      wanted = false;
+    };
+  }, [seeking, loaded, target, roomId, threadId, reach, say]);
+  const at = target ? rows.findIndex((row) => row.id === target) : -1;
+
+  const send = async (body: string, photos: Photo[]) => {
     atEnd.current = true;
-    const message = await post(place, body);
+    const message = await post(place, body, photos);
     if (message) onPosted?.(message);
   };
 
@@ -119,7 +147,7 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
       // The keyboard covers the room the box leaves at the bottom of the screen.
       keyboardVerticalOffset={header - Math.max(bottom - 8, 0)}
     >
-      {!isNew && !messages ? (
+      {!isNew && (!messages || seeking) ? (
         <Empty>
           <ActivityIndicator />
         </Empty>
@@ -144,7 +172,12 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
           getItemType={(row) => row.kind}
           renderItem={({ item: row }) =>
             row.kind === "message" ? (
-              <MessageRow message={row.message} named={row.named} inRoom={threadId === null} />
+              <MessageRow
+                message={row.message}
+                named={row.named}
+                inRoom={threadId === null}
+                found={row.id === target}
+              />
             ) : row.kind === "outgoing" ? (
               <OutgoingRow item={row.item} />
             ) : (
@@ -157,6 +190,8 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ startRenderingFromBottom: true }}
+          initialScrollIndex={at < 0 ? undefined : at}
+          initialScrollIndexParams={{ viewOffset: at < 0 ? 0 : -ABOVE }}
           onStartReachedThreshold={0.5}
           onStartReached={() => {
             if (!threadId) void loadOlder(roomId);
@@ -168,7 +203,7 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
           place={place}
           agents={here}
           placeholder={threadId && !agent?.threaded ? "Reply in thread" : `Message ${name}`}
-          onSend={(body) => void send(body)}
+          onSend={(body, photos) => void send(body, photos)}
         />
       </View>
     </KeyboardAvoidingView>

@@ -6,8 +6,9 @@
   "main": "expo-router/entry",
   "packageManager": "pnpm@9.15.9",
   "scripts": {
-    "start": "EXPO_NO_TELEMETRY=1 expo start",
-    "prebuild": "EXPO_NO_TELEMETRY=1 expo prebuild --platform ios",
+    "diagram": "node scripts/diagram.mjs",
+    "start": "node scripts/diagram.mjs && EXPO_NO_TELEMETRY=1 expo start",
+    "prebuild": "node scripts/diagram.mjs && EXPO_NO_TELEMETRY=1 expo prebuild --platform ios",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "expo-camera": "~58.0.15",
     "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.9",
+    "expo-image-picker": "~58.0.10",
     "expo-linking": "~58.0.17",
     "expo-local-authentication": "~58.0.3",
     "expo-router": "~58.1.1",
@@ -30,6 +32,7 @@
     "react-native-enriched-markdown": "1.2.0",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.31.0",
+    "react-native-webview": "14.0.1",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
@@ -40,5 +43,10 @@
     "enableMath": false,
     "enableCodeHighlight": false,
     "enableVideo": false
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "react-native-webview@14.0.1": "patches/react-native-webview@14.0.1.patch"
+    }
   }
 }

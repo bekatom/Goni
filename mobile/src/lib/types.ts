@@ -1,7 +1,10 @@
 export type {
   ActiveRun_Serialize as ActiveRun,
   Answer_Serialize as Answer,
+  ArtifactContent_Serialize as ArtifactContent,
+  ArtifactRef,
   Ask_Serialize as Ask,
+  Attachment,
   Chat_Serialize as Chat,
   Event_Serialize as Event,
   Home_Serialize as Home,
@@ -9,6 +12,9 @@ export type {
   PermissionRequest_Serialize as PermissionRequest,
   PhoneAgent_Serialize as PhoneAgent,
   PhoneRoom_Serialize as PhoneRoom,
+  SearchHit_Serialize as SearchHit,
+  TodoItem,
+  TodoList_Serialize as TodoList,
   ToPhone_Serialize as ToPhone,
   UnreadMessage_Serialize as UnreadMessage,
 } from "@/protocol";

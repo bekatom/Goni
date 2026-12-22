@@ -44,6 +44,9 @@ export default function Layout() {
               <Stack.Screen name="room/[id]" />
               <Stack.Screen name="thread/[id]" />
               <Stack.Screen name="waiting" options={{ title: "Waiting for you" }} />
+              <Stack.Screen name="search" options={{ title: "Search" }} />
+              <Stack.Screen name="file/[id]" options={{ title: "" }} />
+              <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
               <Stack.Screen name="new-chat/[room]" options={{ title: "New chat" }} />
             </Stack.Protected>
             <Stack.Protected guard={status === "unpaired"}>
