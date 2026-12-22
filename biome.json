@@ -7,11 +7,25 @@
       "*.json",
       "src-tauri/*.json",
       "src-tauri/capabilities/**",
-      "!ui/src/bindings.ts"
+      "mobile/src/**",
+      "mobile/*.json",
+      "!ui/src/bindings.ts",
+      "!mobile/src/protocol.ts",
+      "!mobile/src/lib/noise.vectors.json"
     ]
   },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 110 },
   "css": { "parser": { "tailwindDirectives": true } },
   "linter": { "enabled": true },
+  "overrides": [
+    {
+      "includes": ["mobile/src/**"],
+      "linter": {
+        "rules": {
+          "correctness": { "noReactNativeRawText": { "level": "error", "options": { "skip": ["Label"] } } }
+        }
+      }
+    }
+  ],
   "assist": { "actions": { "source": { "organizeImports": "on" } } }
 }

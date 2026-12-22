@@ -31,6 +31,8 @@ pub struct AppState {
     pub limits: UsageLimits,
     /// Connected apps, and the changes in them that wait for me.
     pub apps: crate::apps::Apps,
+    /// Goni on my phones.
+    pub phones: crate::phones::Phones,
 }
 
 /// How long an account counts as limited when its error does not say when the limit ends.
@@ -93,6 +95,7 @@ impl AppState {
             bridge: OnceLock::new(),
             limits: UsageLimits::default(),
             apps,
+            phones: crate::phones::Phones::default(),
         }
     }
 

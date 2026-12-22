@@ -1,6 +1,7 @@
 //! Agent commands: create, edit and delete agents.
 
 use goni_core::{Agent, AgentTools};
+use goni_remote::protocol::Event as PhoneEvent;
 use goni_store::AgentInput;
 use tauri::{AppHandle, State};
 
@@ -67,7 +68,9 @@ impl From<AgentForm> for AgentInput {
 #[specta::specta]
 pub async fn create_agent(state: State<'_, AppState>, agent: AgentForm) -> Result<Agent, CommandError> {
     let input = AgentInput::from(agent);
-    with_store(&state.store, move |s| s.create_agent(&input)).await
+    let agent = with_store(&state.store, move |s| s.create_agent(&input)).await?;
+    state.phones.tell(PhoneEvent::Reload);
+    Ok(agent)
 }
 
 /// Saves an agent. Its process restarts with the new settings (model, tools) on its next run.
@@ -89,7 +92,9 @@ pub async fn update_agent(state: State<'_, AppState>, id: String, agent: AgentFo
             "This agent is replying in its direct messages. Wait or stop it, then change Multi-threaded.",
         ));
     }
-    with_store(&state.store, move |s| s.update_agent(&id, &input)).await
+    let agent = with_store(&state.store, move |s| s.update_agent(&id, &input)).await?;
+    state.phones.tell(PhoneEvent::Reload);
+    Ok(agent)
 }
 
 /// Deletes an agent and stops it. Its messages stay in their rooms; its DM room goes with it.
@@ -101,5 +106,7 @@ pub async fn delete_agent(app: AppHandle, state: State<'_, AppState>, id: String
     if let Some(bridge) = state.bridge.get() {
         bridge.forget_agent(&id);
     }
-    with_store(&state.store, move |s| s.delete_agent(&id)).await
+    with_store(&state.store, move |s| s.delete_agent(&id)).await?;
+    state.phones.tell(PhoneEvent::Reload);
+    Ok(())
 }

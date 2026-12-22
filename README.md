@@ -73,6 +73,8 @@ On an Intel Mac, [build it from source](#build-from-source).
 - Goni never reads your Claude, ChatGPT or Grok sign-ins: their own command-line tools keep them. Gemini API keys are
   kept in the macOS Keychain.
 - Connected apps are off for every agent until you turn them on. Their sign-ins stay in the macOS Keychain and agents never see them, but what an agent reads in an app goes to that agent's provider (Anthropic, OpenAI, Google or xAI).
+- Phones are off until you turn them on. While they are on, Goni listens on your network (port 4517), answers only
+  phones you added, and encrypts everything it sends them.
 - Agents run on your Mac with your access, and some edit files in their folder without asking. Give each one a working folder and only the tools it needs.
 
 ## Build from source
@@ -94,6 +96,7 @@ pnpm test        # UI tests (Vitest) and Rust tests
 pnpm lint        # Biome, rustfmt and clippy
 pnpm format      # fix formatting
 pnpm bindings    # regenerate ui/src/bindings.ts from the Rust commands
+pnpm test:mobile # the phone app's tests and types (after `pnpm --dir mobile install`)
 ```
 
 Dictation is off under `pnpm dev`, because macOS ties microphone access to the terminal; try it in the built app.
@@ -108,10 +111,27 @@ crates/store/    SQLite: rooms, messages, memory, artifacts, search
 crates/agents/   runs agents over ACP; sign-in and adapters per provider
 crates/connectors/ Obsidian, Slack, and Gmail and Calendar (in testing): sign-in and tools
 google-client/   how to build Goni with Gmail and Calendar
+crates/remote/   what a phone may ask for, pairing and encryption
 crates/mcp/      the tools Goni gives agents: rooms, memory, artifacts, todos
 src-tauri/       the Tauri app: commands, runs, schedule
 ui/              React, TypeScript and Tailwind
+mobile/          the phone app: React Native and Expo, with its own packages
 ```
+
+### The phone app
+
+A remote for Goni on your Mac, still in development. You need Xcode and CocoaPods.
+
+```bash
+cd mobile
+pnpm install
+pnpm prebuild    # make the Xcode project in mobile/ios
+```
+
+Open `mobile/ios/Goni.xcworkspace`, choose your team under Signing & Capabilities (a free Apple ID works; the app
+then runs for 7 days), set the scheme's build configuration to Release and run it on your iPhone. A development build
+skips Face ID and accepts the pairing code as text, for the simulator. `mobile/src/protocol.ts` is generated: change
+`crates/remote` and run `cargo test -p goni-remote export_protocol`.
 
 ### Adding a command
 

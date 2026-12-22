@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
 import { MyAvatar } from "@/components/MyAvatar";
 import { EmptyState, Page } from "@/components/Page";
+import { PhonesSetting } from "@/components/PhonesSetting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AVATAR_TYPES, squareAvatar } from "@/lib/avatarImage";
@@ -63,6 +64,7 @@ export function SettingsPage() {
             </button>
           ))}
         </fieldset>
+        <PhonesSetting />
         <DictationSetting />
         <HandoffSetting />
       </div>

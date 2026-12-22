@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Goni",
+    "slug": "goni",
+    "scheme": "goni",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "dev.goni.mobile",
+      "supportsTablet": true,
+      "config": { "usesNonExemptEncryption": false },
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Goni connects to Goni on your Mac.",
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true, "NSAllowsArbitraryLoads": false }
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "To scan the code on your Mac.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      ["expo-local-authentication", { "faceIDPermission": "To open Goni." }]
+    ]
+  }
+}

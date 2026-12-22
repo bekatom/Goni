@@ -10,6 +10,7 @@ mod error;
 mod events;
 mod links;
 mod memory;
+mod phones;
 mod room_tools;
 mod runner;
 mod schedules;
@@ -140,6 +141,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             artifacts::archive_artifact,
             artifacts::delete_artifact,
             artifacts::save_download,
+            phones::list_phones,
+            phones::set_phones,
+            phones::pair_phone,
+            phones::cancel_pairing,
+            phones::answer_phone,
+            phones::remove_phone,
         ])
         .events(collect_events![
             events::MessageChanged,
@@ -157,6 +164,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             artifacts::ArtifactChanged,
             events::ConnectorsChanged,
             events::AppActionDone,
+            events::MessagesRead,
+            events::PhonesChanged,
         ])
 }
 
@@ -210,6 +219,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => tracing::warn!("room tools unavailable: {error}"),
             }
             schedules::start(app.handle().clone());
+            phones::start(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())?

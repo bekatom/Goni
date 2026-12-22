@@ -109,6 +109,12 @@
     "allow-reject-memory",
     "allow-split-memory-import",
     "allow-import-memories",
-    "allow-export-memories"
+    "allow-export-memories",
+    "allow-list-phones",
+    "allow-set-phones",
+    "allow-pair-phone",
+    "allow-cancel-pairing",
+    "allow-answer-phone",
+    "allow-remove-phone"
   ]
 }

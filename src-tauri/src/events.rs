@@ -1,6 +1,6 @@
 //! Events the Rust side pushes to the UI. Typed in `ui/src/bindings.ts` as `events.*`.
 
-use goni_core::{Message, PermissionRequest, Provider, Room};
+use goni_core::{ActiveRun, Message, PermissionRequest, Provider, Room};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
@@ -68,21 +68,6 @@ pub struct RunsChanged {
     pub active: Vec<ActiveRun>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ActiveRun {
-    pub message_id: String,
-    pub agent_id: String,
-    pub room_id: String,
-    /// Set when the run is in a thread.
-    pub thread_id: Option<String>,
-    /// When the agent started writing this reply.
-    #[specta(type = specta_typescript::Number)]
-    pub started_at: goni_core::TimestampMs,
-    /// Hand-offs that led to this run (0 when I started it).
-    pub hops: u32,
-}
-
 /// A room changed outside my own edits (an agent was invited by a mention or a schedule).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct RoomChanged(pub Room);
@@ -107,3 +92,14 @@ pub struct AppActionDone {
     /// What went wrong, if it did.
     pub error: Option<String>,
 }
+
+/// I saw these messages, here or on a phone.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesRead {
+    pub message_ids: Vec<String>,
+}
+
+/// Settings → Phones changed: a phone came, went, was removed or asks to be added.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct PhonesChanged;

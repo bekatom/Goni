@@ -303,6 +303,29 @@ Your avatar: Settings → Your avatar → Upload photo. Goni crops a PNG, JPEG, 
 GIF to its centre square, shrinks it to 256 px and shows it next to your messages; Change photo and Remove are
 beside it. It is kept in Goni's database on this Mac and never sent to agents.
 
+## Goni on your phone
+
+The iPhone app is a remote for Goni on your Mac: read your rooms, direct messages and threads, watch replies as they
+are written, answer with @mentions, and stop an agent. Agents, files and sign-ins stay on the Mac, which must be on,
+awake, running Goni and on the same network as the phone. The app isn't in the App Store yet; to try it, build it
+from source (see the README).
+
+1. On the Mac, open Settings → Phones and turn on **Let my phones connect**. macOS may ask to allow incoming
+   connections.
+2. Click **Add phone**. The code works once, for 2 minutes. Anyone who sees it could ask to connect, so don't share a
+   picture of it.
+3. On the phone, tap **Scan the code**, and allow the camera and the local network.
+4. The Mac shows the phone's name. Click **Add phone** only if it is yours.
+
+Everything between the phone and the Mac is encrypted. The phone keeps chats in memory only, so without the Mac it
+says so and shows none. It opens with Face ID or the passcode, and asks again after a minute away; a phone without a
+passcode has nothing to ask for. Pictures in replies are not loaded.
+
+**A phone can do a lot.** An agent that may run commands without asking also does so when the message comes from your
+phone. If you lose the phone, remove it in Settings → Phones: it is cut off at once.
+
+The phone can't yet approve what an agent asks for, send files, open artifacts, search or notify you.
+
 ## When something fails
 
 A failed reply becomes a card that says what went wrong, offers the fix (Open Accounts, Choose a fallback account)

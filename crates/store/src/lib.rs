@@ -16,6 +16,7 @@ mod chats;
 mod connectors;
 mod memory;
 mod migrations;
+mod phones;
 mod todos;
 mod unread;
 mod usage;
@@ -24,6 +25,7 @@ pub use artifacts::ArtifactPlace;
 
 pub use connectors::ConnectorRow;
 pub use memory::{MemoryFilter, MemoryInput};
+pub use phones::{PhoneRow, PhoneSettings};
 pub use todos::StoredTodoList;
 
 #[derive(Debug, thiserror::Error)]

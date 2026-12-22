@@ -12,6 +12,7 @@ import { ForwardDialog } from "@/components/ForwardDialog";
 import { MemoryPage } from "@/components/MemoryPage";
 import { MissionControlPage } from "@/components/MissionControlPage";
 import { NoRoomsPage, SettingsPage } from "@/components/Pages";
+import { PhoneAsksDialog } from "@/components/PhonesSetting";
 import { RoomDialog } from "@/components/RoomDialog";
 import { RoomView } from "@/components/RoomView";
 import { SchedulePage } from "@/components/SchedulePage";
@@ -24,6 +25,7 @@ import { subscribeToArtifacts } from "@/state/artifacts";
 import { subscribeToConnectors } from "@/state/connectors";
 import { subscribeToMemory } from "@/state/memory";
 import { subscribeToMission } from "@/state/mission";
+import { subscribeToPhones } from "@/state/phones";
 import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
@@ -63,6 +65,7 @@ export function App() {
       subscribeToConnectors(),
       subscribeToSchedules(),
       subscribeToPins(),
+      subscribeToPhones(),
       subscribeToArtifacts(),
       subscribeToMission(),
       subscribeToActivity(),
@@ -130,6 +133,7 @@ export function App() {
       <RoomDialog open={creating} onOpenChange={setCreating} />
       <CommandPalette onNewRoom={() => setCreating(true)} />
       <ForwardDialog />
+      <PhoneAsksDialog />
       <Toast />
     </div>
   );

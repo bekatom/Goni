@@ -230,6 +230,17 @@ export const commands = {
 	 *  under a new name, never over a file that is there, shows it in Finder, and returns its path.
 	 */
 	saveDownload: (name: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_download", { name, data }, options),
+	listPhones: (options?: InvokeOptions) => __TAURI_INVOKE<PhonesState_Serialize>("list_phones", undefined, options),
+	/**  Lets phones connect or not, and keeps the Mac awake for them or not. */
+	setPhones: (on: boolean, keepAwake: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PhonesState_Serialize>("set_phones", { on, keepAwake }, options),
+	/**  A new QR code for one phone; the code before stops working. */
+	pairPhone: (options?: InvokeOptions) => __TAURI_INVOKE<PairingQr>("pair_phone", undefined, options),
+	/**  A code that is no longer on screen stops working; a newer one still does. */
+	cancelPairing: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_pairing", { id }, options),
+	/**  My answer about the phone that scanned the code. False if it is no longer waiting. */
+	answerPhone: (id: string, allow: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("answer_phone", { id, allow }, options),
+	/**  Cuts a phone off at once; it can only come back by pairing again. */
+	removePhone: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<PhonesState_Serialize>("remove_phone", { id }, options),
 };
 
 /** Events */
@@ -243,8 +254,10 @@ export const events = {
 	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
 	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
 	messageDeleted: makeEvent<MessageDeleted_Serialize, MessageDeleted_Deserialize>("message-deleted"),
+	messagesRead: makeEvent<MessagesRead, MessagesRead>("messages-read"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
 	permissionRequested: makeEvent<PermissionRequested_Serialize, PermissionRequested_Deserialize>("permission-requested"),
+	phonesChanged: makeEvent<PhonesChanged, PhonesChanged>("phones-changed"),
 	roomChanged: makeEvent<RoomChanged_Serialize, RoomChanged_Deserialize>("room-changed"),
 	runsChanged: makeEvent<RunsChanged_Serialize, RunsChanged_Deserialize>("runs-changed"),
 	schedulesChanged: makeEvent<SchedulesChanged, SchedulesChanged>("schedules-changed"),
@@ -331,8 +344,10 @@ export type AccountStatus_Serialize = {
 	limitedUntil: number | null,
 };
 
+/**  An agent working right now. */
 export type ActiveRun = ActiveRun_Serialize | ActiveRun_Deserialize;
 
+/**  An agent working right now. */
 export type ActiveRun_Deserialize = {
 	messageId: string,
 	agentId: string,
@@ -345,6 +360,7 @@ export type ActiveRun_Deserialize = {
 	hops: number,
 };
 
+/**  An agent working right now. */
 export type ActiveRun_Serialize = {
 	messageId: string,
 	agentId: string,
@@ -1317,6 +1333,11 @@ export type Message_Serialize = {
 	todos: TodoList_Serialize[],
 };
 
+/**  I saw these messages, here or on a phone. */
+export type MessagesRead = {
+	messageIds: string[],
+};
+
 /**  A model an account offers, as its agent adapter lists it. */
 export type ModelChoice = ModelChoice_Serialize | ModelChoice_Deserialize;
 
@@ -1351,6 +1372,22 @@ export type ModelOptions_Serialize = {
 	models: ModelChoice_Serialize[],
 	/**  Lowest to highest, as the adapter lists them, without its "default" row. */
 	efforts: ModelChoice_Serialize[],
+};
+
+export type PairedPhone = {
+	id: string,
+	name: string,
+	addedAt: number,
+	lastSeenAt: number,
+	connected: boolean,
+};
+
+export type PairingQr = {
+	/**  For [`cancel_pairing`]. */
+	id: string,
+	/**  The QR code as an SVG picture. */
+	svg: string,
+	until: number,
 };
 
 export type PermissionClosed = {
@@ -1415,6 +1452,39 @@ export type PermissionRequested = PermissionRequested_Serialize | PermissionRequ
 export type PermissionRequested_Deserialize = PermissionRequest_Deserialize;
 
 export type PermissionRequested_Serialize = PermissionRequest_Serialize;
+
+export type PhoneAsking = {
+	id: string,
+	name: string,
+};
+
+/**  Settings → Phones changed: a phone came, went, was removed or asks to be added. */
+export type PhonesChanged = null;
+
+/**  Settings → Phones. */
+export type PhonesState = PhonesState_Serialize | PhonesState_Deserialize;
+
+/**  Settings → Phones. */
+export type PhonesState_Deserialize = {
+	on: boolean,
+	keepAwake: boolean,
+	/**  Why phones can't connect although they are on. */
+	error?: string | null,
+	phones: PairedPhone[],
+	/**  A phone that scanned the code and waits for my yes. */
+	asking?: PhoneAsking | null,
+};
+
+/**  Settings → Phones. */
+export type PhonesState_Serialize = {
+	on: boolean,
+	keepAwake: boolean,
+	/**  Why phones can't connect although they are on. */
+	error: string | null,
+	phones: PairedPhone[],
+	/**  A phone that scanned the code and waits for my yes. */
+	asking: PhoneAsking | null,
+};
 
 /**  Which provider an account uses: a subscription (Claude, ChatGPT, Grok) or an API key (Gemini). */
 export type Provider = 

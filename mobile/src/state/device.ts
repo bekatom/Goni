@@ -1,0 +1,37 @@
+import Constants from "expo-constants";
+import { getRandomBytes, randomUUID } from "expo-crypto";
+import * as Store from "expo-secure-store";
+import { fromHex, toHex } from "@/lib/bytes";
+import type { MacAddress } from "@/lib/pairing";
+
+/** My Mac as kept on this phone. */
+export type SavedMac = MacAddress & { name: string };
+
+/** Readable only while the phone is unlocked; never in a backup or on another device. */
+const HERE_ONLY = { keychainAccessible: Store.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const KEY = "phone-key";
+const MAC = "mac";
+
+export const random = (length: number) => getRandomBytes(length);
+export const newId = () => randomUUID();
+export const phoneName = () => Constants.deviceName ?? "Phone";
+
+/** This phone's private key, made for the Mac it is paired with. */
+export async function loadPairing(): Promise<{ mac: SavedMac; key: Uint8Array; me: string } | null> {
+  const [saved, secret] = await Promise.all([Store.getItemAsync(MAC), Store.getItemAsync(KEY)]);
+  if (!saved || !secret) return null;
+  const mac = JSON.parse(saved) as { hosts: string[]; port: number; key: string; name: string; me: string };
+  const [macKey, key] = [fromHex(mac.key, 32), fromHex(secret, 32)];
+  if (!macKey || !key) return null;
+  return { mac: { hosts: mac.hosts, port: mac.port, key: macKey, name: mac.name }, key, me: mac.me };
+}
+
+export async function savePairing(mac: SavedMac, key: Uint8Array, me: string) {
+  await Store.setItemAsync(KEY, toHex(key), HERE_ONLY);
+  await Store.setItemAsync(MAC, JSON.stringify({ ...mac, key: toHex(mac.key), me }), HERE_ONLY);
+}
+
+export async function forgetPairing() {
+  await Store.deleteItemAsync(MAC);
+  await Store.deleteItemAsync(KEY);
+}

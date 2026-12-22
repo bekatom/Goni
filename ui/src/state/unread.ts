@@ -117,6 +117,15 @@ export async function subscribeToUnread(): Promise<() => void> {
       if (m.author.kind === "agent" && m.status !== "streaming") void refresh();
     }),
     events.messageDeleted.listen(() => void refresh()),
+    // Seen on my phone.
+    events.messagesRead.listen(({ payload }) => {
+      const read = new Set(payload.messageIds);
+      useUnread.setState((s) =>
+        s.items.some((m) => read.has(m.messageId))
+          ? { items: s.items.filter((m) => !read.has(m.messageId)) }
+          : s,
+      );
+    }),
   ]);
   void refresh();
   return () => {

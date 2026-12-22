@@ -280,6 +280,21 @@ const STEPS: &[&str] = &[
     // Agent messages I haven't seen. Everything from before this counts as seen.
     "ALTER TABLE messages ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX messages_unread ON messages (id) WHERE unread = 1;",
+    // Phones I paired, by their public key, and what they posted (so nothing is posted twice).
+    "CREATE TABLE phones (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        public_key    TEXT NOT NULL UNIQUE,
+        added_at      INTEGER NOT NULL,
+        last_seen_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE phone_posts (
+        phone_id    TEXT NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
+        post_id     TEXT NOT NULL,
+        message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        PRIMARY KEY (phone_id, post_id)
+    ) STRICT;
+    CREATE INDEX phone_posts_message_id ON phone_posts (message_id);",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

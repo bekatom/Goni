@@ -33,6 +33,7 @@ import type {
   Memory,
   Message,
   PermissionRequest,
+  PhonesState,
   Room,
   RoomForm,
   RunUsage,
@@ -48,6 +49,7 @@ import { useChats } from "@/state/chats";
 import { useConnectors } from "@/state/connectors";
 import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
+import { usePhones } from "@/state/phones";
 import { useSchedules } from "@/state/schedules";
 import { useUnread } from "@/state/unread";
 import { useUsage } from "@/state/usage";
@@ -134,6 +136,7 @@ type Backend = {
   /** Ids of sent files no longer on disk. */
   missing: string[];
   connectors: Connector[];
+  phones: PhonesState;
   /** Artifacts with every version's content, oldest first. */
   artifacts: { artifact: Artifact; versions: string[] }[];
 };
@@ -190,6 +193,7 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
     accounts: [],
     agents: [],
     connectors: (["gmail", "calendar", "obsidian", "slack"] as const).map(noConnector),
+    phones: { on: false, keepAwake: false, error: null, phones: [], asking: null },
     codexAdapter: true,
     geminiAdapter: true,
     grokAdapter: true,
@@ -610,6 +614,21 @@ function mockBackend(seed: Partial<Backend> = {}): Backend {
           return "data:image/png;base64,iVBORw0KGgo=";
         case "open_attachment":
           return null;
+        case "list_phones":
+          return db.phones;
+        case "set_phones":
+          db.phones = { ...db.phones, on: a.on === true, keepAwake: a.keepAwake === true };
+          return db.phones;
+        case "pair_phone":
+          return { id: "c1", svg: "<svg/>", until: Date.now() + 120_000 };
+        case "cancel_pairing":
+          return null;
+        case "answer_phone":
+          db.phones = { ...db.phones, asking: null };
+          return true;
+        case "remove_phone":
+          db.phones = { ...db.phones, phones: db.phones.phones.filter((p) => p.id !== a.id) };
+          return db.phones;
         case "list_connectors":
           return db.connectors;
         case "list_vaults":
@@ -940,6 +959,7 @@ beforeEach(() => {
     loaded: false,
   });
   useConnectors.setState({ items: [], signingIn: {} });
+  usePhones.setState({ state: null });
   useUnread.setState({ items: [] });
   useMemory.setState({ items: [], loaded: false, suggestions: 0, error: null });
   useSchedules.setState({ items: [], loaded: false, error: null });
@@ -5433,5 +5453,58 @@ describe("connectors", () => {
       permissionId: "p9",
       optionId: "goni-deny",
     });
+  });
+
+  it("adds a phone: a code to scan, then my yes, and removes it", async () => {
+    const db = mockBackend({ accounts: [account] });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    const on = await screen.findByRole("checkbox", { name: "Let my phones connect" });
+    // Off, and nothing to add, until I turn it on.
+    expect((on as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByRole("button", { name: "Add phone" })).toBeNull();
+    await user.click(on);
+    await user.click(await screen.findByRole("button", { name: "Add phone" }));
+    const code = await screen.findByRole("dialog", { name: "Add phone" });
+    expect((await within(code).findByAltText("Pairing code")).getAttribute("src")).toContain(
+      "data:image/svg",
+    );
+    expect(within(code).getByText(/Works once, for (2:00|1:5\d)/)).toBeTruthy();
+
+    db.phones = { ...db.phones, asking: { id: "q1", name: "My iPhone" } };
+    await act(() => emit("phones-changed", null));
+    const ask = await screen.findByRole("dialog", { name: 'Add "My iPhone"?' });
+    // The code is gone from the screen, and no longer works.
+    expect(screen.queryByAltText("Pairing code")).toBeNull();
+    expect(db.calls.find((c) => c.cmd === "cancel_pairing")?.args).toEqual({ id: "c1" });
+    await user.click(within(ask).getByRole("button", { name: "Add phone" }));
+    expect(db.calls.find((c) => c.cmd === "answer_phone")?.args).toEqual({ id: "q1", allow: true });
+
+    db.phones = {
+      ...db.phones,
+      phones: [{ id: "p1", name: "My iPhone", addedAt: 1, lastSeenAt: Date.now(), connected: true }],
+    };
+    await act(() => emit("phones-changed", null));
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Remove My iPhone" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Remove My iPhone?" })).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("My iPhone")).toBeNull());
+  });
+
+  it("takes closing the question about a phone as a no", async () => {
+    const db = mockBackend({ accounts: [account] });
+    db.phones = { ...db.phones, on: true, asking: { id: "q2", name: "Stranger" } };
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("dialog", { name: 'Add "Stranger"?' });
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(db.calls.find((c) => c.cmd === "answer_phone")?.args).toEqual({ id: "q2", allow: false }),
+    );
   });
 });

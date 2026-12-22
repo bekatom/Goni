@@ -3,15 +3,18 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/utils";
 
-/** Asks before deleting something; stays open with the reason when it could not be. */
+/** Asks before deleting (or removing) something; stays open with the reason when it could not be. */
 export function ConfirmDialog({
   title,
   description,
+  action = "Delete",
   onConfirm,
   onClose,
 }: {
   title: string;
   description: string;
+  /** What the button says. */
+  action?: string;
   /** Deletes it; throws why it could not. */
   onConfirm: () => Promise<void>;
   onClose: () => void;
@@ -43,7 +46,7 @@ export function ConfirmDialog({
           Cancel
         </Button>
         <Button variant="destructive" onClick={() => void confirm()} disabled={busy}>
-          Delete
+          {action}
         </Button>
       </div>
     </Dialog>

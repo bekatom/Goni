@@ -169,6 +169,22 @@ pub struct Message {
     pub todos: Vec<TodoList>,
 }
 
+/// An agent working right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRun {
+    pub message_id: String,
+    pub agent_id: String,
+    pub room_id: String,
+    /// Set when the run is in a thread.
+    pub thread_id: Option<String>,
+    /// When the agent started writing this reply.
+    #[specta(type = specta_typescript::Number)]
+    pub started_at: TimestampMs,
+    /// Hand-offs that led to this run (0 when I started it).
+    pub hops: u32,
+}
+
 /// An agent asks before doing something (run a command, edit a file). Shown as a card under
 /// the agent's message until I pick an option or the run ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

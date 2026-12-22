@@ -8,14 +8,13 @@ use std::time::Duration;
 use goni_agents::acp::ProcessSpec;
 use goni_agents::pool::{AgentSpec, McpServer, Outcome, PromptOptions, PromptPart, RunEvent};
 use goni_agents::usage::{LimitWindow, ReplyUsage};
-use goni_core::{Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
+use goni_core::{ActiveRun, Agent, Author, Message, MessageStatus, PermissionRequest, Room, StepStatus, ToolStep};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::mpsc;
 
 use crate::events::{
-    AccountLimitChanged, ActiveRun, MessageChanged, PermissionClosed, PermissionRequested, RoomChanged, RunsChanged,
-    UsageChanged,
+    AccountLimitChanged, MessageChanged, PermissionClosed, PermissionRequested, RoomChanged, RunsChanged, UsageChanged,
 };
 use crate::state::{AppState, account_config, expand_home, with_store};
 

@@ -2,15 +2,16 @@
 //! allowed in `capabilities/default.json`; anything not listed there is refused by Tauri.
 
 use goni_core::{
-    ActivityFilter, ActivityItem, AgentActivity, Author, Chat, Message, MessageStatus, PermissionRequest, Room,
-    SearchHit, Settings, UnreadMessage,
+    ActiveRun, ActivityFilter, ActivityItem, AgentActivity, Author, Chat, Message, MessageStatus, PermissionRequest,
+    Room, SearchHit, Settings, UnreadMessage,
 };
+use goni_remote::protocol::Event as PhoneEvent;
 use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
 use crate::error::CommandError;
-use crate::events::{ActiveRun, MessageChanged, MessageDeleted, RoomChanged};
+use crate::events::{MessageChanged, MessageDeleted, MessagesRead, RoomChanged};
 use crate::runner;
 use crate::state::{AppState, with_store};
 
@@ -27,7 +28,9 @@ pub async fn create_room(
     room: RoomForm,
     agent_ids: Vec<String>,
 ) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.create_room_with(&room.into(), &agent_ids)).await
+    let room = with_store(&state.store, move |s| s.create_room_with(&room.into(), &agent_ids)).await?;
+    state.phones.tell(PhoneEvent::Room { room: room.clone().into() });
+    Ok(room)
 }
 
 /// A room as the room dialog sends it.
@@ -64,13 +67,17 @@ pub async fn set_room_agents(
     id: String,
     agent_ids: Vec<String>,
 ) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.set_room_agents(&id, &agent_ids)).await
+    let room = with_store(&state.store, move |s| s.set_room_agents(&id, &agent_ids)).await?;
+    state.phones.tell(PhoneEvent::Room { room: room.clone().into() });
+    Ok(room)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn update_room(state: State<'_, AppState>, id: String, room: RoomForm) -> Result<Room, CommandError> {
-    with_store(&state.store, move |s| s.update_room(&id, &room.into())).await
+    let room = with_store(&state.store, move |s| s.update_room(&id, &room.into())).await?;
+    state.phones.tell(PhoneEvent::Room { room: room.clone().into() });
+    Ok(room)
 }
 
 /// Archives a room (stopping its agents) or brings it back.
@@ -95,7 +102,9 @@ pub async fn archive_room(
 pub async fn delete_room(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
     runner::cancel_room(&app, &id).await;
     crate::apps::withdraw(&app, |_, conv| conv.room_id == id);
-    with_store(&state.store, move |s| s.delete_room(&id)).await
+    with_store(&state.store, move |s| s.delete_room(&id)).await?;
+    state.phones.tell(PhoneEvent::Reload);
+    Ok(())
 }
 
 #[tauri::command]
@@ -119,8 +128,15 @@ pub async fn list_unread(state: State<'_, AppState>) -> Result<Vec<UnreadMessage
 /// Marks messages as seen.
 #[tauri::command]
 #[specta::specta]
-pub async fn mark_read(state: State<'_, AppState>, message_ids: Vec<String>) -> Result<(), CommandError> {
-    with_store(&state.store, move |s| s.mark_read(&message_ids)).await
+pub async fn mark_read(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+) -> Result<(), CommandError> {
+    let ids = message_ids.clone();
+    with_store(&state.store, move |s| s.mark_read(&ids)).await?;
+    let _ = MessagesRead { message_ids }.emit(&app);
+    Ok(())
 }
 
 /// A thread: the message that started it, then its replies.

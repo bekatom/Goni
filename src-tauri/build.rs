@@ -105,6 +105,12 @@ const COMMANDS: &[&str] = &[
     "split_memory_import",
     "import_memories",
     "export_memories",
+    "list_phones",
+    "set_phones",
+    "pair_phone",
+    "cancel_pairing",
+    "answer_phone",
+    "remove_phone",
 ];
 
 fn main() {

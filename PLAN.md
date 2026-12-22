@@ -409,7 +409,136 @@ made public. Gmail reads, drafts, labels and trashes, and sends only when I pres
 The same for Slack, later: its MCP server takes only internal or Marketplace apps, so one click for everyone
 needs a Marketplace listing. Until then each person makes a Slack app from Goni's filled-in page.
 
-### Later
+## Milestone: Goni on the phone
+
+Goal: read and answer my rooms and DMs from my phone, stop agents, and approve what they ask for.
+
+Decided 22 Dec 2026: the phone is a **remote for Goni on my Mac**. Agents, files, sign-ins and connected apps stay on
+the Mac, which must be on, awake and running Goni. React Native with Expo, in `mobile/` in this repo. iPhone first;
+nothing in the design is iPhone only, so Android can follow.
+
+### Where the code goes
+
+- `crates/remote/`: pairing, encryption, the list of requests a phone may make, and their types. Knows nothing of Tauri.
+- `src-tauri/src/phones.rs`: listens for phones, answers their requests with the functions the Mac screens already
+  use, and passes events on. Off until I turn it on in Settings → Phones.
+- `mobile/`: the app, with its own `package.json` and lockfile. Expo SDK 58 wants React 19.3.0 and React Native
+  0.88.2 exactly, so it must not share the Mac app's packages.
+- `mobile/src/protocol.ts`: generated from Rust, checked by a test as `bindings.ts` is. (`bindings.ts` itself calls
+  Tauri, so the phone cannot use it.)
+- `relay/`: step 6 only.
+
+### How it works
+
+**Pairing.** Settings → Phones → Add phone shows a QR code with the Mac's address, its public key and a one-time
+secret, good for 2 minutes and one use. The phone scans it, the Mac shows the phone's name, and I confirm on the Mac.
+Each phone has its own key. Removing a phone cuts its connection at once and its key never works again.
+
+**Encryption.** The Noise protocol: `IKpsk2` to pair, `IK` afterwards. Both sides prove who they are, and
+nothing about chats is sent before that. On the Mac the `snow` crate; on the phone a small implementation over the
+`noble` libraries, tested against the published Noise test vectors and against `snow`. Private keys live in the
+macOS Keychain and in the phone's secure storage, marked never to leave that device.
+
+**Finding the Mac.** A WebSocket to the Mac's `.local` name and to the last addresses that worked, all at once; the
+first to answer wins. No extra package.
+
+**Messages.** JSON with a protocol version, so an old phone app gets "Update Goni" and not a crash. Every message I send
+has an id made on the phone, so trying again after a dropped connection never posts it twice. While an agent
+streams, only its newest text is sent, a few times a second. After a reconnect the phone loads the chat again.
+
+**On the phone.** Chats are kept in memory only, not on its disk. Without the Mac it says so and shows no old data.
+
+### What a phone may do
+
+| May | May not (Mac only) |
+|---|---|
+| Read rooms, DMs, threads, chats, unread counts | Accounts, sign-ins, API keys |
+| Post, attach, retry, mark read, stop | Create or change agents, their tools and folders |
+| Answer approvals with **once** or **decline** | "Always allow" |
+| See images, files and artifacts in chats | Connect or disconnect apps, change settings |
+| Search, tick todos | Delete anything, add or remove phones |
+
+The list is fixed in Rust and refuses everything else; a new Mac command is not reachable until it is added.
+
+### Learned from the spike
+
+- Listen on IPv4 and IPv6: the Mac's `.local` name gives both. Take the address from the active connection, since
+  it may be a cable and not Wi-Fi.
+- Try the name and the last addresses at the same time and keep whichever answers first.
+- With `IKpsk2` the Mac knows that a phone has the pairing secret only when its first message after the handshake
+  decrypts. Save the phone, and use up the code, only then.
+- The markdown package fetches images by itself, and an image address can leak what an agent read. Always pass a
+  `resolveImageSource` that never answers (tested: nothing is requested), and turn link previews, video, maths and
+  code highlighting off; the last two also download files at install.
+- `futures-util` is needed next to `tokio-tungstenite` (which already brings it in), and `specta-serde` to write
+  `protocol.ts` (tests only; `tauri-specta` already brings it in).
+- Goni answers only addresses of its own network: a home's IPv6 addresses are public, and not every router blocks them.
+
+### Risks
+
+- **A phone is as strong as what my agents may do.** An agent allowed to run commands without asking does so when
+  the message comes from the phone too. So the app opens with Face ID, and approving asks for it again. The Mac
+  cannot check that Face ID happened: if a phone is lost, remove it on the Mac.
+- **The Mac opens a port** on my network while Phones is on. Strangers get no answer beyond the handshake; size, time
+  and number of attempts are limited, and nothing they send is logged.
+- **Apple's rule 4.2.7** says a remote app that mirrors specific software may connect only over the local network.
+  Goni has its own screens and is not a remote desktop, so I think it does not apply, but a reviewer may disagree.
+  That would hit step 6 in the App Store. Ask Apple before building the relay.
+- **A sleeping Mac can't be reached.** An option in Settings keeps it awake while plugged in (macOS's own
+  `caffeinate`). A closed lid can still put it to sleep.
+- **No notifications before step 6.** iOS pauses the app in the background, and push needs a server and a paid Apple
+  account. Until then the phone shows what is waiting when I open it.
+- **Expo's command-line tool sends usage data** by default: all scripts set `EXPO_NO_TELEMETRY=1`. Builds are made on
+  this Mac, not on Expo's servers.
+
+### Packages to approve
+
+- **Mac:** `snow` (Noise), `tokio-tungstenite` (WebSocket), `qrcode` (the QR picture), and tokio's `net` feature.
+- **Phone, the base:** `expo`, `react-native`, `react`, `expo-router` with the packages Expo requires beside it
+  (screens, safe area, linking, constants, status bar), `typescript`.
+- **Phone, the features:** `expo-camera` (scan), `expo-secure-store` (keys), `expo-local-authentication` (Face ID),
+  `expo-crypto` (secure random numbers), `@noble/curves`, `@noble/ciphers`, `@noble/hashes` (encryption), `zustand`
+  (as on the Mac), `@shopify/flash-list` (long chats), and `react-native-enriched-markdown` (formatted replies; the
+  spike checks that it copes with streaming and ignores remote images).
+- **Later, asked for again then:** `expo-notifications`, `expo-image-picker`, `react-native-webview` (artifacts).
+
+### Steps
+
+1. [x] **Spike, thrown away afterwards.** An Expo app finds the Mac, completes the Noise handshake with `snow` and
+   streams text. Tried on 22 Dec 2026 in the simulator and on an iPhone 15 with iOS 18.5 (release builds):
+   - The phone's Noise code (about 120 lines) matches the published test vectors and works with `snow`, for `IK` and
+     `IKpsk2`. A wrong pairing secret and a changed message are refused.
+   - On the iPhone 15: handshake 59 ms, 1 MB decrypted in 231 ms and 5 MB in 1.2 s, under the limit of half a second
+     per MB. Large files must be decrypted in pieces so the screen does not freeze.
+   - 28 streamed updates of formatted text, the slowest 15 ms. Code blocks and tables look right.
+   - Scanning the code and connecting over the home network work, both by address and by `.local` name. The address
+     took 0.1 s and the name 2.6 s (it was tried first, so this may include the local network question).
+   - Face ID works.
+2. [x] **Mac side.** `crates/remote`, the listener, Settings → Phones (on/off, add, remove, last seen, keep awake).
+   Tests: wrong key, used or cancelled code, replayed connection, removed phone, a request not on the list, oversized
+   and broken messages, a repeated post. Also run against the real app with a pretend phone that uses the phone's own
+   Noise code: scan the QR picture, pair, post, approve, files, temporary chats kept back, come back, removal.
+   The real Keychain entry and a real phone were tried in step 3. The first message starts with the protocol
+   version and the kind (0 pairs, 1 comes back), which are also the Noise prologue.
+3. [x] **First app.** Pair, home (rooms and DMs with unread counts), chat with live replies, threads, post with
+   @mentions, Stop, connection state, light and dark.
+   Built, and tried on 22 Dec 2026 in the simulator against the real Mac app with a pretend agent: pairing (code
+   typed), unread counts, @mentions, streamed replies, Stop, threads, separate chats, a long history, background and
+   back, losing the Mac, a phone the Mac refuses, light and dark. Development builds skip Face ID and take the code as
+   text; release builds do neither.
+   Then on an iPhone 15 with the real Goni: paired, connected, and a message posted from the phone; the Mac's key is in
+   the real Keychain. Not confirmed one by one there: Face ID after a minute away, and losing the Mac.
+4. [ ] **Approvals.** Everything waiting for me in one list and under its message, showing all the details the Mac
+   shows, including the whole email before Send. Face ID to approve.
+5. [ ] **The rest of chat.** Photos and files both ways, artifacts in a locked-down web view (no network, no access to
+   the app), search, todos.
+6. [ ] **Away from home.** Ask Apple about 4.2.7 first. A small relay that passes on encrypted messages it cannot
+   read, and push that says only "An agent needs you". The relay still sees addresses, times and sizes. It costs
+   money every month and must be looked after; choose where it runs then.
+7. [ ] **Release.** TestFlight, privacy policy, App Store. Needs the Apple Developer Program ($99 a year); steps 1–5
+   run on my own iPhone with a free Apple ID, installed again every 7 days.
+
+## Later
 
 Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and
 then missions.
