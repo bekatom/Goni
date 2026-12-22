@@ -26,6 +26,11 @@ impl RoomHost for FakeApp {
             Call::ArtifactUpdate { id, base_version, .. } => Ok(format!("updated {id} from {base_version}")),
             Call::ArtifactGet { id, .. } => Ok(format!("content of {id}")),
             Call::ArtifactList { .. } => Ok("no artifacts".to_owned()),
+            Call::AppTools { app, .. } => Ok(format!("tools of {}", app.as_deref().unwrap_or("all"))),
+            Call::AppCall { app, tool, arguments, .. } => {
+                Ok(format!("{app}.{tool} {}", arguments.as_deref().unwrap_or("{}")))
+            }
+            Call::AppWait { id } => Ok(format!("waited for {id}")),
             Call::TodosShow { items, .. } => Ok(format!("showing {} todos", items.len())),
         };
         if let Ok(mut calls) = self.calls.lock() {
@@ -80,6 +85,9 @@ async fn tools_reach_the_app_as_their_own_session() {
     assert_eq!(
         names,
         [
+            "app_call",
+            "app_tools",
+            "app_wait",
             "artifact_create",
             "artifact_get",
             "artifact_list",
@@ -200,7 +208,7 @@ async fn tool_groups_that_are_off_are_not_offered() {
     let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
     let token = bridge.token(Session::new("a1", "r1", None));
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, true, false);
+    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, true, false).without_apps();
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;
@@ -218,5 +226,28 @@ async fn tool_groups_that_are_off_are_not_offered() {
         .await;
     assert!(refused.is_err() || refused.is_ok_and(|r| r.is_error == Some(true)));
     assert!(app.calls.lock().unwrap().is_empty());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn app_calls_reach_the_app_with_their_arguments() {
+    let app = Arc::new(FakeApp::default());
+    let bridge = Bridge::start(Arc::clone(&app)).await.unwrap();
+    let token = bridge.token(Session::new("a1", "r1", None));
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let server = RoomServer::new(bridge.addr().to_string(), token).with_groups(false, false, false);
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let client = Client.serve(client_io).await.unwrap();
+    let mut names: Vec<String> = client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into()).collect();
+    names.sort();
+    assert_eq!(names, ["app_call", "app_tools", "app_wait"]);
+    assert_eq!(tool(&client, "app_tools", json!({})).await, (true, "tools of all".to_owned()));
+    let args = json!({ "app": "gmail", "tool": "search_threads", "arguments": "{\"query\":\"x\"}" });
+    assert_eq!(tool(&client, "app_call", args).await, (true, "gmail.search_threads {\"query\":\"x\"}".to_owned()));
+    assert_eq!(tool(&client, "app_wait", json!({ "id": "7" })).await, (true, "waited for 7".to_owned()));
     client.cancel().await.unwrap();
 }

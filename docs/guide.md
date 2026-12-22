@@ -137,13 +137,48 @@ text files up to 256 KB with their text, and anything else as a path to open wit
 kept in Goni's data folder (`attachments/`); files you remove before sending are deleted, and so are those of
 deleted messages when Goni next starts. The Files page (sidebar → Files, or "Open files" in the palette)
 lists every file you sent in rooms, threads and DMs, newest first, as rows or cards with image thumbnails;
-search by name or room, filter by type or where it was sent, and open a file, show it in Finder or jump to its
-message. Each agent can have an emoji and a colour, shown in messages, direct
+search by name or room, filter by type, where it was sent or when (from and to a date, with a time if you
+like), and open a file, show it in Finder, jump to its message or delete it. Deleting removes Goni's copy and
+takes it off its message; the file you attached it from is not touched. Long lists come in pages of 25, 50 or 100. Pictures an agent makes (ChatGPT's and Grok's image generation) show under its reply and are kept
+like attached files, so they are on the Files page too. Goni keeps only PNG, JPEG, GIF and WebP pictures, and
+reads a picture file only from the agent's own folders. Claude and Gemini have no image generation of their own.
+Each agent can have an emoji and a colour, shown in messages, direct
 messages, the `@` list and the palette. The Agents page (sidebar → Agents) lists them as rows or cards, with a
 search over name, account, model, folder and instructions; one dot on Agents in the sidebar shows when any is
 working or waiting for you. Its Tools switches turn off editing files, running commands, the web,
 hand-offs, shared memory or artifacts: Goni's own tools that are off are not offered, Claude's are disallowed, and any
 permission request for a tool that is off is turned down without asking you.
+
+## Connectors
+
+Sidebar → Connectors links Goni to your apps, so agents can work in them. All four providers' agents use the
+same connections.
+
+| App | What agents can do |
+|---|---|
+| Obsidian | search and read one vault's notes; create, add to and edit them |
+| Slack | search and read what you can see; post as you |
+
+**Connecting**
+
+- **Obsidian:** pick the vault. Goni works with its files, so Obsidian doesn't have to be open. Nothing outside
+  the vault, and no hidden folder in it, can be read or changed.
+- **Slack:** click Connect, open Slack's setup page (the app is filled in), create it in your workspace and copy
+  its client ID. Then sign in in your browser. A workspace admin may have to approve it. Slack ends a sign-in
+  that isn't used for 30 days.
+
+**Choosing agents.** Every app is off for every agent. In an agent's settings, under Connected apps, set each
+one to Off, Read, or Read and make changes. An agent with an app and also the web or the terminal gets a
+warning: text hidden in an email or message could trick it into sending your data out.
+
+**Changes wait for you.** Before anything is sent, created, changed or deleted, a card shows all of it: who to,
+which channel, the whole text. This holds whatever the agent's own permission settings are. If you don't answer, the agent finishes its reply and the
+card stays, also under Mission Control → Needs you. Allow it later and Goni does it then, and tells the agent
+the next time you write to it there. Stopping the reply, deleting the conversation or quitting Goni takes the card
+back, and nothing is done.
+
+**Where things are kept.** Sign-ins are in your Mac's Keychain; agents never see them. macOS may ask you to
+confirm Goni's access to them after an update. Disconnect forgets the sign-in. Slack file uploads are left out on purpose.
 
 ## Shared memory
 
@@ -167,8 +202,9 @@ changed. Saving sends the version the edit started from, so if an agent saved me
 and says so instead of overwriting. The room header's Messages | Artifacts switch shows the room's library:
 cards or rows, search, filters by type and author, sort, and archived ones. The Artifacts page (sidebar →
 Artifacts, or "Open artifacts" in the palette) lists every artifact in Goni, newest change first, as rows or
-cards: search by title, description or room, filter by type, where and by whom it was made, show archived
-ones, open one in the panel beside the list, download it, or go to the message (or room) it was made in. Agents are told the room's
+cards, in pages: search by title, description, file name or room, filter by type, where and by whom it was made
+and when it last changed, show archived ones, open one in the panel beside the list, download it, go to the
+message (or room) it was made in, or delete it for good with all its versions. Agents are told the room's
 artifacts in their prompt, may only touch artifacts in their own room while answering there, and may make
 at most 20 changes per reply; documents and code are limited to 512 KB, websites to 1 MB and diagrams to
 128 KB. Websites run in an iframe sandboxed without same-origin access, served from their own
@@ -246,6 +282,13 @@ them back. Favorites are kept on this Mac.
 
 Click Favorites, Rooms, Direct messages or Workspace in the sidebar to fold or unfold that section; a folded section still
 shows the room or page you have open, and Goni remembers which are folded.
+
+**Unread messages.** A small number beside a room or a direct message counts the agent messages you haven't seen;
+Goni makes no sound. A reply counts once the agent has finished it (or it failed), not while it is being written,
+and one you stopped doesn't count. Opening the room clears it. Replies in a thread, or in a multi-threaded agent's
+chat, clear when you open that thread or chat, which shows its own number. While you are in another app, new
+messages in the open room count too, until you come back. **✓✓** beside Rooms, Direct messages or Favorites marks
+everything in that section as read, threads included; a folded section shows its total on its title.
 
 Your avatar: Settings → Your avatar → Upload photo. Goni crops a PNG, JPEG, WebP or
 GIF to its centre square, shrinks it to 256 px and shows it next to your messages; Change photo and Remove are

@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Moon,
   Newspaper,
+  Plug,
   Plus,
   Radar,
   Search,
@@ -203,6 +204,14 @@ export function CommandPalette({ onNewRoom }: { onNewRoom: () => void }) {
         text: "memory remember",
         icon: <Brain />,
         run: close(() => app.setView("memory")),
+      },
+      {
+        id: "connectors",
+        group: "Actions",
+        label: "Open connectors",
+        text: "connectors apps obsidian slack connect",
+        icon: <Plug />,
+        run: close(() => app.setView("connectors")),
       },
       {
         id: "accounts",

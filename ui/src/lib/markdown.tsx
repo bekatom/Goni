@@ -25,6 +25,11 @@ export function renderMarkdown(source: string, options: MarkdownOptions = {}): R
   return blocks(source.replace(/\r\n?/g, "\n").split("\n"), ctx);
 }
 
+/** One line of Markdown (a todo's text, say): links, bare URLs, **bold**, `code` and the like, no blocks. */
+export function renderInline(source: string, options: MarkdownOptions = {}): ReactNode[] {
+  return inline(source, { ...options, key: 0 });
+}
+
 // ---------- blocks ----------
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;

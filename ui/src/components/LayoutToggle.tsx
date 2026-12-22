@@ -27,7 +27,7 @@ export function useLayout(storageKey: string): [Layout, (next: Layout) => void] 
 
 export function LayoutToggle({ layout, onChange }: { layout: Layout; onChange: (next: Layout) => void }) {
   return (
-    <fieldset className="flex shrink-0 rounded-md border border-border p-0.5" aria-label="Layout">
+    <fieldset className="ml-auto flex shrink-0 rounded-md border border-border p-0.5" aria-label="Layout">
       <LayoutButton active={layout === "list"} onClick={() => onChange("list")} label="List view">
         <List />
       </LayoutButton>

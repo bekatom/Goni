@@ -7,7 +7,7 @@ use tauri_specta::Event;
 
 use crate::events::MessageChanged;
 use crate::state::{AppState, with_store};
-use crate::{artifacts, memory, runner, todos};
+use crate::{apps, artifacts, memory, runner, todos};
 
 const READ_DEFAULT: u32 = 20;
 const READ_MAX: u32 = 50;
@@ -36,6 +36,11 @@ impl RoomHost for RoomTools {
             }
             Call::ArtifactGet { id, version } => artifacts::agent_get(&self.app, &session, id, version).await,
             Call::ArtifactList { kind, query } => artifacts::agent_list(&self.app, &session, kind, query).await,
+            Call::AppTools { app, tool } => apps::agent_tools(&self.app, &session, app, tool).await,
+            Call::AppCall { app, tool, arguments, reason } => {
+                apps::agent_call(&self.app, &session, apps::CallArgs { app, tool, arguments, reason }).await
+            }
+            Call::AppWait { id } => apps::agent_wait(&self.app, &session, id).await,
             Call::TodosShow { title, items } => todos::agent_show(&self.app, &session, title, items).await,
         }
     }

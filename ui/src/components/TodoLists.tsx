@@ -1,9 +1,18 @@
 import { ListTodo } from "lucide-react";
 import { useState } from "react";
 import { commands } from "@/bindings";
+import { openLink } from "@/components/MessageParts";
+import { renderInline } from "@/lib/markdown";
 import type { TodoList } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+
+/** Obsidian's links to notes, `[[Plans]]` and `[[Plans#Q1|the plan]]`, as the words they show. */
+export function readableLinks(text: string): string {
+  return text.replace(/!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) =>
+    (alias ?? target.replace(/\.md(?=$|#)/i, "")).trim(),
+  );
+}
 
 /** Todo lists an agent showed from files in its folder. Ticking one changes its line in the file. */
 export function TodoLists({ lists }: { lists: TodoList[] }) {
@@ -72,7 +81,7 @@ function TodoListCard({ list }: { list: TodoList }) {
                   item.done && "text-muted-foreground line-through",
                 )}
               >
-                {item.text}
+                {renderInline(readableLinks(item.text), { onLink: openLink })}
               </span>
               {!oneFile && (
                 <span

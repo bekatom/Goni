@@ -6,6 +6,7 @@ import { ArchivedRoomsPage } from "@/components/ArchivedRoomsPage";
 import { ArtifactsPage } from "@/components/ArtifactsPage";
 import { BriefingPage } from "@/components/Briefing";
 import { CommandPalette } from "@/components/CommandPalette";
+import { ConnectorsPage } from "@/components/ConnectorsPage";
 import { FilesPage } from "@/components/FilesPage";
 import { ForwardDialog } from "@/components/ForwardDialog";
 import { MemoryPage } from "@/components/MemoryPage";
@@ -20,11 +21,13 @@ import { isMac } from "@/lib/utils";
 import { subscribeToActivity } from "@/state/activity";
 import { subscribeToBackend, useApp } from "@/state/app";
 import { subscribeToArtifacts } from "@/state/artifacts";
+import { subscribeToConnectors } from "@/state/connectors";
 import { subscribeToMemory } from "@/state/memory";
 import { subscribeToMission } from "@/state/mission";
 import { subscribeToPins } from "@/state/pins";
 import { subscribeToSchedules } from "@/state/schedules";
 import { useTheme } from "@/state/theme";
+import { subscribeToUnread } from "@/state/unread";
 import { subscribeToUsage } from "@/state/usage";
 import { subscribeToWorkspace, useWorkspace } from "@/state/workspace";
 
@@ -57,12 +60,14 @@ export function App() {
       subscribeToBackend(),
       subscribeToWorkspace(),
       subscribeToMemory(),
+      subscribeToConnectors(),
       subscribeToSchedules(),
       subscribeToPins(),
       subscribeToArtifacts(),
       subscribeToMission(),
       subscribeToActivity(),
       subscribeToUsage(),
+      subscribeToUnread(),
     ];
     return () => {
       for (const subscription of subscriptions) void subscription.then((stop) => stop());
@@ -112,6 +117,7 @@ export function App() {
   else if (view === "artifacts") main = <ArtifactsPage />;
   else if (view === "archived") main = <ArchivedRoomsPage />;
   else if (view === "memory") main = <MemoryPage />;
+  else if (view === "connectors") main = <ConnectorsPage />;
   else if (view === "accounts") main = <AccountsPage />;
   else if (view === "settings") main = <SettingsPage />;
   else if (room) main = <RoomView key={room.id} room={room} />;

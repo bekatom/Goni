@@ -267,6 +267,19 @@ const STEPS: &[&str] = &[
     ) STRICT;",
     // Chats I pin stay at the top of their list.
     "ALTER TABLE chats ADD COLUMN pinned_at INTEGER;",
+    // Apps I connected. Keys and tokens are in the Keychain, never here.
+    "CREATE TABLE connectors (
+        app           TEXT PRIMARY KEY,
+        label         TEXT,
+        -- Obsidian: the vault's folder.
+        folder        TEXT,
+        client_id     TEXT,
+        connected     INTEGER NOT NULL DEFAULT 0,
+        needs_sign_in INTEGER NOT NULL DEFAULT 0
+    ) STRICT;",
+    // Agent messages I haven't seen. Everything from before this counts as seen.
+    "ALTER TABLE messages ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX messages_unread ON messages (id) WHERE unread = 1;",
 ];
 
 pub(crate) fn run(conn: &mut Connection) -> rusqlite::Result<()> {

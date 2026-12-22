@@ -95,6 +95,16 @@ pub async fn list_files(state: State<'_, AppState>) -> Result<Vec<SentFile>, Com
     .map_err(|_| CommandError::internal("could not list the files"))
 }
 
+/// Deletes a file that was sent: Goni's copy goes and it comes off its message, which stays. The
+/// file it was attached from is not touched.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_file(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    let path = with_store(&state.store, move |s| s.delete_sent_file(&id)).await?;
+    remove_folder_of(&path).await;
+    Ok(())
+}
+
 /// Shows an attached file in Finder.
 #[tauri::command]
 #[specta::specta]
@@ -137,6 +147,11 @@ pub fn prune(store: &goni_store::Store, data_dir: &Path) {
 
 pub async fn remove_folder_of(path: &Path) {
     if let Some(folder) = path.parent() {
-        let _ = tokio::fs::remove_dir_all(folder).await;
+        // What stays is tried again when Goni next starts (`prune`).
+        if let Err(error) = tokio::fs::remove_dir_all(folder).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "could not delete a file's folder");
+        }
     }
 }

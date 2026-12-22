@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod apps;
 mod artifacts;
 mod attachments;
 mod commands;
@@ -57,6 +58,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             attachments::open_attachment,
             attachments::reveal_attachment,
             attachments::list_files,
+            attachments::delete_file,
             links::open_message_link,
             commands::list_thread,
             commands::list_chats,
@@ -79,6 +81,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::usage_summary,
             commands::account_limits,
             commands::get_run_usage,
+            commands::list_unread,
+            commands::mark_read,
             commands::briefing,
             commands::briefing_read_at,
             commands::mark_briefing_read,
@@ -101,6 +105,13 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             agents::create_agent,
             agents::update_agent,
             agents::delete_agent,
+            apps::list_connectors,
+            apps::list_vaults,
+            apps::open_connector_page,
+            apps::connect_app,
+            apps::cancel_connect,
+            apps::connect_obsidian,
+            apps::disconnect_app,
             memory::list_memories,
             memory::create_memory,
             memory::update_memory,
@@ -127,6 +138,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             artifacts::restore_artifact_version,
             artifacts::duplicate_artifact,
             artifacts::archive_artifact,
+            artifacts::delete_artifact,
             artifacts::save_download,
         ])
         .events(collect_events![
@@ -143,6 +155,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             events::SchedulesChanged,
             events::UsageChanged,
             artifacts::ArtifactChanged,
+            events::ConnectorsChanged,
+            events::AppActionDone,
         ])
 }
 
@@ -184,7 +198,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::info!(recovered, "marked replies interrupted by the last quit as cancelled");
             }
             attachments::prune(&store, &data_dir);
-            app.manage(state::AppState::new(store, data_dir));
+            let connectors = goni_connectors::Connectors::new(goni_connectors::Secrets::Keychain)?;
+            app.manage(state::AppState::new(store, data_dir, apps::Apps::new(connectors)));
             tracing::info!("store opened");
             let tools = std::sync::Arc::new(room_tools::RoomTools { app: app.handle().clone() });
             match tauri::async_runtime::block_on(goni_mcp::Bridge::start(tools)) {

@@ -1,13 +1,17 @@
-import { Download, Layers, MessageSquareText } from "lucide-react";
+import { Download, Layers, MessageSquareText, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { commands } from "@/bindings";
 import { ArtifactPanel, KIND_ICON } from "@/components/artifacts/ArtifactPanel";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { placeName } from "@/components/FilesPage";
 import { LayoutToggle, SearchField, useLayout } from "@/components/LayoutToggle";
 import { EmptyState, Page } from "@/components/Page";
+import { Pagination, usePages } from "@/components/Pagination";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { downloadName, KIND_LABEL, KINDS, toBase64 } from "@/lib/artifacts";
+import { ANY_TIME, type DateRange, inRange } from "@/lib/dateRange";
 import { formatBytes, formatDay, formatTime } from "@/lib/format";
 import type { Agent, Artifact, ArtifactKind } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -22,6 +26,8 @@ export type ArtifactFilters = {
   /** "me", an agent id, or "all". */
   author: string;
   archived: boolean;
+  /** When it last changed. */
+  range?: DateRange;
 };
 
 export function authorKey(artifact: Artifact): string {
@@ -32,10 +38,11 @@ export function authorLabel(key: string, agents: Agent[]): string {
   return key === "me" ? "You" : `@${agents.find((a) => a.id === key)?.name ?? "deleted agent"}`;
 }
 
-/** Artifacts matching the filters; the query matches title, description, language, filename and place. */
+/** Artifacts matching the filters; the query matches title, description, language, place and the
+ * name it downloads as. */
 export function filterArtifacts(
   artifacts: Artifact[],
-  { query, kind, roomId, author, archived }: ArtifactFilters,
+  { query, kind, roomId, author, archived, range = ANY_TIME }: ArtifactFilters,
   placeOf: (roomId: string) => string,
 ): Artifact[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -44,13 +51,21 @@ export function filterArtifacts(
     if (kind !== "all" && a.type !== kind) return false;
     if (roomId !== "all" && a.roomId !== roomId) return false;
     if (author !== "all" && authorKey(a) !== author) return false;
+    if (!inRange(a.updatedAt, range)) return false;
     const text =
-      `${a.title} ${a.description} ${a.language ?? ""} ${a.filename ?? ""} ${placeOf(a.roomId)}`.toLowerCase();
+      `${a.title} ${a.description} ${a.language ?? ""} ${downloadName(a)} ${placeOf(a.roomId)}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
 }
 
-const NO_FILTERS: ArtifactFilters = { query: "", kind: "all", roomId: "all", author: "all", archived: false };
+const NO_FILTERS: ArtifactFilters = {
+  query: "",
+  kind: "all",
+  roomId: "all",
+  author: "all",
+  archived: false,
+  range: ANY_TIME,
+};
 
 /** Every artifact agents (or you) made anywhere in Goni, with the panel to open them in. */
 export function ArtifactsPage() {
@@ -58,6 +73,7 @@ export function ArtifactsPage() {
   const rooms = useApp((s) => s.rooms);
   const agents = useWorkspace((s) => s.agents);
   const [filters, setFilters] = useState<ArtifactFilters>(NO_FILTERS);
+  const [deleting, setDeleting] = useState<Artifact | null>(null);
   const [layout, setLayout] = useLayout("goni.artifactsLayout");
   const set = (patch: Partial<ArtifactFilters>) => setFilters((f) => ({ ...f, ...patch }));
 
@@ -73,6 +89,7 @@ export function ArtifactsPage() {
     );
   const list = all ?? [];
   const shown = filterArtifacts(list, filters, placeOf);
+  const pages = usePages(shown, JSON.stringify(filters), "goni.artifactsPageSize");
   // Only rooms, types and authors that have artifacts are offered as filters.
   const usedRooms = rooms.filter((r) => list.some((a) => a.roomId === r.id));
   const usedKinds = KINDS.filter((k) => list.some((a) => a.type === k));
@@ -93,7 +110,7 @@ export function ArtifactsPage() {
         ) : (
           all && (
             <div className={cn("mx-auto px-5 py-5", layout === "cards" ? "max-w-5xl" : "max-w-3xl")}>
-              <div className="mb-2 flex flex-wrap items-center gap-2">
+              <div ref={pages.top} className="mb-2 flex flex-wrap items-center gap-2">
                 <div className="flex min-w-48 flex-1">
                   <SearchField
                     value={filters.query}
@@ -140,6 +157,11 @@ export function ArtifactsPage() {
                     </option>
                   ))}
                 </Select>
+                <DateRangeFilter
+                  label="Date changed"
+                  range={filters.range ?? ANY_TIME}
+                  onChange={(range) => set({ range })}
+                />
                 <LayoutToggle layout={layout} onChange={setLayout} />
               </div>
               <div className="mb-3 flex items-center gap-3 text-[12px] text-muted-foreground">
@@ -178,7 +200,7 @@ export function ArtifactsPage() {
                       : "divide-y divide-border rounded-xl border border-border"
                   }
                 >
-                  {shown.map((artifact) => {
+                  {pages.items.map((artifact) => {
                     const Item = layout === "cards" ? ArtifactTile : ArtifactRow;
                     return (
                       <Item
@@ -186,21 +208,31 @@ export function ArtifactsPage() {
                         artifact={artifact}
                         place={placeOf(artifact.roomId)}
                         author={authorLabel(authorKey(artifact), agents)}
+                        onDelete={() => setDeleting(artifact)}
                       />
                     );
                   })}
                 </ul>
               )}
+              <Pagination pages={pages} label="Pages of artifacts" />
             </div>
           )
         )}
       </Page>
       <ArtifactPanel />
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete ${deleting.title}?`}
+          description="It is deleted with every version of it, and its card comes off the messages it was made in. This cannot be undone; archive it instead to only hide it."
+          onConfirm={() => useArtifacts.getState().remove(deleting)}
+          onClose={() => setDeleting(null)}
+        />
+      )}
     </div>
   );
 }
 
-type ItemProps = { artifact: Artifact; place: string; author: string };
+type ItemProps = { artifact: Artifact; place: string; author: string; onDelete: () => void };
 
 function useIsOpen(id: string): boolean {
   return useArtifacts((s) => s.open?.id === id);
@@ -238,7 +270,7 @@ function detail(artifact: Artifact): string {
   return `${kind} · v${artifact.currentVersion} · ${formatBytes(artifact.size)}`;
 }
 
-function Actions({ artifact }: { artifact: Artifact }) {
+function Actions({ artifact, onDelete }: { artifact: Artifact; onDelete: () => void }) {
   const roomExists = useApp((s) => s.rooms.some((r) => r.id === artifact.roomId));
   return (
     <>
@@ -256,11 +288,21 @@ function Actions({ artifact }: { artifact: Artifact }) {
         <MessageSquareText />
         <span className="sr-only">Go to where {artifact.title} was made</span>
       </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        title="Delete"
+        className="hover:text-destructive"
+        onClick={onDelete}
+      >
+        <Trash2 />
+        <span className="sr-only">Delete {artifact.title}</span>
+      </Button>
     </>
   );
 }
 
-function ArtifactRow({ artifact, place, author }: ItemProps) {
+function ArtifactRow({ artifact, place, author, onDelete }: ItemProps) {
   const isOpen = useIsOpen(artifact.id);
   return (
     <li
@@ -289,13 +331,13 @@ function ArtifactRow({ artifact, place, author }: ItemProps) {
         </span>
       </button>
       <div className="flex shrink-0 items-center">
-        <Actions artifact={artifact} />
+        <Actions artifact={artifact} onDelete={onDelete} />
       </div>
     </li>
   );
 }
 
-function ArtifactTile({ artifact, place, author }: ItemProps) {
+function ArtifactTile({ artifact, place, author, onDelete }: ItemProps) {
   const isOpen = useIsOpen(artifact.id);
   return (
     <li
@@ -323,7 +365,7 @@ function ArtifactTile({ artifact, place, author }: ItemProps) {
         </span>
       </button>
       <div className="flex justify-end border-t border-border px-1 py-0.5">
-        <Actions artifact={artifact} />
+        <Actions artifact={artifact} onDelete={onDelete} />
       </div>
     </li>
   );

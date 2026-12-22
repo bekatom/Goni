@@ -122,6 +122,17 @@ export function PermissionCard({ request }: { request: PermissionRequest }) {
         <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-primary" />
         <p className="min-w-0 flex-1 font-medium break-words">{request.title}</p>
       </div>
+      {request.details.length > 0 && (
+        // Plain text, whole and never cut or scrolled away: what I read above Allow is what happens.
+        <dl className="selectable mt-2 ml-6 space-y-1.5 rounded-md border border-border bg-background p-2 text-[12px] leading-4.5">
+          {request.details.map((detail) => (
+            <div key={`${detail.label}\n${detail.value}`}>
+              <dt className="text-[11px] text-muted-foreground">{detail.label}</dt>
+              <dd className="break-words whitespace-pre-wrap">{detail.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <div className="mt-2 flex flex-wrap gap-1.5 pl-6">
         {options.map((option, i) => (
           <Button

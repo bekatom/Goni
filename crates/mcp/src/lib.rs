@@ -16,12 +16,13 @@ pub use server::RoomServer;
 pub const ADDR_ENV: &str = "GONI_ROOM_ADDR";
 /// The session's token, in the MCP server's environment.
 pub const TOKEN_ENV: &str = "GONI_ROOM_TOKEN";
-/// Which groups of tools to offer: a comma-separated list of [`ROOM_TOOLS`], [`MEMORY_TOOLS`]
-/// and [`ARTIFACT_TOOLS`]. Unset offers all.
+/// Which groups of tools to offer: a comma-separated list of [`ROOM_TOOLS`], [`MEMORY_TOOLS`],
+/// [`ARTIFACT_TOOLS`] and [`APP_TOOLS`]. Unset offers all.
 pub const TOOLS_ENV: &str = "GONI_TOOLS";
 pub const ROOM_TOOLS: &str = "room";
 pub const MEMORY_TOOLS: &str = "memory";
 pub const ARTIFACT_TOOLS: &str = "artifacts";
+pub const APP_TOOLS: &str = "apps";
 /// The MCP server's name as agents see it: tools show up as `room_post` on server `goni`.
 pub const SERVER_NAME: &str = "goni";
 
@@ -41,11 +42,11 @@ pub async fn serve_stdio_from_env() -> Result<(), McpError> {
     let token = std::env::var(TOKEN_ENV).map_err(|_| McpError::MissingEnv(TOKEN_ENV))?;
     let groups = std::env::var(TOOLS_ENV).ok();
     let has = |group: &str| groups.as_deref().is_none_or(|list| list.split(',').any(|g| g.trim() == group));
-    let running = RoomServer::new(addr, token)
-        .with_groups(has(ROOM_TOOLS), has(MEMORY_TOOLS), has(ARTIFACT_TOOLS))
-        .serve(rmcp::transport::stdio())
-        .await
-        .map_err(|e| McpError::Serve(e.to_string()))?;
+    let mut server = RoomServer::new(addr, token).with_groups(has(ROOM_TOOLS), has(MEMORY_TOOLS), has(ARTIFACT_TOOLS));
+    if !has(APP_TOOLS) {
+        server = server.without_apps();
+    }
+    let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| McpError::Serve(e.to_string()))?;
     running.waiting().await.map_err(|e| McpError::Serve(e.to_string()))?;
     Ok(())
 }

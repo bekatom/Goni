@@ -20,6 +20,7 @@ import { MENTION_ALL } from "@/components/Composer";
 import { MessageBody, MessageFooter, PermissionCards, Steps } from "@/components/MessageParts";
 import { MyAvatar } from "@/components/MyAvatar";
 import { TodoLists } from "@/components/TodoLists";
+import { ThreadUnread } from "@/components/UnreadBadge";
 import { ReplyUsageButton } from "@/components/Usage";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -350,6 +351,11 @@ export function MessageRow({
           {isAgent && <Steps steps={message.steps} streaming={message.status === "streaming"} />}
           {message.body && <MessageBody body={message.body} agentNames={agentNames} />}
           <MessageAttachments attachments={message.attachments} />
+          {!isAgent && !message.body && message.attachments.length === 0 && (
+            <p className="text-[13px] text-muted-foreground italic">
+              The files in this message were deleted.
+            </p>
+          )}
           <ArtifactCards artifacts={message.artifacts} />
           {isAgent && <TodoLists lists={message.todos} />}
           {isAgent && <PermissionCards messageId={message.id} />}
@@ -367,6 +373,7 @@ export function MessageRow({
                   · Last reply {formatTime(message.lastReplyAt)}
                 </span>
               )}
+              <ThreadUnread threadId={message.id} />
             </button>
           )}
         </div>

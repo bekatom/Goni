@@ -414,6 +414,19 @@ pub async fn archive_artifact(
     Ok(artifact)
 }
 
+/// Deletes an artifact and all its versions for good.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_artifact(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    with_store(&state.store, {
+        let id = id.clone();
+        move |s| s.delete_artifact(&id)
+    })
+    .await?;
+    tracing::info!(artifact = %id, "artifact deleted");
+    Ok(())
+}
+
 /// Saves a download (an artifact's file, or a diagram as SVG or PNG; sent as base64) in Downloads
 /// under a new name, never over a file that is there, shows it in Finder, and returns its path.
 #[tauri::command]

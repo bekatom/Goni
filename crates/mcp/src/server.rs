@@ -114,6 +114,32 @@ pub struct TodosShowArgs {
     pub items: Vec<TodoArg>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppToolsArgs {
+    /// The app: obsidian or slack. Leave out to list the apps you may use.
+    pub app: Option<String>,
+    /// One of the app's tools, to see everything about it: what it does and its arguments' JSON Schema.
+    pub tool: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppCallArgs {
+    /// The app: obsidian or slack.
+    pub app: String,
+    /// The tool's name, from app_tools.
+    pub tool: String,
+    /// The tool's arguments as a JSON object written as text, for example "{\"query\":\"budget\"}".
+    pub arguments: Option<String>,
+    /// For a change: in one short sentence, what it does and why. The person sees it when they are asked.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppWaitArgs {
+    /// The id app_call gave you.
+    pub id: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomServer {
     addr: String,
@@ -142,6 +168,14 @@ impl RoomServer {
             for name in ["memory_search", "memory_add", "memory_update", "memory_forget"] {
                 self.tool_router.remove_route(name);
             }
+        }
+        self
+    }
+
+    /// Leaves out the tools for connected apps.
+    pub fn without_apps(mut self) -> Self {
+        for name in ["app_tools", "app_call", "app_wait"] {
+            self.tool_router.remove_route(name);
         }
         self
     }
@@ -266,6 +300,35 @@ impl RoomServer {
     ) -> Result<CallToolResult, ErrorData> {
         self.forward(Call::TodosShow { title, items }).await
     }
+
+    #[tool(
+        description = "See what you can do in the person's connected apps (Obsidian, Slack). Without arguments: the apps you may use. With an app: its tools. With an app and a \
+                       tool: that tool in full, with its arguments. Look a tool up before you first use it."
+    )]
+    async fn app_tools(
+        &self,
+        Parameters(AppToolsArgs { app, tool }): Parameters<AppToolsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::AppTools { app, tool }).await
+    }
+
+    #[tool(description = "Use one of a connected app's tools. Reading runs at once. Anything that sends, creates, \
+                       changes or deletes first shows the person exactly what it would do, and runs only if they \
+                       allow it: so call the tool that does what they asked, and don't ask them again in chat.")]
+    async fn app_call(
+        &self,
+        Parameters(AppCallArgs { app, tool, arguments, reason }): Parameters<AppCallArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::AppCall { app, tool, arguments, reason }).await
+    }
+
+    #[tool(description = "Wait for an app_call that is still going, or still waiting for the person to allow it.")]
+    async fn app_wait(
+        &self,
+        Parameters(AppWaitArgs { id }): Parameters<AppWaitArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward(Call::AppWait { id }).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -277,7 +340,8 @@ impl ServerHandler for RoomServer {
                 "Tools for the Goni room you are working in (post to it, read it, see the other agents), \
                  for the memory Goni shares between all agents (search, add, update, forget), and for the \
                  room's artifacts (create, update, read and list documents, code, websites and diagrams), \
-                 and for showing todos from Markdown files as a list the person can tick.",
+                 for showing todos from Markdown files as a list the person can tick, and for the person's \
+                 connected apps (Obsidian, Slack) if you may use any.",
             )
     }
 }

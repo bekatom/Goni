@@ -20,8 +20,10 @@ const COLUMNS: &str = "a.id, a.kind, a.format, a.title, a.description, a.languag
 const VERSION_COLUMNS: &str = "v.artifact_id, v.version, v.title, v.author_kind, v.author_id, v.message_id, \
      v.restored_from, LENGTH(CAST(v.content AS BLOB)), v.created_at";
 
-/// Most artifacts one list returns.
+/// Most artifacts a room's list returns.
 const LIST_MAX: u32 = 1000;
+/// Most artifacts the list of every room returns.
+const LIST_ALL_MAX: u32 = 5000;
 
 fn author(kind: &str, id: Option<String>) -> Author {
     match (kind, id) {
@@ -167,7 +169,7 @@ impl Store {
              WHERE (?1 OR a.archived_at IS NULL)
              ORDER BY a.updated_at DESC, a.id DESC LIMIT ?2"
         ))?;
-        let rows = stmt.query_map(params![include_archived, LIST_MAX], from_row)?;
+        let rows = stmt.query_map(params![include_archived, LIST_ALL_MAX], from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -331,6 +333,24 @@ impl Store {
         self.get_artifact(id)
     }
 
+    /// Deletes an artifact with every version of it; the messages it was made in stay. Not while an
+    /// agent is still writing a reply that made or changed it.
+    pub fn delete_artifact(&self, id: &str) -> Result<()> {
+        let writing: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM artifact_versions v JOIN messages m ON m.id = v.message_id
+                WHERE v.artifact_id = ?1 AND m.status = 'streaming')",
+            [id],
+            |r| r.get(0),
+        )?;
+        if writing {
+            return Err(StoreError::Conflict("An agent is still working on this artifact. Stop it first.".into()));
+        }
+        if self.conn.execute("DELETE FROM artifacts WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::NotFound("Artifact"));
+        }
+        Ok(())
+    }
+
     /// The agent's reply being written in a conversation, which artifacts it makes belong to.
     pub fn streaming_reply(&self, room_id: &str, thread_id: Option<&str>, agent_id: &str) -> Result<Option<String>> {
         Ok(self
@@ -452,6 +472,27 @@ mod tests {
         // Deleting the room deletes its artifacts.
         store.delete_room(&room.id).unwrap();
         assert!(store.get_artifact(&copy.id).is_err());
+    }
+
+    #[test]
+    fn deleting_an_artifact_takes_its_versions_and_card() {
+        let store = Store::open_in_memory().unwrap();
+        let room = store.create_room("general", "").unwrap();
+        let reply = store.start_agent_message(&room.id, "a1", None).unwrap();
+        let place = ArtifactPlace { room_id: &room.id, message_id: Some(&reply.id), ..Default::default() };
+        let by = Author::Agent { id: "a1".into() };
+        let made = store.create_artifact(&place, &by, &doc("one"), BTreeMap::new()).unwrap();
+        let kept = store.create_artifact(&place, &by, &doc("two"), BTreeMap::new()).unwrap();
+        // Not while the agent is still writing the reply it belongs to.
+        assert!(matches!(store.delete_artifact(&made.id), Err(StoreError::Conflict(_))));
+        store.finish_agent_message(&reply.id, goni_core::MessageStatus::Complete, None).unwrap();
+        store.delete_artifact(&made.id).unwrap();
+        assert!(store.get_artifact(&made.id).is_err());
+        assert!(matches!(store.delete_artifact(&made.id), Err(StoreError::NotFound(_))));
+        let versions: i64 = store.conn.query_row("SELECT COUNT(*) FROM artifact_versions", [], |r| r.get(0)).unwrap();
+        assert_eq!(versions, 1);
+        let cards: Vec<_> = store.get_message(&reply.id).unwrap().artifacts.into_iter().map(|a| a.id).collect();
+        assert_eq!(cards, [kept.id]);
     }
 
     #[test]

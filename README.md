@@ -29,6 +29,7 @@ and has no server of its own to set up or sign in to.
 - **Direct messages.** One conversation with an agent or, if you prefer, separate chats you can pin and rename.
   Temporary chats aren't saved at all.
 - **Dictation.** Talk instead of typing, in any language macOS can dictate.
+- **Connectors.** Obsidian and Slack, for the agents you choose. Nothing is sent or changed until you allow it.
 - **Artifacts.** Documents, code, small websites and diagrams that agents make, with every version kept.
 - **Mission Control.** What every agent is doing, what is waiting for you, and what it used.
 - **Schedule.** Give an agent a task once, daily, on weekdays or weekly.
@@ -71,6 +72,7 @@ On an Intel Mac, [build it from source](#build-from-source).
 - Dictation uses macOS speech recognition. For some languages macOS sends the audio to Apple; Goni never keeps it.
 - Goni never reads your Claude, ChatGPT or Grok sign-ins: their own command-line tools keep them. Gemini API keys are
   kept in the macOS Keychain.
+- Connected apps are off for every agent until you turn them on. Their sign-ins stay in the macOS Keychain and agents never see them, but what an agent reads in an app goes to that agent's provider (Anthropic, OpenAI, Google or xAI).
 - Agents run on your Mac with your access, and some edit files in their folder without asking. Give each one a working folder and only the tools it needs.
 
 ## Build from source
@@ -104,6 +106,7 @@ over the [Agent Client Protocol](https://agentclientprotocol.com) and gives them
 crates/core/     types and validation, @mentions (no I/O)
 crates/store/    SQLite: rooms, messages, memory, artifacts, search
 crates/agents/   runs agents over ACP; sign-in and adapters per provider
+crates/connectors/ Obsidian and Slack (Gmail and Calendar later): sign-in and tools
 crates/mcp/      the tools Goni gives agents: rooms, memory, artifacts, todos
 src-tauri/       the Tauri app: commands, runs, schedule
 ui/              React, TypeScript and Tailwind

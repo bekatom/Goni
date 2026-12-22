@@ -17,7 +17,7 @@ const MAX_LINE: u64 = 4 * 1024 * 1024;
 
 /// A tool call from an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "tool", rename_all = "snake_case")]
+#[serde(tag = "call", rename_all = "snake_case")]
 pub enum Call {
     /// Post `text` to the room; agents it @mentions start working.
     Post { text: String },
@@ -64,6 +64,12 @@ pub enum Call {
     },
     /// Todos from Markdown files in the agent's working folder, shown under its reply to tick.
     TodosShow { title: Option<String>, items: Vec<TodoArg> },
+    /// The connected apps the agent may use, one app's tools, or one tool in full.
+    AppTools { app: Option<String>, tool: Option<String> },
+    /// Use a connected app; changes wait for me. `arguments` is a JSON object as text.
+    AppCall { app: String, tool: String, arguments: Option<String>, reason: Option<String> },
+    /// The result of an `AppCall` that was still going.
+    AppWait { id: String },
 }
 
 /// One todo as an agent names it: where it is and what it says.

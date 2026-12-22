@@ -29,6 +29,8 @@ pub struct AppState {
     pub bridge: OnceLock<goni_mcp::Bridge>,
     /// Accounts at their plan's usage limit right now.
     pub limits: UsageLimits,
+    /// Connected apps, and the changes in them that wait for me.
+    pub apps: crate::apps::Apps,
 }
 
 /// How long an account counts as limited when its error does not say when the limit ends.
@@ -78,7 +80,7 @@ impl UsageLimits {
 }
 
 impl AppState {
-    pub fn new(store: Store, data_dir: PathBuf) -> Self {
+    pub fn new(store: Store, data_dir: PathBuf, apps: crate::apps::Apps) -> Self {
         Self {
             store: Arc::new(Mutex::new(store)),
             pool: Arc::new(AgentPool::new()),
@@ -90,6 +92,7 @@ impl AppState {
             models: Mutex::default(),
             bridge: OnceLock::new(),
             limits: UsageLimits::default(),
+            apps,
         }
     }
 

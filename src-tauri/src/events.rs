@@ -94,3 +94,16 @@ pub struct UsageChanged;
 /// Scheduled jobs changed (one ran, or could not start).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct SchedulesChanged;
+
+/// A connected app was connected, disconnected or needs me to sign in again.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ConnectorsChanged;
+
+/// A change in a connected app finished after the reply that asked for it had ended.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppActionDone {
+    pub title: String,
+    /// What went wrong, if it did.
+    pub error: Option<String>,
+}

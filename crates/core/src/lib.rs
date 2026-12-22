@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 mod activity;
+mod apps;
 mod artifact;
 mod attach;
 mod briefing;
@@ -13,6 +14,7 @@ mod schedule;
 mod todo;
 mod usage;
 pub use activity::*;
+pub use apps::*;
 pub use artifact::*;
 pub use attach::*;
 pub use briefing::*;
@@ -175,8 +177,21 @@ pub struct PermissionRequest {
     pub id: String,
     pub message_id: String,
     pub room_id: String,
+    /// Who asks. A change in a connected app can still wait after the agent's reply ended.
+    pub agent_id: Option<String>,
+    pub thread_id: Option<String>,
     pub title: String,
+    /// What exactly would be done, for an action in a connected app: label and value pairs.
+    pub details: Vec<PermissionDetail>,
     pub options: Vec<PermissionOption>,
+}
+
+/// One line of what an action would do, shown as plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionDetail {
+    pub label: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -289,6 +304,16 @@ pub struct Chat {
     /// When I pinned it to the top of the list; `None` if it isn't pinned.
     #[specta(type = Option<specta_typescript::Number>)]
     pub pinned_at: Option<TimestampMs>,
+}
+
+/// A finished agent message I haven't seen yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadMessage {
+    pub message_id: String,
+    pub room_id: String,
+    /// Set when it is a reply in a thread or chat.
+    pub thread_id: Option<String>,
 }
 
 /// A model an account offers, as its agent adapter lists it.

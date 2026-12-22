@@ -3,11 +3,13 @@ import {
   Bot,
   Brain,
   CalendarClock,
+  CheckCheck,
   ChevronRight,
   Files,
   Hash,
   Layers,
   Moon,
+  Plug,
   Plus,
   Radar,
   Search,
@@ -22,6 +24,7 @@ import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusDot";
 import { showChat } from "@/components/Chats";
 import { StatusDot } from "@/components/StatusDot";
+import { RoomUnread, UnreadBadge } from "@/components/UnreadBadge";
 import { Button } from "@/components/ui/button";
 import type { Room } from "@/lib/types";
 import { cn, isMac } from "@/lib/utils";
@@ -30,6 +33,7 @@ import { useFavorites } from "@/state/favorites";
 import { useMemory } from "@/state/memory";
 import { useNeedsYou } from "@/state/needsYou";
 import { useTheme } from "@/state/theme";
+import { useUnread } from "@/state/unread";
 import { useWorkspace } from "@/state/workspace";
 
 type Props = { onNewRoom: () => void };
@@ -119,6 +123,7 @@ export function Sidebar({ onNewRoom }: Props) {
           id="rooms"
           collapsed={roomsFolded}
           onToggle={() => toggle("rooms")}
+          rooms={{ ids: rooms.map((r) => r.id), name: "Rooms" }}
           action={
             <Button
               variant="ghost"
@@ -141,6 +146,7 @@ export function Sidebar({ onNewRoom }: Props) {
                 active={view === "room" && room.id === selectedRoomId}
                 onClick={() => selectRoom(room.id)}
                 icon={<Hash />}
+                badge={<RoomUnread roomId={room.id} />}
                 star={{ starred: false, name: `#${room.name}`, toggle: () => toggleRoom(room.id) }}
               >
                 {room.name}
@@ -237,6 +243,11 @@ export function Sidebar({ onNewRoom }: Props) {
               </span>
             </ViewItem>
           )}
+          {workspaceShows("connectors") && (
+            <ViewItem view="connectors" current={view} setView={setView} icon={<Plug />}>
+              Connectors
+            </ViewItem>
+          )}
         </ul>
       </nav>
 
@@ -278,6 +289,7 @@ function SectionHeader({
   children,
   action,
   badge,
+  rooms,
 }: {
   id: SectionKey;
   collapsed: boolean;
@@ -286,7 +298,10 @@ function SectionHeader({
   action?: ReactNode;
   /** Shown beside the title while folded, for what the hidden items would say. */
   badge?: ReactNode;
+  /** The rooms or conversations listed here: their unread messages can all be marked as read. */
+  rooms?: { ids: string[]; name: string };
 }) {
+  const unread = useUnread((s) => (rooms ? s.items.filter((m) => rooms.ids.includes(m.roomId)).length : 0));
   return (
     <div className="group/section mt-4 mb-1 flex h-6 items-center justify-between first:mt-0">
       <h2 className="min-w-0 flex-1">
@@ -310,8 +325,21 @@ function SectionHeader({
           {badge && (
             <span className="ml-1 flex items-center gap-1.5 normal-case tracking-normal">{badge}</span>
           )}
+          {collapsed && <UnreadBadge count={unread} />}
         </button>
       </h2>
+      {rooms && unread > 0 && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-6"
+          onClick={() => useUnread.getState().readRooms(rooms.ids)}
+          title="Mark all as read"
+        >
+          <CheckCheck />
+          <span className="sr-only">Mark all in {rooms.name} as read</span>
+        </Button>
+      )}
       {action}
     </div>
   );
@@ -340,18 +368,21 @@ function NavItem({
   onClick,
   icon,
   star,
+  badge,
   children,
 }: {
   active: boolean;
   onClick: () => void;
   icon: ReactNode;
   star?: StarProps;
+  /** After the name; never cut off by a long one. */
+  badge?: ReactNode;
   children: ReactNode;
 }) {
   if (star) {
     return (
       <div className="group/item relative [&>button:first-child]:pr-7">
-        <NavItem active={active} onClick={onClick} icon={icon}>
+        <NavItem active={active} onClick={onClick} icon={icon} badge={badge}>
           {children}
         </NavItem>
         <StarButton {...star} />
@@ -372,6 +403,7 @@ function NavItem({
     >
       {icon}
       <span className="truncate">{children}</span>
+      {badge}
     </button>
   );
 }
@@ -437,6 +469,7 @@ function DirectMessages({
         id="dms"
         collapsed={collapsed}
         onToggle={onToggle}
+        rooms={{ ids: dms.map((r) => r.id), name: "Direct messages" }}
         action={
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
@@ -482,6 +515,7 @@ function DirectMessages({
                 active={room.id === activeRoomId}
                 onClick={() => (agent?.threaded ? showChat(room.id, null) : selectRoom(room.id))}
                 icon={<AgentAvatar agent={agent} size="xs" />}
+                badge={<RoomUnread roomId={room.id} chats={agent?.threaded} />}
                 star={
                   room.dmAgentId
                     ? {
@@ -536,7 +570,15 @@ function Favorites({
     !collapsed || (roomId !== undefined && roomId === activeRoomId);
   return (
     <>
-      <SectionHeader id="favorites" collapsed={collapsed} onToggle={onToggle}>
+      <SectionHeader
+        id="favorites"
+        collapsed={collapsed}
+        onToggle={onToggle}
+        rooms={{
+          ids: [...rooms.map((r) => r.id), ...starredAgents.flatMap((a) => dmOf(a.id)?.id ?? [])],
+          name: "Favorites",
+        }}
+      >
         Favorites
       </SectionHeader>
       <ul id="sidebar-favorites" className="space-y-px">
@@ -548,6 +590,7 @@ function Favorites({
                 active={room.id === activeRoomId}
                 onClick={() => selectRoom(room.id)}
                 icon={<Hash />}
+                badge={<RoomUnread roomId={room.id} />}
                 star={{ starred: true, name: `#${room.name}`, toggle: () => toggleRoom(room.id) }}
               >
                 {room.name}
@@ -568,6 +611,7 @@ function Favorites({
                     else selectRoom(dm.id);
                   }}
                   icon={<AgentAvatar agent={agent} size="xs" />}
+                  badge={<RoomUnread roomId={dm?.id} chats={agent.threaded} />}
                   star={{ starred: true, name: `@${agent.name}`, toggle: () => toggleAgent(agent.id) }}
                 >
                   <span className="flex items-center gap-2">

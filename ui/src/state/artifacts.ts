@@ -44,6 +44,8 @@ type ArtifactsState = {
   rename: (artifact: Artifact, title: string) => Promise<boolean>;
   duplicate: (artifact: Artifact) => Promise<void>;
   archive: (artifact: Artifact, archived: boolean) => Promise<void>;
+  /** Deletes it with every version; throws why it could not. */
+  remove: (artifact: Artifact) => Promise<void>;
 };
 
 const NONE: Artifact[] = [];
@@ -159,6 +161,18 @@ export const useArtifacts = create<ArtifactsState>()((set, get) => ({
     } catch (error) {
       useApp.getState().setError(errorMessage(error));
     }
+  },
+
+  async remove(artifact) {
+    await commands.deleteArtifact(artifact.id);
+    const keep = (a: Artifact) => a.id !== artifact.id;
+    set((s) => ({
+      all: s.all?.filter(keep) ?? null,
+      byRoom: Object.fromEntries(Object.entries(s.byRoom).map(([id, list]) => [id, list.filter(keep)])),
+      ...(s.open?.id === artifact.id ? { open: null, fullscreen: false } : {}),
+    }));
+    useApp.getState().dropFromMessages({ artifactId: artifact.id });
+    useApp.getState().setNotice(`Deleted "${artifact.title}"`);
   },
 }));
 

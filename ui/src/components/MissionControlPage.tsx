@@ -210,8 +210,10 @@ function NeedsYou() {
         <ul className="space-y-2">
           {permissions.map((request) => {
             const run = activeRuns.find((r) => r.messageId === request.messageId);
-            const agent = agentOf(run?.agentId);
-            const where = whereText(roomOf(request.roomId), run?.threadId ?? null, agents);
+            // A change in a connected app can still wait after the reply that asked for it.
+            const agent = agentOf(run?.agentId ?? request.agentId ?? undefined);
+            const threadId = (run ?? request).threadId ?? null;
+            const where = whereText(roomOf(request.roomId), threadId, agents);
             return (
               <NeedItem
                 key={request.id}
@@ -225,7 +227,7 @@ function NeedsYou() {
                 }
                 open={{
                   text: "Open",
-                  run: () => void openMessage(request.roomId, request.messageId, run?.threadId ?? null),
+                  run: () => void openMessage(request.roomId, request.messageId, threadId),
                 }}
               >
                 <div className="mt-2">

@@ -2,7 +2,7 @@
 
 use goni_core::{Agent, AgentTools};
 use goni_store::AgentInput;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::error::CommandError;
 use crate::state::{AppState, with_store};
@@ -95,7 +95,8 @@ pub async fn update_agent(state: State<'_, AppState>, id: String, agent: AgentFo
 /// Deletes an agent and stops it. Its messages stay in their rooms; its DM room goes with it.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_agent(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+pub async fn delete_agent(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    crate::apps::withdraw(&app, |agent, _| agent == id);
     state.pool.stop_agent(&id).await;
     if let Some(bridge) = state.bridge.get() {
         bridge.forget_agent(&id);

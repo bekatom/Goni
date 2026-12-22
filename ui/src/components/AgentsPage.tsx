@@ -10,9 +10,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Select } from "@/components/ui/input";
 import { effortName } from "@/lib/effort";
-import type { Account, Agent, AgentTools } from "@/lib/types";
+import type { Account, Agent, AgentTools, AppLevel } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { useApp } from "@/state/app";
+import { useConnectors, useOfferedApps } from "@/state/connectors";
 import { useFavorites } from "@/state/favorites";
 import { providerName, useWorkspace } from "@/state/workspace";
 
@@ -452,6 +453,7 @@ function AgentDialog({ target, onClose }: { target: DialogTarget | null; onClose
           </p>
         )}
         <ToolsField tools={tools} onChange={setTools} />
+        <AppsField tools={tools} onChange={setTools} />
         <InstructionsField
           id="agent-instructions"
           label="Instructions (optional)"
@@ -485,9 +487,10 @@ const ALL_TOOLS: AgentTools = {
   handoffs: true,
   memory: true,
   artifacts: true,
+  apps: { gmail: "off", calendar: "off", obsidian: "off", slack: "off" },
 };
 
-const TOOL_SWITCHES: { key: keyof AgentTools; label: string; hint: string }[] = [
+const TOOL_SWITCHES: { key: Exclude<keyof AgentTools, "apps">; label: string; hint: string }[] = [
   { key: "editFiles", label: "Edit files", hint: "Create, change and delete files in its folder" },
   { key: "runCommands", label: "Run commands", hint: "Use the terminal" },
   { key: "web", label: "Web", hint: "Search and read web pages" },
@@ -520,6 +523,65 @@ function ToolsField({ tools, onChange }: { tools: AgentTools; onChange: (tools: 
           </label>
         ))}
       </div>
+    </fieldset>
+  );
+}
+
+/** Which connected apps the agent may use: all off until I choose. */
+function AppsField({ tools, onChange }: { tools: AgentTools; onChange: (tools: AgentTools) => void }) {
+  const connectors = useConnectors((s) => s.items);
+  const apps = useOfferedApps();
+  const open = apps.filter(({ app }) => tools.apps[app] !== "off");
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-[13px] font-medium">Connected apps</legend>
+      <div className="divide-y divide-border rounded-lg border border-border">
+        {apps.map(({ app, name }) => {
+          const connected = connectors.some((c) => c.app === app && c.connected);
+          return (
+            <div key={app} className="flex items-center gap-2 px-2.5 py-1.5">
+              <label htmlFor={`agent-app-${app}`} className="min-w-0 flex-1 text-[13px] font-medium">
+                {name}
+                {!connected && (
+                  <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">Not connected</span>
+                )}
+              </label>
+              <Select
+                id={`agent-app-${app}`}
+                className="w-52"
+                value={tools.apps[app]}
+                onChange={(e) =>
+                  onChange({ ...tools, apps: { ...tools.apps, [app]: e.target.value as AppLevel } })
+                }
+              >
+                <option value="off">Off</option>
+                <option value="read">Read</option>
+                <option value="write">Read and make changes</option>
+              </Select>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
+        Goni shows you every change, in full, and makes it only if you allow it.
+      </p>
+      {open.length > 0 && (tools.web || tools.runCommands) && (
+        <p
+          role="note"
+          className="mt-1.5 rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[12px] leading-4 text-amber-800 dark:text-amber-300"
+        >
+          This agent can also{" "}
+          {tools.web && tools.runCommands
+            ? "use the web and the terminal"
+            : tools.web
+              ? "use the web"
+              : "use the terminal"}
+          . Text hidden in {open.length === 1 ? `something it reads in ${open[0]?.name}` : "an app it reads"}{" "}
+          could trick it into sending your private data there. Turn{" "}
+          {tools.web && tools.runCommands ? "Web and Run commands" : tools.web ? "Web" : "Run commands"} off
+          unless it needs both.
+        </p>
+      )}
     </fieldset>
   );
 }

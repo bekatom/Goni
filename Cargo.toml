@@ -14,6 +14,7 @@ goni-core = { path = "crates/core" }
 goni-store = { path = "crates/store" }
 goni-agents = { path = "crates/agents" }
 goni-mcp = { path = "crates/mcp" }
+goni-connectors = { path = "crates/connectors" }
 rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,6 +22,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# HTTPS for connectors, through macOS's own TLS.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "form", "http2"] }
+security-framework = "3"
+sha2 = "0.11"
 uuid = { version = "1", features = ["v7"] }
 tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

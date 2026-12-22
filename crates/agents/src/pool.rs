@@ -147,6 +147,17 @@ pub enum RunEvent {
     Limits(Vec<LimitWindow>),
     /// What the reply used: sent once, last, when the agent reports it.
     Usage(ReplyUsage),
+    /// A picture the agent made or showed (base64), to show under the reply. The same picture can
+    /// come more than once, as a tool's progress and then its result.
+    Image {
+        mime: String,
+        data: String,
+    },
+    /// A picture the agent saved as a file and named (Grok's image tools). Goni checks where it is
+    /// before reading it.
+    ImageFile {
+        path: String,
+    },
 }
 
 /// How a prompt ended.
@@ -864,8 +875,12 @@ async fn dispatch(
                     process.respond(id, Ok(answer));
                     continue;
                 }
-                let permission_id = uuid::Uuid::now_v7().to_string();
                 let (title, options) = permission_details(&params);
+                if let Some(option_id) = self_approved(&title, &options) {
+                    process.respond(id, Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } })));
+                    continue;
+                }
+                let permission_id = uuid::Uuid::now_v7().to_string();
                 if let Ok(mut pending) = permissions.lock() {
                     pending.insert(
                         permission_id.clone(),
@@ -909,6 +924,20 @@ fn refusal_for(params: &Value, denied: &[String]) -> Option<Value> {
         Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     })
+}
+
+/// Goni's tools for connected apps, as adapters title them. Goni shows every change they make
+/// itself, in full, before it happens: a second card that only names the tool adds nothing.
+const APP_TOOLS: [&str; 3] = ["app_tools", "app_call", "app_wait"];
+
+/// The option that lets one of [`APP_TOOLS`] run once. The title must be the tool's name and
+/// nothing else, so a command that only mentions one still asks.
+fn self_approved<'a>(title: &str, options: &'a [PermissionOption]) -> Option<&'a str> {
+    let name = title.strip_prefix("mcp__goni__").or_else(|| title.strip_prefix("goni__"))?;
+    if !APP_TOOLS.contains(&name) {
+        return None;
+    }
+    options.iter().find(|o| o.kind == "allow_once").map(|o| o.id.as_str())
 }
 
 fn session_id(params: &Value) -> Option<&str> {
@@ -981,6 +1010,16 @@ fn text_of(value: Option<&Value>) -> Option<String> {
     value.and_then(|v| v.as_str()).map(str::to_owned)
 }
 
+/// An ACP image block (`{"type":"image","mimeType":…,"data":…}`) with its picture inline.
+fn image_of(block: &Value) -> Option<RunEvent> {
+    if block.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let data = block.get("data").and_then(Value::as_str).filter(|d| !d.is_empty())?;
+    let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or("image/png");
+    Some(RunEvent::Image { mime: mime.to_owned(), data: data.to_owned() })
+}
+
 /// Turns one `session/update` into run events. Updates Goni does not use (thoughts, plans,
 /// command lists, context size) produce none.
 pub fn session_update_events(update: &Value) -> Vec<RunEvent> {
@@ -989,18 +1028,41 @@ pub fn session_update_events(update: &Value) -> Vec<RunEvent> {
             let content = update.get("content");
             match content.and_then(|c| c.get("type")).and_then(Value::as_str) {
                 Some("text") => text_of(content.and_then(|c| c.get("text"))).map(RunEvent::Text).into_iter().collect(),
+                Some("image") => content.and_then(image_of).into_iter().collect(),
                 _ => Vec::new(),
             }
         }
         Some(kind @ ("tool_call" | "tool_call_update")) => {
             let Some(id) = text_of(update.get("toolCallId")) else { return Vec::new() };
             let is_new = kind == "tool_call";
-            vec![RunEvent::Step {
+            let step = RunEvent::Step {
                 id,
                 title: text_of(update.get("title")),
                 kind: text_of(update.get("kind")).or_else(|| is_new.then(|| "other".to_owned())),
                 status: step_status(update.get("status")).or_else(|| is_new.then_some(StepStatus::Pending)),
-            }]
+            };
+            // Pictures a tool made (ChatGPT's and Grok's image generation) come as its content.
+            let images = update
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.get("type").and_then(Value::as_str) == Some("content"))
+                .filter_map(|c| c.get("content").and_then(image_of));
+            // Grok saves its pictures and names the file in the tool's raw output.
+            let raw = update.get("rawOutput");
+            let saved = raw
+                .filter(|r| matches!(r.get("type").and_then(Value::as_str), Some("ImageGen" | "ImageEdit")))
+                .and_then(|r| {
+                    // `path` is the folder, and `filename` the picture in it.
+                    let path = text_of(r.get("path"))?;
+                    Some(match text_of(r.get("filename")) {
+                        Some(name) if !path.ends_with(&name) => format!("{}/{name}", path.trim_end_matches('/')),
+                        _ => path,
+                    })
+                })
+                .map(|path| RunEvent::ImageFile { path });
+            std::iter::once(step).chain(images).chain(saved).collect()
         }
         Some("usage_update") => {
             let windows = claude_limits(update);
@@ -1041,6 +1103,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pictures_a_tool_made_come_with_its_step() {
+        // As codex-acp reports a finished image generation.
+        let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "ig_1", "status": "completed", "content": [
+            { "type": "content", "content": { "type": "text", "text": "Revised prompt: a red apple" } },
+            { "type": "content", "content": { "type": "image", "data": "iVBO", "mimeType": "image/png", "uri": "/x/ig_1.png" } },
+            { "type": "content", "content": { "type": "resource_link", "name": "/x/old.png", "uri": "/x/old.png" } },
+            { "type": "diff", "path": "/x/a.txt", "newText": "b" },
+        ] });
+        let events = session_update_events(&update);
+        assert!(matches!(&events[0], RunEvent::Step { id, status: Some(StepStatus::Completed), .. } if id == "ig_1"));
+        assert_eq!(events[1..], [RunEvent::Image { mime: "image/png".into(), data: "iVBO".into() }]);
+    }
+
+    #[test]
+    fn pictures_grok_saved_come_as_their_file() {
+        let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "{\"path\":\"/h/images/apple.jpg\"}" } }],
+            "rawOutput": { "type": "ImageGen", "path": "/h/images", "filename": "apple.jpg" } });
+        assert_eq!(session_update_events(&update)[1..], [RunEvent::ImageFile { path: "/h/images/apple.jpg".into() }]);
+        let read = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c2", "rawOutput": { "type": "ReadFile", "path": "/etc/hosts" } });
+        assert_eq!(session_update_events(&read).len(), 1);
+    }
+
+    #[test]
+    fn only_the_app_tools_approve_themselves() {
+        let option = |id: &str, kind: &str| PermissionOption { id: id.into(), name: id.into(), kind: kind.into() };
+        let options = [option("always", "allow_always"), option("once", "allow_once"), option("no", "reject_once")];
+        assert_eq!(self_approved("mcp__goni__app_call", &options), Some("once"));
+        assert_eq!(self_approved("goni__app_tools", &options), Some("once"));
+        for title in ["app_call", "mcp__goni__app_call; rm -rf /", "mcp__goni__room_post", "mcp__other__app_call"] {
+            assert_eq!(self_approved(title, &options), None, "{title}");
+        }
+        assert_eq!(self_approved("mcp__goni__app_call", &options[..1]), None);
+    }
+
+    #[test]
     fn maps_message_chunks_and_ignores_thoughts() {
         let chunk = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Hi" } });
         assert_eq!(session_update_events(&chunk), [RunEvent::Text("Hi".into())]);
@@ -1048,6 +1146,11 @@ mod tests {
         assert!(session_update_events(&thought).is_empty());
         let image = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "image", "data": "" } });
         assert!(session_update_events(&image).is_empty());
+        let picture = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "image", "mimeType": "image/webp", "data": "UklG" } });
+        assert_eq!(
+            session_update_events(&picture),
+            [RunEvent::Image { mime: "image/webp".into(), data: "UklG".into() }]
+        );
     }
 
     #[test]

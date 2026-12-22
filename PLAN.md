@@ -351,6 +351,58 @@ the replies; nothing is billed per token.
 4. [ ] Try it for real: a reply in a room, then files, commands, web, hand-offs, memory, artifacts and todos.
 5. [ ] Usage: tokens per reply, and limit bars if Grok sends them.
 
+## Connectors: Gmail, Google Calendar, Obsidian, Slack
+
+### How it works
+
+- `crates/connectors`: one hub for the four apps. Google and Slack through their own MCP servers
+  (`gmailmcp.googleapis.com`, `calendarmcp.googleapis.com`, `mcp.slack.com`), signed in with OAuth and PKCE
+  through a client I register myself; Obsidian straight from the vault's files.
+- Agents get three tools in Goni's MCP server, whatever the app: `app_tools`, `app_call`, `app_wait`.
+  (Google's tool descriptions are about 150 KB per server, too much to give every agent.)
+- `src-tauri/src/apps.rs` checks the agent's access on every call and holds every change until I allow it. A call
+  answers within 45 seconds (Codex gives a tool 60) and the agent waits on with `app_wait`.
+- Sign-ins are in the Keychain through the system's own API, not the `security` program, so another program
+  can't read them without macOS asking me.
+
+### Steps
+
+1. [x] Storage, per-agent access, the hub, sign-in, approvals, the Connectors page. Tests against a stand-in
+   server: sign-in, renewing, a refused renewal, Google's approval round trip, Slack's session.
+2. [x] Tried in the real app with a scripted agent and a scratch vault (17 Dec 2026): allow, deny, stop, allow after
+   the reply ended, read only, off, a path outside the vault. Real Claude, ChatGPT, Gemini and Grok agents each
+   called a pretend Slack and waited through a 45-second approval.
+3. [x] Gmail and Google Calendar hidden until the milestone below is done (`App::OFFERED` in
+   `crates/core/src/apps.rs`): nobody should have to make their own Google client.
+   Obsidian and Slack connected in the app (17 Dec 2026).
+4. [ ] With real notes and a real workspace: read something and make one approved change in Obsidian and in Slack.
+5. [ ] Gemini keys: move them from the `security` program to the same Keychain API.
+
+## Milestone: Google app for Goni (one-click Gmail and Calendar)
+
+Goal: click Connect Gmail, sign in with Google, done. No client ID to copy, as in Grok. One Google app,
+registered for Goni, serves everyone; mail still goes straight from Google to the person's Mac.
+
+1. [ ] **Create the Google app** (me, in Google Cloud): a project with the Gmail and Calendar APIs and their MCP
+   servers on, the consent screen (name, icon, contact email), and a *Desktop app* client.
+2. [ ] Give the client to Goni when it is built, from the environment, never in the repo. Google doesn't
+   treat a desktop client's secret as confidential, but it stays out of git anyway.
+3. [ ] One-click sign-in in Goni; the client ID form moves under "Advanced" for people who want their own.
+4. [ ] Show Gmail and Calendar again: add them to `App::OFFERED`, the tool descriptions in
+   `crates/mcp/src/server.rs`, the README and the guide.
+5. [ ] Try it with a real account: read and change something in each, Google's own approval question, renewing
+   the sign-in after an hour, Disconnect.
+6. [ ] Small release. Testing: 100 people added by hand, who sign in again every 7 days. Or published without
+   review: 100 people in total for the life of the project, with an "unverified app" warning.
+7. [ ] Google's review, to go past 100 people: a website on my own domain with a privacy policy; it can take
+   months. Reading mail is a restricted permission, so ask Google whether the yearly security assessment (CASA)
+   applies to an app with no server, and whether sending mail to the person's AI provider is allowed.
+8. [ ] Watch the shared limit: 5,000 requests a day per app, and a mail search counts as 10 (about 500 searches a
+   day for everyone). The bigger tier is paid from April 2027.
+
+The same for Slack, later: its MCP server takes only internal or Marketplace apps, so one click for everyone
+needs a Marketplace listing. Until then each person makes a Slack app from Goni's filled-in page.
+
 ### Later
 
 Hand-off chain view, usage charts over months, notifications or a menu-bar badge when something needs me, and

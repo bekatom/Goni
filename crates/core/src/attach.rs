@@ -48,6 +48,17 @@ impl Attachment {
     }
 }
 
+/// The image type a file's first bytes show (PNG, JPEG, GIF or WebP), whatever it is called.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// Image types agents read.
 pub fn is_agent_image(mime: &str) -> bool {
     matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
@@ -143,7 +154,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// What an agent may use. Everything is on for a new agent.
+/// What an agent may use. Everything but the connected apps is on for a new agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentTools {
@@ -159,11 +170,21 @@ pub struct AgentTools {
     pub memory: bool,
     /// Create and update artifacts (documents, code, websites, diagrams) in the room.
     pub artifacts: bool,
+    /// The connected apps it may use.
+    pub apps: crate::AppAccess,
 }
 
 impl Default for AgentTools {
     fn default() -> Self {
-        Self { edit_files: true, run_commands: true, web: true, handoffs: true, memory: true, artifacts: true }
+        Self {
+            edit_files: true,
+            run_commands: true,
+            web: true,
+            handoffs: true,
+            memory: true,
+            artifacts: true,
+            apps: crate::AppAccess::default(),
+        }
     }
 }
 

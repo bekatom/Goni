@@ -146,6 +146,15 @@ impl TemporaryChats {
     }
 
     /// Completes a reply; `None` if it is in no open temporary chat.
+    /// A picture the agent made, kept with its reply until the chat ends.
+    pub fn add_attachment(&self, message_id: &str, attachment: goni_core::Attachment) {
+        let _ = self.with(|chats| {
+            if let Some(message) = chats.values_mut().flat_map(|c| c.messages.iter_mut()).find(|m| m.id == message_id) {
+                message.attachments.push(attachment);
+            }
+        });
+    }
+
     pub fn finish_reply(
         &self,
         message_id: &str,

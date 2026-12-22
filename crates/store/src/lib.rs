@@ -13,13 +13,16 @@ mod activity;
 mod artifacts;
 mod briefing;
 mod chats;
+mod connectors;
 mod memory;
 mod migrations;
 mod todos;
+mod unread;
 mod usage;
 
 pub use artifacts::ArtifactPlace;
 
+pub use connectors::ConnectorRow;
 pub use memory::{MemoryFilter, MemoryInput};
 pub use todos::StoredTodoList;
 
@@ -621,8 +624,8 @@ impl Store {
         self.check_thread(room_id, thread_id)?;
         let id = new_id();
         self.conn.execute(
-            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, hops, error, thread_id)
-             SELECT ?1, id, 'agent', ?3, ?4, ?5, ?6, ?7, ?8 FROM rooms WHERE id = ?2",
+            "INSERT INTO messages (id, room_id, author_kind, author_id, body, created_at, hops, error, thread_id, unread)
+             SELECT ?1, id, 'agent', ?3, ?4, ?5, ?6, ?7, ?8, 1 FROM rooms WHERE id = ?2",
             params![id, room_id, agent_id, body, now_ms(), hops, note, thread_id],
         )?;
         self.get_message(&id).map_err(|_| StoreError::NotFound("Room"))
@@ -675,8 +678,9 @@ impl Store {
     /// Ends an agent message with its final status (and an error when it failed).
     pub fn finish_agent_message(&self, id: &str, status: MessageStatus, error: Option<&str>) -> Result<Message> {
         self.conn.execute(
-            "UPDATE messages SET status = ?2, error = ?3 WHERE id = ?1",
-            params![id, status.as_str(), error],
+            "UPDATE messages SET status = ?2, error = ?3, unread = ?4 WHERE id = ?1",
+            // A reply I stopped is no news to me.
+            params![id, status.as_str(), error, matches!(status, MessageStatus::Complete | MessageStatus::Failed)],
         )?;
         self.get_message(id)
     }
@@ -1105,6 +1109,39 @@ impl Store {
         Ok(AttachmentFile { attachment: Attachment { id, name, mime, size }, message_id: None, path })
     }
 
+    /// Keeps a picture an agent made for its reply. A reply in a temporary chat is not in the
+    /// database, so its pictures stay unlinked and go when Goni next starts.
+    pub fn add_reply_image(
+        &self,
+        message_id: &str,
+        linked: bool,
+        mime: &str,
+        size: u64,
+        dir: &Path,
+    ) -> Result<AttachmentFile> {
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM attachments WHERE message_id = ?1", [message_id], |r| r.get(0))?;
+        if usize::try_from(count).unwrap_or(usize::MAX) >= goni_core::ATTACHMENTS_PER_MESSAGE {
+            return Err(StoreError::Conflict("This reply has as many pictures as a message can hold.".into()));
+        }
+        let mut file = self.stage_attachment(&format!("image-{}.{ext}", count + 1), mime, size, dir)?;
+        if linked {
+            self.conn.execute(
+                "UPDATE attachments SET message_id = ?1 WHERE id = ?2",
+                params![message_id, file.attachment.id],
+            )?;
+            file.message_id = Some(message_id.to_owned());
+        }
+        Ok(file)
+    }
+
     pub fn get_attachment(&self, id: &str) -> Result<AttachmentFile> {
         self.conn
             .query_row(
@@ -1116,6 +1153,12 @@ impl Store {
             .ok_or(StoreError::NotFound("Attachment"))
     }
 
+    /// Forgets a file whatever it belongs to (a picture Goni could not save).
+    pub fn delete_attachment(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Forgets a staged file that was not sent. Returns where it was, to delete it.
     pub fn discard_attachment(&self, id: &str) -> Result<Option<PathBuf>> {
         let file = self.get_attachment(id)?;
@@ -1124,6 +1167,22 @@ impl Store {
         }
         self.conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
         Ok(Some(file.path))
+    }
+
+    /// Forgets a file that was sent, taking it off its message (which stays). Returns where it was,
+    /// to delete it. Not while an agent is still writing the message.
+    pub fn delete_sent_file(&self, id: &str) -> Result<PathBuf> {
+        let file = self.get_attachment(id)?;
+        let Some(message_id) = &file.message_id else {
+            return Err(StoreError::Conflict("This file has not been sent yet.".into()));
+        };
+        if self.get_message(message_id)?.status == MessageStatus::Streaming {
+            return Err(StoreError::Conflict(
+                "An agent is still writing the reply with this file. Stop it first.".into(),
+            ));
+        }
+        self.delete_attachment(id)?;
+        Ok(file.path)
     }
 
     /// The files of these messages, in the order they were attached.
@@ -1684,6 +1743,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_agents_pictures_belong_to_its_reply() {
+        let store = Store::open_in_memory().unwrap();
+        let room = store.create_room("general", "").unwrap();
+        let reply = store.post_message(&room.id, &Author::Me, "draw an apple", None).unwrap();
+        let dir = Path::new("/tmp/goni-attachments");
+        let first = store.add_reply_image(&reply.id, true, "image/png", 10, dir).unwrap();
+        let second = store.add_reply_image(&reply.id, true, "image/webp", 10, dir).unwrap();
+        assert_eq!((first.attachment.name.as_str(), second.attachment.name.as_str()), ("image-1.png", "image-2.webp"));
+        assert_eq!(store.get_message(&reply.id).unwrap().attachments.len(), 2);
+        // A temporary reply isn't saved: its picture is pruned like an unsent file.
+        let loose = store.add_reply_image("not-saved", false, "image/png", 10, dir).unwrap();
+        assert_eq!(loose.message_id, None);
+        assert!(!store.prune_attachments(now_ms() + 1).unwrap().contains(&loose.attachment.id));
+        for _ in 2..goni_core::ATTACHMENTS_PER_MESSAGE {
+            store.add_reply_image(&reply.id, true, "image/png", 10, dir).unwrap();
+        }
+        assert!(store.add_reply_image(&reply.id, true, "image/png", 10, dir).is_err());
+    }
+
+    #[test]
     fn attachments_are_staged_then_belong_to_a_message() {
         let store = Store::open_in_memory().unwrap();
         let room = store.create_room("general", "").unwrap();
@@ -1713,6 +1792,23 @@ pub(crate) mod tests {
         let kept = store.prune_attachments(now_ms() + 1).unwrap();
         assert_eq!(kept.len(), 2);
         assert!(!kept.contains(&old.attachment.id));
+        // A sent file can be deleted; its message and the other files stay. An unsent one cannot.
+        let staged = store.stage_attachment("staged.txt", "", 5, dir).unwrap();
+        assert!(store.delete_sent_file(&staged.attachment.id).is_err());
+        store.discard_attachment(&staged.attachment.id).unwrap();
+        let extra = store.stage_attachment("extra.txt", "", 5, dir).unwrap();
+        let ids = [extra.attachment.id.clone()];
+        let only_file = store.post_message_with(&room.id, &Author::Me, "", None, &ids, None).unwrap();
+        assert_eq!(store.delete_sent_file(&extra.attachment.id).unwrap(), extra.path);
+        assert!(store.get_message(&only_file.id).unwrap().attachments.is_empty());
+        assert!(store.delete_sent_file(&extra.attachment.id).is_err());
+        store.delete_message(&only_file.id).unwrap();
+        // Not from a reply an agent is still writing.
+        let writing = store.start_agent_message(&room.id, "a1", None).unwrap();
+        let picture = store.add_reply_image(&writing.id, true, "image/png", 10, dir).unwrap();
+        assert!(store.delete_sent_file(&picture.attachment.id).is_err());
+        store.finish_agent_message(&writing.id, MessageStatus::Complete, None).unwrap();
+        store.delete_sent_file(&picture.attachment.id).unwrap();
         // The Files page lists sent files only, newest message first.
         let later = store.stage_attachment("later.pdf", "", 9, dir).unwrap();
         let reply = store

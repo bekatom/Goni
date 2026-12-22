@@ -1,11 +1,24 @@
-import { File, FileCode, FileImage, Files, FileText, FolderSearch, MessageSquareText } from "lucide-react";
+import {
+  File,
+  FileCode,
+  FileImage,
+  Files,
+  FileText,
+  FolderSearch,
+  MessageSquareText,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
 import { usePreview } from "@/components/Attachments";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { LayoutToggle, SearchField, useLayout } from "@/components/LayoutToggle";
 import { EmptyState, Page } from "@/components/Page";
+import { Pagination, usePages } from "@/components/Pagination";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
+import { ANY_TIME, type DateRange, inRange, isAnyTime } from "@/lib/dateRange";
 import { formatBytes, formatDay, formatTime } from "@/lib/format";
 import type { Agent, Room, SentFile } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -92,17 +105,23 @@ export function placeName(room: Room | undefined, agents: Agent[]): string {
   return `#${room.name}`;
 }
 
-/** Files of this type ("all" for any), sent in this room ("all" for anywhere), whose name or
- * place contains every word of the query. */
+/** Files of this type ("all" for any), sent in this room ("all" for anywhere) and in this range of
+ * time, whose name or place contains every word of the query. */
 export function filterFiles(
   files: SentFile[],
-  { query, kind, roomId }: { query: string; kind: FileKind | "all"; roomId: string },
+  {
+    query,
+    kind,
+    roomId,
+    range = ANY_TIME,
+  }: { query: string; kind: FileKind | "all"; roomId: string; range?: DateRange },
   placeOf: (roomId: string) => string,
 ): SentFile[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return files.filter((file) => {
     if (kind !== "all" && fileKind(file.attachment) !== kind) return false;
     if (roomId !== "all" && file.roomId !== roomId) return false;
+    if (!inRange(file.sentAt, range)) return false;
     const text = `${file.attachment.name} ${placeOf(file.roomId)}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
@@ -120,6 +139,8 @@ export function FilesPage() {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<FileKind | "all">("all");
   const [roomId, setRoomId] = useState("all");
+  const [range, setRange] = useState<DateRange>(ANY_TIME);
+  const [deleting, setDeleting] = useState<SentFile | null>(null);
   const [layout, setLayout] = useLayout("goni.filesLayout");
 
   useEffect(() => {
@@ -139,13 +160,23 @@ export function FilesPage() {
       agents,
     );
   const all = files ?? [];
-  const shown = filterFiles(all, { query, kind, roomId }, placeOf);
+  const filters = { query, kind, roomId, range };
+  const shown = filterFiles(all, filters, placeOf);
+  const pages = usePages(shown, JSON.stringify(filters), "goni.filesPageSize");
   // Only the rooms and types that have files are offered as filters.
   const usedRooms = rooms.filter((r) => all.some((f) => f.roomId === r.id));
   const usedKinds = (Object.keys(KIND_LABELS) as FileKind[]).filter((k) =>
     all.some((f) => fileKind(f.attachment) === k),
   );
-  const filtered = query.trim() !== "" || kind !== "all" || roomId !== "all";
+  const filtered = query.trim() !== "" || kind !== "all" || roomId !== "all" || !isAnyTime(range);
+  async function remove(file: SentFile) {
+    const { id, name } = file.attachment;
+    await commands.deleteFile(id);
+    setFiles((list) => list?.filter((f) => f.attachment.id !== id) ?? null);
+    useApp.getState().dropFromMessages({ attachmentId: id });
+    useApp.getState().setNotice(`Deleted ${name}`);
+  }
+
   const totalSize = shown.reduce((sum, f) => sum + f.attachment.size, 0);
 
   return (
@@ -165,8 +196,10 @@ export function FilesPage() {
       ) : (
         files && (
           <div className={cn("mx-auto px-5 py-5", layout === "cards" ? "max-w-5xl" : "max-w-3xl")}>
-            <div className="mb-2 flex items-center gap-2">
-              <SearchField value={query} onChange={setQuery} label="Search files" />
+            <div ref={pages.top} className="mb-2 flex flex-wrap items-center gap-2">
+              <div className="flex min-w-48 flex-1">
+                <SearchField value={query} onChange={setQuery} label="Search files" />
+              </div>
               <Select
                 aria-label="Type"
                 className="w-36"
@@ -193,6 +226,7 @@ export function FilesPage() {
                   </option>
                 ))}
               </Select>
+              <DateRangeFilter label="Date sent" range={range} onChange={setRange} />
               <LayoutToggle layout={layout} onChange={setLayout} />
             </div>
             <p className="mb-3 text-[12px] text-muted-foreground" aria-live="polite">
@@ -209,6 +243,7 @@ export function FilesPage() {
                     setQuery("");
                     setKind("all");
                     setRoomId("all");
+                    setRange(ANY_TIME);
                   }}
                 >
                   Clear filters
@@ -223,20 +258,36 @@ export function FilesPage() {
                     : "divide-y divide-border rounded-xl border border-border"
                 }
               >
-                {shown.map((file) => {
+                {pages.items.map((file) => {
                   const Item = layout === "cards" ? FileCard : FileRow;
-                  return <Item key={file.attachment.id} file={file} place={placeOf(file.roomId)} />;
+                  return (
+                    <Item
+                      key={file.attachment.id}
+                      file={file}
+                      place={placeOf(file.roomId)}
+                      onDelete={() => setDeleting(file)}
+                    />
+                  );
                 })}
               </ul>
             )}
+            <Pagination pages={pages} label="Pages of files" />
           </div>
         )
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete ${deleting.attachment.name}?`}
+          description="Goni's copy is deleted from this Mac and comes off its message, which stays. The file it was attached from is not touched. This cannot be undone."
+          onConfirm={() => remove(deleting)}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </Page>
   );
 }
 
-type ItemProps = { file: SentFile; place: string };
+type ItemProps = { file: SentFile; place: string; onDelete: () => void };
 
 /** True once the element has come near the screen, so thumbnails load as you scroll. */
 function useSeen(ref: RefObject<HTMLElement | null>): boolean {
@@ -275,7 +326,7 @@ function open(file: SentFile) {
   commands.openAttachment(file.attachment.id).catch(reportError);
 }
 
-function FileActions({ file }: { file: SentFile }) {
+function FileActions({ file, onDelete }: { file: SentFile; onDelete: () => void }) {
   const name = file.attachment.name;
   return (
     <>
@@ -297,6 +348,16 @@ function FileActions({ file }: { file: SentFile }) {
       >
         <MessageSquareText />
         <span className="sr-only">Go to the message with {name}</span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        title="Delete"
+        className="hover:text-destructive"
+        onClick={onDelete}
+      >
+        <Trash2 />
+        <span className="sr-only">Delete {name}</span>
       </Button>
     </>
   );
@@ -330,7 +391,7 @@ function Missing({ file }: { file: SentFile }) {
   return <span className="text-destructive"> · No longer on this Mac</span>;
 }
 
-function FileRow({ file, place }: ItemProps) {
+function FileRow({ file, place, onDelete }: ItemProps) {
   const ref = useRef<HTMLLIElement>(null);
   const preview = usePreview(file.attachment, useSeen(ref) && file.onDisk);
   return (
@@ -355,13 +416,13 @@ function FileRow({ file, place }: ItemProps) {
         </span>
       </OpenButton>
       <div className="flex shrink-0 items-center">
-        <FileActions file={file} />
+        <FileActions file={file} onDelete={onDelete} />
       </div>
     </li>
   );
 }
 
-function FileCard({ file, place }: ItemProps) {
+function FileCard({ file, place, onDelete }: ItemProps) {
   const ref = useRef<HTMLLIElement>(null);
   const preview = usePreview(file.attachment, useSeen(ref) && file.onDisk);
   const ext = extension(file.attachment.name);
@@ -405,7 +466,7 @@ function FileCard({ file, place }: ItemProps) {
         </div>
       </div>
       <div className="flex justify-end border-t border-border px-1 py-0.5">
-        <FileActions file={file} />
+        <FileActions file={file} onDelete={onDelete} />
       </div>
     </li>
   );

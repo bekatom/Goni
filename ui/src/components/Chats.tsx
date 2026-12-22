@@ -7,6 +7,7 @@ import { Messages } from "@/components/MessageList";
 import { ResizeHandle, useStoredWidth } from "@/components/ResizeHandle";
 import { StatusDot } from "@/components/StatusDot";
 import { TemporaryMessages } from "@/components/TemporaryChat";
+import { ThreadUnread } from "@/components/UnreadBadge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -115,6 +116,7 @@ export function ChatList({
         >
           <span className="truncate">{chat.title}</span>
           <ChatDot chatId={chat.id} />
+          <ThreadUnread threadId={chat.id} />
         </button>
         <ChatMenu
           chat={chat}

@@ -3,7 +3,7 @@
 
 use goni_core::{
     ActivityFilter, ActivityItem, AgentActivity, Author, Chat, Message, MessageStatus, PermissionRequest, Room,
-    SearchHit, Settings,
+    SearchHit, Settings, UnreadMessage,
 };
 use goni_store::{RoomInput, Store};
 use tauri::{AppHandle, State};
@@ -94,6 +94,7 @@ pub async fn archive_room(
 #[specta::specta]
 pub async fn delete_room(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
     runner::cancel_room(&app, &id).await;
+    crate::apps::withdraw(&app, |_, conv| conv.room_id == id);
     with_store(&state.store, move |s| s.delete_room(&id)).await
 }
 
@@ -106,6 +107,20 @@ pub async fn list_messages(
     limit: u32,
 ) -> Result<Vec<Message>, CommandError> {
     with_store(&state.store, move |s| s.list_messages(&room_id, before.as_deref(), limit)).await
+}
+
+/// The agent messages I haven't seen, for the sidebar's counts.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_unread(state: State<'_, AppState>) -> Result<Vec<UnreadMessage>, CommandError> {
+    with_store(&state.store, Store::list_unread).await
+}
+
+/// Marks messages as seen.
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_read(state: State<'_, AppState>, message_ids: Vec<String>) -> Result<(), CommandError> {
+    with_store(&state.store, move |s| s.mark_read(&message_ids)).await
 }
 
 /// A thread: the message that started it, then its replies.
@@ -335,7 +350,9 @@ pub async fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<ActiveRu
 #[tauri::command]
 #[specta::specta]
 pub async fn list_permissions(state: State<'_, AppState>) -> Result<Vec<PermissionRequest>, CommandError> {
-    Ok(state.runs.permissions())
+    let mut waiting = state.runs.permissions();
+    waiting.extend(state.apps.waiting());
+    Ok(waiting)
 }
 
 /// Answers a permission card: an option id, or `None` to decline.

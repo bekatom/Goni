@@ -16,6 +16,7 @@ export type View =
   | "files"
   | "artifacts"
   | "memory"
+  | "connectors"
   | "accounts"
   | "settings";
 
@@ -106,6 +107,8 @@ type AppState = {
   openMessage: (roomId: string, messageId: string, threadId?: string | null) => Promise<void>;
   /** Removes a message (from `message-deleted` events). */
   removeMessage: (roomId: string, messageId: string, threadId?: string | null) => void;
+  /** Takes a deleted file or artifact off the messages that are loaded. */
+  dropFromMessages: (what: { attachmentId: string } | { artifactId: string }) => void;
   retryMessage: (messageId: string) => Promise<void>;
   /** Deletes a message (and a thread it started); throws why it could not. */
   deleteMessage: (message: Message) => Promise<void>;
@@ -445,6 +448,26 @@ export const useApp = create<AppState>()((set, get) => ({
       if ((await get().loadOlder(roomId)) === 0) break;
     }
     set({ focus: { roomId, messageId, at: Date.now() } });
+  },
+
+  dropFromMessages(what) {
+    const drop = (m: Message): Message => {
+      if ("attachmentId" in what) {
+        return m.attachments.some((a) => a.id === what.attachmentId)
+          ? { ...m, attachments: m.attachments.filter((a) => a.id !== what.attachmentId) }
+          : m;
+      }
+      return m.artifacts.some((a) => a.id === what.artifactId)
+        ? { ...m, artifacts: m.artifacts.filter((a) => a.id !== what.artifactId) }
+        : m;
+    };
+    const all = (lists: Record<string, Message[]>) =>
+      Object.fromEntries(Object.entries(lists).map(([id, list]) => [id, list.map(drop)]));
+    set((s) => ({
+      messages: all(s.messages),
+      threads: all(s.threads),
+      threadRoot: s.threadRoot ? drop(s.threadRoot) : null,
+    }));
   },
 
   removeMessage(roomId, messageId, threadId = null) {

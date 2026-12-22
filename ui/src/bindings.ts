@@ -55,6 +55,11 @@ export const commands = {
 	revealAttachment: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_attachment", { id }, options),
 	/**  Every file I sent in a room or a direct message, newest first. */
 	listFiles: (options?: InvokeOptions) => __TAURI_INVOKE<SentFile_Serialize[]>("list_files", undefined, options),
+	/**
+	 *  Deletes a file that was sent: Goni's copy goes and it comes off its message, which stays. The
+	 *  file it was attached from is not touched.
+	 */
+	deleteFile: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_file", { id }, options),
 	/**  Opens a link from a message in the default browser (or mail app for mailto: links). */
 	openMessageLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_message_link", { url }, options),
 	/**  A thread: the message that started it, then its replies. */
@@ -69,7 +74,7 @@ export const commands = {
 	/**  Agents working right now. */
 	listActiveRuns: (options?: InvokeOptions) => __TAURI_INVOKE<ActiveRun_Serialize[]>("list_active_runs", undefined, options),
 	/**  Permission cards waiting for an answer. */
-	listPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequest[]>("list_permissions", undefined, options),
+	listPermissions: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionRequest_Serialize[]>("list_permissions", undefined, options),
 	/**  Answers a permission card: an option id, or `None` to decline. */
 	respondPermission: (permissionId: string, optionId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("respond_permission", { permissionId, optionId }, options),
 	/**  Asks the agent writing this message to stop. */
@@ -106,6 +111,10 @@ export const commands = {
 	accountLimits: (options?: InvokeOptions) => __TAURI_INVOKE<AccountLimit_Serialize[]>("account_limits", undefined, options),
 	/**  What one reply used, if Goni recorded it. */
 	getRunUsage: (messageId: string, options?: InvokeOptions) => __TAURI_INVOKE<RunUsage_Serialize | null>("get_run_usage", { messageId }, options),
+	/**  The agent messages I haven't seen, for the sidebar's counts. */
+	listUnread: (options?: InvokeOptions) => __TAURI_INVOKE<UnreadMessage_Serialize[]>("list_unread", undefined, options),
+	/**  Marks messages as seen. */
+	markRead: (messageIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_read", { messageIds }, options),
 	/**
 	 *  The briefing: what happened from `since` until before `until`, and what needs me
 	 *  (milliseconds, as numbers).
@@ -156,6 +165,21 @@ export const commands = {
 	updateAgent: (id: string, agent: AgentForm_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Agent_Serialize>("update_agent", { id, agent }, options),
 	/**  Deletes an agent and stops it. Its messages stay in their rooms; its DM room goes with it. */
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
+	listConnectors: (options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize[]>("list_connectors", undefined, options),
+	/**  The vaults Obsidian knows. */
+	listVaults: (options?: InvokeOptions) => __TAURI_INVOKE<VaultChoice[]>("list_vaults", undefined, options),
+	/**  Opens the page where I register Goni with Google or Slack. */
+	openConnectorPage: (which: App, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_connector_page", { which }, options),
+	/**
+	 *  Signs in to Gmail, Calendar or Slack in my browser; answers when I am done there. A blank
+	 *  Google secret means the one saved with the same client ID. The secret is not kept anywhere
+	 *  but the Keychain.
+	 */
+	connectApp: (which: App, clientId: string, clientSecret: string, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("connect_app", { which, clientId, clientSecret }, options),
+	cancelConnect: (which: App, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_connect", { which }, options),
+	connectObsidian: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("connect_obsidian", { path }, options),
+	/**  Forgets the sign-in (or the vault). Agents keep their settings for when I connect it again. */
+	disconnectApp: (which: App, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("disconnect_app", { which }, options),
 	/**  Memories and suggestions, best matches first when `query` is given. */
 	listMemories: (query: string | null, status: MemoryStatus | null, options?: InvokeOptions) => __TAURI_INVOKE<Memory_Serialize[]>("list_memories", { query, status }, options),
 	/**  A memory I write myself: approved at once. */
@@ -200,6 +224,8 @@ export const commands = {
 	restoreArtifactVersion: (id: string, version: number, baseVersion: number, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("restore_artifact_version", { id, version, baseVersion }, options),
 	duplicateArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("duplicate_artifact", { id }, options),
 	archiveArtifact: (id: string, archived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Artifact_Serialize>("archive_artifact", { id, archived }, options),
+	/**  Deletes an artifact and all its versions for good. */
+	deleteArtifact: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_artifact", { id }, options),
 	/**
 	 *  Saves a download (an artifact's file, or a diagram as SVG or PNG; sent as base64) in Downloads
 	 *  under a new name, never over a file that is there, shows it in Finder, and returns its path.
@@ -210,14 +236,16 @@ export const commands = {
 /** Events */
 export const events = {
 	accountLimitChanged: makeEvent<AccountLimitChanged, AccountLimitChanged>("account-limit-changed"),
+	appActionDone: makeEvent<AppActionDone_Serialize, AppActionDone_Deserialize>("app-action-done"),
 	artifactChanged: makeEvent<ArtifactChanged_Serialize, ArtifactChanged_Deserialize>("artifact-changed"),
+	connectorsChanged: makeEvent<ConnectorsChanged, ConnectorsChanged>("connectors-changed"),
 	installProgress: makeEvent<InstallProgress_Serialize, InstallProgress_Deserialize>("install-progress"),
 	loginProgress: makeEvent<LoginProgress_Serialize, LoginProgress_Deserialize>("login-progress"),
 	memoryChanged: makeEvent<MemoryChanged, MemoryChanged>("memory-changed"),
 	messageChanged: makeEvent<MessageChanged_Serialize, MessageChanged_Deserialize>("message-changed"),
 	messageDeleted: makeEvent<MessageDeleted_Serialize, MessageDeleted_Deserialize>("message-deleted"),
 	permissionClosed: makeEvent<PermissionClosed, PermissionClosed>("permission-closed"),
-	permissionRequested: makeEvent<PermissionRequested, PermissionRequested>("permission-requested"),
+	permissionRequested: makeEvent<PermissionRequested_Serialize, PermissionRequested_Deserialize>("permission-requested"),
 	roomChanged: makeEvent<RoomChanged_Serialize, RoomChanged_Deserialize>("room-changed"),
 	runsChanged: makeEvent<RunsChanged_Serialize, RunsChanged_Deserialize>("runs-changed"),
 	schedulesChanged: makeEvent<SchedulesChanged, SchedulesChanged>("schedules-changed"),
@@ -506,10 +534,10 @@ export type AgentForm_Serialize = {
 	threaded: boolean,
 };
 
-/**  What an agent may use. Everything is on for a new agent. */
+/**  What an agent may use. Everything but the connected apps is on for a new agent. */
 export type AgentTools = AgentTools_Serialize | AgentTools_Deserialize;
 
-/**  What an agent may use. Everything is on for a new agent. */
+/**  What an agent may use. Everything but the connected apps is on for a new agent. */
 export type AgentTools_Deserialize = {
 	/**  Create, edit and delete files in its working folder. */
 	editFiles?: boolean,
@@ -523,9 +551,11 @@ export type AgentTools_Deserialize = {
 	memory?: boolean,
 	/**  Create and update artifacts (documents, code, websites, diagrams) in the room. */
 	artifacts?: boolean,
+	/**  The connected apps it may use. */
+	apps?: AppAccess_Deserialize,
 };
 
-/**  What an agent may use. Everything is on for a new agent. */
+/**  What an agent may use. Everything but the connected apps is on for a new agent. */
 export type AgentTools_Serialize = {
 	/**  Create, edit and delete files in its working folder. */
 	editFiles: boolean,
@@ -539,6 +569,8 @@ export type AgentTools_Serialize = {
 	memory: boolean,
 	/**  Create and update artifacts (documents, code, websites, diagrams) in the room. */
 	artifacts: boolean,
+	/**  The connected apps it may use. */
+	apps: AppAccess_Serialize,
 };
 
 /**  An AI member of rooms, bound to one account. */
@@ -604,6 +636,49 @@ export type Agent_Serialize = {
 	threaded: boolean,
 	createdAt: number,
 };
+
+export type App = "gmail" | "calendar" | "obsidian" | "slack";
+
+/**  An agent's access to each app. A new agent has none. */
+export type AppAccess = AppAccess_Serialize | AppAccess_Deserialize;
+
+/**  An agent's access to each app. A new agent has none. */
+export type AppAccess_Deserialize = {
+	gmail?: AppLevel,
+	calendar?: AppLevel,
+	obsidian?: AppLevel,
+	slack?: AppLevel,
+};
+
+/**  An agent's access to each app. A new agent has none. */
+export type AppAccess_Serialize = {
+	gmail: AppLevel,
+	calendar: AppLevel,
+	obsidian: AppLevel,
+	slack: AppLevel,
+};
+
+/**  A change in a connected app finished after the reply that asked for it had ended. */
+export type AppActionDone = AppActionDone_Serialize | AppActionDone_Deserialize;
+
+/**  A change in a connected app finished after the reply that asked for it had ended. */
+export type AppActionDone_Deserialize = {
+	title: string,
+	/**  What went wrong, if it did. */
+	error?: string | null,
+};
+
+/**  A change in a connected app finished after the reply that asked for it had ended. */
+export type AppActionDone_Serialize = {
+	title: string,
+	/**  What went wrong, if it did. */
+	error: string | null,
+};
+
+/**  How much of an app an agent may use. Changes always wait for my approval. */
+export type AppLevel = "off" | "read" | 
+/**  Read, and make changes I approve one by one. */
+"write";
 
 /**  An artifact as it is now, without its content (see [`ArtifactContent`]). */
 export type Artifact = Artifact_Serialize | Artifact_Deserialize;
@@ -949,6 +1024,36 @@ export type CommandError = {
 	message: string,
 };
 
+/**  An app as the Connectors page shows it. Never carries a key or token. */
+export type Connector = Connector_Serialize | Connector_Deserialize;
+
+/**  An app as the Connectors page shows it. Never carries a key or token. */
+export type Connector_Deserialize = {
+	app: App,
+	connected: boolean,
+	/**  Whose it is: an email address, a workspace, a vault's folder. */
+	label?: string | null,
+	/**  The sign-in stopped working: connect again. */
+	needsSignIn: boolean,
+	/**  The client ID saved for it (not a secret), to connect again without typing it. */
+	clientId?: string | null,
+};
+
+/**  An app as the Connectors page shows it. Never carries a key or token. */
+export type Connector_Serialize = {
+	app: App,
+	connected: boolean,
+	/**  Whose it is: an email address, a workspace, a vault's folder. */
+	label: string | null,
+	/**  The sign-in stopped working: connect again. */
+	needsSignIn: boolean,
+	/**  The client ID saved for it (not a secret), to connect again without typing it. */
+	clientId: string | null,
+};
+
+/**  A connected app was connected, disconnected or needs me to sign in again. */
+export type ConnectorsChanged = null;
+
 /**  The fix a failed reply's card offers. */
 export type ErrorAction = 
 /**  The agent's account is signed out. */
@@ -1253,6 +1358,12 @@ export type PermissionClosed = {
 	id: string,
 };
 
+/**  One line of what an action would do, shown as plain text. */
+export type PermissionDetail = {
+	label: string,
+	value: string,
+};
+
 export type PermissionOption = {
 	id: string,
 	name: string,
@@ -1264,15 +1375,47 @@ export type PermissionOption = {
  *  An agent asks before doing something (run a command, edit a file). Shown as a card under
  *  the agent's message until I pick an option or the run ends.
  */
-export type PermissionRequest = {
+export type PermissionRequest = PermissionRequest_Serialize | PermissionRequest_Deserialize;
+
+/**
+ *  An agent asks before doing something (run a command, edit a file). Shown as a card under
+ *  the agent's message until I pick an option or the run ends.
+ */
+export type PermissionRequest_Deserialize = {
 	id: string,
 	messageId: string,
 	roomId: string,
+	/**  Who asks. A change in a connected app can still wait after the agent's reply ended. */
+	agentId?: string | null,
+	threadId?: string | null,
 	title: string,
+	/**  What exactly would be done, for an action in a connected app: label and value pairs. */
+	details: PermissionDetail[],
 	options: PermissionOption[],
 };
 
-export type PermissionRequested = PermissionRequest;
+/**
+ *  An agent asks before doing something (run a command, edit a file). Shown as a card under
+ *  the agent's message until I pick an option or the run ends.
+ */
+export type PermissionRequest_Serialize = {
+	id: string,
+	messageId: string,
+	roomId: string,
+	/**  Who asks. A change in a connected app can still wait after the agent's reply ended. */
+	agentId: string | null,
+	threadId: string | null,
+	title: string,
+	/**  What exactly would be done, for an action in a connected app: label and value pairs. */
+	details: PermissionDetail[],
+	options: PermissionOption[],
+};
+
+export type PermissionRequested = PermissionRequested_Serialize | PermissionRequested_Deserialize;
+
+export type PermissionRequested_Deserialize = PermissionRequest_Deserialize;
+
+export type PermissionRequested_Serialize = PermissionRequest_Serialize;
 
 /**  Which provider an account uses: a subscription (Claude, ChatGPT, Grok) or an API key (Gemini). */
 export type Provider = 
@@ -1614,6 +1757,25 @@ export type ToolStep = {
 	status: StepStatus,
 };
 
+/**  A finished agent message I haven't seen yet. */
+export type UnreadMessage = UnreadMessage_Serialize | UnreadMessage_Deserialize;
+
+/**  A finished agent message I haven't seen yet. */
+export type UnreadMessage_Deserialize = {
+	messageId: string,
+	roomId: string,
+	/**  Set when it is a reply in a thread or chat. */
+	threadId?: string | null,
+};
+
+/**  A finished agent message I haven't seen yet. */
+export type UnreadMessage_Serialize = {
+	messageId: string,
+	roomId: string,
+	/**  Set when it is a reply in a thread or chat. */
+	threadId: string | null,
+};
+
 /**  A reply's usage or an account's usage limits were recorded. */
 export type UsageChanged = null;
 
@@ -1667,6 +1829,12 @@ export type UsageTotals_Serialize = {
 	/**  Estimated charge of the replies that have one (Gemini's), in USD; `None` when none has. */
 	chargeUsd: number | null,
 	durationMs: number,
+};
+
+/**  An Obsidian vault on this computer. */
+export type VaultChoice = {
+	name: string,
+	path: string,
 };
 
 /**  When a job runs, in my local time. */
