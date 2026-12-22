@@ -5321,7 +5321,7 @@ describe("connectors", () => {
     expect((await within(card).findAllByText("Not connected")).length).toBeGreaterThan(0);
   });
 
-  it("signs in to Google with my own client, and Slack without a secret", async () => {
+  it("signs in to Google with one click after saying what Goni can do, and to Slack with my app's ID", async () => {
     const db = mockBackend();
     const user = userEvent.setup();
     render(<App />);
@@ -5329,30 +5329,37 @@ describe("connectors", () => {
     const gmail = await screen.findByRole("listitem", { name: "Gmail" });
     await user.click(within(gmail).getByRole("button", { name: "Connect" }));
     let dialog = await screen.findByRole("dialog", { name: "Connect Gmail" });
-    await user.type(within(dialog).getByLabelText("Client ID"), "1-a.apps.googleusercontent.com");
-    const secret = within(dialog).getByLabelText("Client secret") as HTMLInputElement;
-    expect(secret.type).toBe("password");
-    await user.type(secret, "test-secret");
-    await user.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(dialog.textContent).toContain("when you press Send");
+    expect(dialog.textContent).toContain("goes to its AI provider");
+    expect(db.calls.some((c) => c.cmd === "connect_app")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Sign in with Google" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(db.calls.find((c) => c.cmd === "connect_app")?.args).toEqual({
-      which: "gmail",
-      clientId: "1-a.apps.googleusercontent.com",
-      clientSecret: "test-secret",
-    });
-    // Calendar offers the same client.
-    const calendar = screen.getByRole("listitem", { name: "Google Calendar" });
-    await user.click(within(calendar).getByRole("button", { name: "Connect" }));
-    dialog = await screen.findByRole("dialog", { name: "Connect Google Calendar" });
-    expect((within(dialog).getByLabelText("Client ID") as HTMLInputElement).value).toBe(
-      "1-a.apps.googleusercontent.com",
+    expect(db.calls.find((c) => c.cmd === "connect_app")?.args).toEqual({ which: "gmail", clientId: null });
+
+    await user.click(
+      within(screen.getByRole("listitem", { name: "Google Calendar" })).getByRole("button", {
+        name: "Connect",
+      }),
     );
+    dialog = await screen.findByRole("dialog", { name: "Connect Google Calendar" });
+    expect(dialog.textContent).toContain("can't create, change or delete events");
     await user.keyboard("{Escape}");
+
     await user.click(
       within(screen.getByRole("listitem", { name: "Slack" })).getByRole("button", { name: "Connect" }),
     );
     dialog = await screen.findByRole("dialog", { name: "Connect Slack" });
-    expect(within(dialog).queryByLabelText("Client secret")).toBeNull();
+    const signIn = within(dialog).getByRole("button", { name: "Sign in" }) as HTMLButtonElement;
+    expect(signIn.disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText("Client ID"), " 123.456 ");
+    await user.click(signIn);
+    await waitFor(() =>
+      expect(db.calls.filter((c) => c.cmd === "connect_app").at(-1)?.args).toEqual({
+        which: "slack",
+        clientId: "123.456",
+      }),
+    );
   });
 
   it("offers only the apps Rust lists", async () => {
@@ -5381,6 +5388,12 @@ describe("connectors", () => {
     const dialog = await screen.findByRole("dialog");
     const gmail = within(dialog).getByLabelText(/^Gmail/) as HTMLSelectElement;
     expect(gmail.value).toBe("off");
+    // Goni only reads the calendar.
+    const options = (label: RegExp) => [
+      ...(within(dialog).getByLabelText(label) as HTMLSelectElement).options,
+    ];
+    expect(options(/^Google Calendar/).map((o) => o.value)).toEqual(["off", "read"]);
+    expect(options(/^Gmail/).map((o) => o.value)).toEqual(["off", "read", "write"]);
     expect(within(dialog).queryByRole("note")).toBeNull();
     await user.selectOptions(gmail, "read");
     expect(within(dialog).getByRole("note").textContent).toContain("the web and the terminal");

@@ -372,8 +372,8 @@ the replies; nothing is billed per token.
 2. [x] Tried in the real app with a scripted agent and a scratch vault (17 Dec 2026): allow, deny, stop, allow after
    the reply ended, read only, off, a path outside the vault. Real Claude, ChatGPT, Gemini and Grok agents each
    called a pretend Slack and waited through a 45-second approval.
-3. [x] Gmail and Google Calendar hidden until the milestone below is done (`App::OFFERED` in
-   `crates/core/src/apps.rs`): nobody should have to make their own Google client.
+3. [x] Gmail and Google Calendar hidden until the milestone below is done: nobody should have to make their own
+   Google client.
    Obsidian and Slack connected in the app (17 Dec 2026).
 4. [ ] With real notes and a real workspace: read something and make one approved change in Obsidian and in Slack.
 5. [ ] Gemini keys: move them from the `security` program to the same Keychain API.
@@ -383,21 +383,27 @@ the replies; nothing is billed per token.
 Goal: click Connect Gmail, sign in with Google, done. No client ID to copy, as in Grok. One Google app,
 registered for Goni, serves everyone; mail still goes straight from Google to the person's Mac.
 
-1. [ ] **Create the Google app** (me, in Google Cloud): a project with the Gmail and Calendar APIs and their MCP
-   servers on, the consent screen (name, icon, contact email), and a *Desktop app* client.
-2. [ ] Give the client to Goni when it is built, from the environment, never in the repo. Google doesn't
-   treat a desktop client's secret as confidential, but it stays out of git anyway.
-3. [ ] One-click sign-in in Goni; the client ID form moves under "Advanced" for people who want their own.
-4. [ ] Show Gmail and Calendar again: add them to `App::OFFERED`, the tool descriptions in
-   `crates/mcp/src/server.rs`, the README and the guide.
-5. [ ] Try it with a real account: read and change something in each, Google's own approval question, renewing
-   the sign-in after an hour, Disconnect.
-6. [ ] Small release. Testing: 100 people added by hand, who sign in again every 7 days. Or published without
-   review: 100 people in total for the life of the project, with an "unverified app" warning.
-7. [ ] Google's review, to go past 100 people: a website on my own domain with a privacy policy; it can take
-   months. Reading mail is a restricted permission, so ask Google whether the yearly security assessment (CASA)
-   applies to an app with no server, and whether sending mail to the person's AI provider is allowed.
-8. [ ] Watch the shared limit: 5,000 requests a day per app, and a mail search counts as 10 (about 500 searches a
+Decided 22 Dec 2026: straight to the public client, no Personal mode first, since a Personal client can never be
+made public. Gmail reads, drafts, labels and trashes, and sends only when I press Send. Calendar is read only.
+
+1. [x] **Create the Google project** (me): steps in `google-client/README.md`. Audience External, in Testing, a
+   *Desktop app* client for an AI-powered agent, saved as `google-client/google.json`.
+2. [x] The client is built in from that file (`crates/core/build.rs`), which git ignores. Without it, or with
+   `GONI_WITHOUT_GOOGLE=1`, Gmail and Calendar stay hidden.
+3. [x] One-click sign-in. The dialog first says what Goni can do and that what an agent reads goes to its AI
+   provider: Google's user data policy wants that right before its consent page.
+4. [x] A fixed list of Google's tools (`remote.rs`): a tool Google adds later stays off, and none sends. Goni's own
+   `send_draft` reads the draft from Gmail, shows all of it (both versions if they differ, link addresses,
+   attachments) and sends it after Send, unless it changed meanwhile.
+5. [ ] With my account: search, read, draft, reply, label, trash, send one to myself, calendar, renewing after an
+   hour, Disconnect. See whether Google's own approval question comes on top of Goni's card too often.
+6. [ ] A few friends as test users: at most 100, added by hand, who sign in again every 7 days.
+7. [ ] Google's review, to open it to everyone: a website on my own domain with a privacy policy; it can take
+   months, so start as soon as 5 works. Reading mail is a restricted permission: ask Google whether the yearly
+   security assessment applies to an app with no server, and whether the person's AI provider counts as one.
+   Calendar's permissions are lighter, so it could open first.
+8. [ ] Until then, build public releases with `GONI_WITHOUT_GOOGLE=1`.
+9. [ ] Watch the shared limit: 5,000 requests a day per app, and a mail search counts as 10 (about 500 searches a
    day for everyone). The bigger tier is paid from April 2027.
 
 The same for Slack, later: its MCP server takes only internal or Marketplace apps, so one click for everyone

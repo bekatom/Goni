@@ -556,7 +556,7 @@ function AppsField({ tools, onChange }: { tools: AgentTools; onChange: (tools: A
               >
                 <option value="off">Off</option>
                 <option value="read">Read</option>
-                <option value="write">Read and make changes</option>
+                {app !== "calendar" && <option value="write">Read and make changes</option>}
               </Select>
             </div>
           );

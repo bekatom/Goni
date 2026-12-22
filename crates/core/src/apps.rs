@@ -4,6 +4,12 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// The ID and secret of the Google client this build has. Google doesn't treat a desktop app's
+/// secret as confidential, since everyone who has the app has it.
+pub fn google_client() -> Option<(&'static str, &'static str)> {
+    Some((option_env!("GONI_GOOGLE_CLIENT_ID")?, option_env!("GONI_GOOGLE_CLIENT_SECRET")?))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum App {
@@ -16,12 +22,23 @@ pub enum App {
 impl App {
     pub const ALL: [App; 4] = [App::Gmail, App::Calendar, App::Obsidian, App::Slack];
 
-    /// The apps Goni offers now. Gmail and Calendar are built but wait for a Google app registered
-    /// for Goni, so nobody has to make their own (PLAN.md, "Google app for Goni"): add them here then.
-    pub const OFFERED: [App; 2] = [App::Obsidian, App::Slack];
+    /// The apps this build of Goni offers. Gmail and Calendar need Goni's Google client
+    /// (`google-client/README.md`).
+    pub fn all_offered() -> impl Iterator<Item = App> {
+        App::ALL.into_iter().filter(|app| app.offered())
+    }
 
     pub fn offered(self) -> bool {
-        App::OFFERED.contains(&self)
+        !self.is_google() || google_client().is_some()
+    }
+
+    pub fn is_google(self) -> bool {
+        matches!(self, App::Gmail | App::Calendar)
+    }
+
+    /// The most an agent can be given: Goni asks Google only to read the calendar.
+    pub fn most(self) -> AppLevel {
+        if self == App::Calendar { AppLevel::Read } else { AppLevel::Write }
     }
 
     /// Its id in the database and in agents' tool calls.
@@ -72,17 +89,18 @@ pub struct AppAccess {
 
 impl AppAccess {
     pub fn level(&self, app: App) -> AppLevel {
-        match app {
+        let given = match app {
             App::Gmail => self.gmail,
             App::Calendar => self.calendar,
             App::Obsidian => self.obsidian,
             App::Slack => self.slack,
-        }
+        };
+        given.min(app.most())
     }
 
     /// The apps that are not off.
     pub fn allowed(&self) -> impl Iterator<Item = (App, AppLevel)> + '_ {
-        App::OFFERED.into_iter().map(|app| (app, self.level(app))).filter(|(_, level)| *level != AppLevel::Off)
+        App::all_offered().map(|app| (app, self.level(app))).filter(|(_, level)| *level != AppLevel::Off)
     }
 
     pub fn any(&self) -> bool {
@@ -114,6 +132,20 @@ mod tests {
         assert_eq!(access.allowed().collect::<Vec<_>>(), [(App::Slack, AppLevel::Read)]);
         assert!(access.any() && !AppAccess::default().any());
         assert!(AppLevel::Write > AppLevel::Read && AppLevel::Read > AppLevel::Off);
+    }
+
+    #[test]
+    fn the_calendar_is_never_more_than_read() {
+        let access: AppAccess = serde_json::from_str(r#"{"calendar":"write","gmail":"write"}"#).unwrap();
+        assert_eq!((access.level(App::Calendar), access.level(App::Gmail)), (AppLevel::Read, AppLevel::Write));
+        assert_eq!(AppAccess::default().level(App::Calendar), AppLevel::Off);
+    }
+
+    #[test]
+    fn google_apps_need_the_client() {
+        let google = google_client().is_some();
+        assert_eq!((App::Gmail.offered(), App::Calendar.offered()), (google, google));
+        assert!(App::Slack.offered() && App::Obsidian.offered());
     }
 
     #[test]

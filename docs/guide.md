@@ -167,6 +167,15 @@ same connections.
   its client ID. Then sign in in your browser. A workspace admin may have to approve it. Slack ends a sign-in
   that isn't used for 30 days.
 
+**Gmail and Google Calendar** are being tested and are not in the released app yet. They show up when Goni is
+built with a Google client ([how](../google-client/README.md)). Click Connect and sign in with Google.
+
+- **Gmail:** agents can search and read email, write drafts, add labels and move email to the trash. To send a
+  draft, Goni shows it to you as Gmail has it: who it goes to, the whole text, where its links go and what is
+  attached. It is sent only when you press **Send**, and not if the draft changed in the meantime. Goni can't
+  delete email for good.
+- **Google Calendar:** agents can see events and free time, and can't change anything.
+
 **Choosing agents.** Every app is off for every agent. In an agent's settings, under Connected apps, set each
 one to Off, Read, or Read and make changes. An agent with an app and also the web or the terminal gets a
 warning: text hidden in an email or message could trick it into sending your data out.

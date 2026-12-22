@@ -6,8 +6,12 @@ import { useApp } from "@/state/app";
 
 /** Every app Goni knows. Rust decides which are offered: use `useOfferedApps` to list them. */
 export const APPS: { app: App; name: string; hint: string }[] = [
-  { app: "gmail", name: "Gmail", hint: "Search and read email, write drafts, send and label." },
-  { app: "calendar", name: "Google Calendar", hint: "See events and free time, create and change events." },
+  {
+    app: "gmail",
+    name: "Gmail",
+    hint: "Search and read email, write drafts, label and trash. Sends only when you press Send.",
+  },
+  { app: "calendar", name: "Google Calendar", hint: "See your events and free time. Read only." },
   { app: "obsidian", name: "Obsidian", hint: "Search and read a vault's notes, write and add to them." },
   { app: "slack", name: "Slack", hint: "Search and read channels and messages, post as you." },
 ];
@@ -18,7 +22,7 @@ type ConnectorsState = {
   signingIn: Partial<Record<App, boolean>>;
   load: () => Promise<void>;
   /** Signs in through the browser; answers the error, or null once connected. */
-  connect: (app: App, clientId: string, clientSecret: string) => Promise<string | null>;
+  connect: (app: App, clientId: string | null) => Promise<string | null>;
   cancel: (app: App) => Promise<void>;
   connectVault: (path: string) => Promise<string | null>;
   disconnect: (app: App) => Promise<void>;
@@ -42,9 +46,9 @@ export const useConnectors = create<ConnectorsState>()((set, get) => ({
     const error = await attempt(async () => set({ items: await commands.listConnectors() }));
     if (error) useApp.getState().setError(error);
   },
-  async connect(app, clientId, clientSecret) {
+  async connect(app, clientId) {
     set((s) => ({ signingIn: { ...s.signingIn, [app]: true } }));
-    const error = await attempt(() => commands.connectApp(app, clientId, clientSecret));
+    const error = await attempt(() => commands.connectApp(app, clientId));
     set((s) => ({ signingIn: { ...s.signingIn, [app]: false } }));
     await get().load();
     return error;

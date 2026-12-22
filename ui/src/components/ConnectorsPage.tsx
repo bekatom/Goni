@@ -57,8 +57,9 @@ export function ConnectorsPage() {
         title={connecting ? `Connect ${nameOf(connecting)}` : ""}
       >
         {connecting === "obsidian" && <VaultForm onDone={() => setConnecting(null)} />}
-        {connecting && connecting !== "obsidian" && (
-          <SignInForm app={connecting} onDone={() => setConnecting(null)} />
+        {connecting === "slack" && <SlackForm onDone={() => setConnecting(null)} />}
+        {(connecting === "gmail" || connecting === "calendar") && (
+          <GoogleForm app={connecting} onDone={() => setConnecting(null)} />
         )}
       </Dialog>
       <Dialog
@@ -228,55 +229,82 @@ function VaultForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** Google and Slack: register Goni once, then sign in through the browser. */
-function SignInForm({ app, onDone }: { app: App; onDone: () => void }) {
-  const items = useConnectors((s) => s.items);
+const GOOGLE_ACCESS = {
+  gmail: {
+    can: "Read your email, write drafts, add labels, and move email to the trash.",
+    limit: "It sends an email only after showing it to you, when you press Send. It can't delete for good.",
+  },
+  calendar: {
+    can: "Read your calendars, events and free time.",
+    limit: "It can't create, change or delete events.",
+  },
+};
+
+/** Google: says what Goni will be able to do, then signs in through the browser. */
+function GoogleForm({ app, onDone }: { app: "gmail" | "calendar"; onDone: () => void }) {
   const waiting = useConnectors((s) => s.signingIn[app] ?? false);
-  const { connect, cancel } = useConnectors.getState();
-  const google = app !== "slack";
-  const sibling: App = app === "gmail" ? "calendar" : "gmail";
-  const saved = items.find((c) => c.app === app)?.clientId;
-  const shared = google ? items.find((c) => c.app === sibling)?.clientId : null;
-  const [clientId, setClientId] = useState(saved ?? shared ?? "");
-  const [secret, setSecret] = useState("");
+  const { connect } = useConnectors.getState();
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
-    const problem = await connect(app, clientId.trim(), secret.trim());
+    const problem = await connect(app, null);
+    if (problem) setError(problem);
+    else onDone();
+  };
+  return (
+    <form onSubmit={(e) => void submit(e)} className="space-y-3">
+      <ul className="list-disc space-y-1.5 pl-4 text-[13px]">
+        <li>
+          <b>Goni can:</b> {GOOGLE_ACCESS[app].can} {GOOGLE_ACCESS[app].limit}
+        </li>
+        <li>
+          <b>Who sees it:</b> only agents you choose. What an agent reads goes to its AI provider, such as
+          Anthropic or OpenAI.
+        </li>
+        <li>
+          <b>Your sign-in</b> stays in this Mac's Keychain. Goni has no server in between.
+        </li>
+      </ul>
+      <p className="text-[12px] text-muted-foreground">
+        On Google's page, tick every permission. Google may first say that it hasn't verified Goni.
+      </p>
+      <FormError error={error} />
+      <SignInButtons app={app} waiting={waiting} label="Sign in with Google" />
+    </form>
+  );
+}
+
+/** Slack: register Goni in the workspace once, then sign in through the browser. */
+function SlackForm({ onDone }: { onDone: () => void }) {
+  const saved = useConnectors((s) => s.items.find((c) => c.app === "slack")?.clientId);
+  const waiting = useConnectors((s) => s.signingIn.slack ?? false);
+  const { connect } = useConnectors.getState();
+  const [clientId, setClientId] = useState(saved ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    const problem = await connect("slack", clientId.trim());
     if (problem) setError(problem);
     else onDone();
   };
   const openPage = () => {
-    commands.openConnectorPage(app).catch((e) => setError(errorMessage(e)));
+    commands.openConnectorPage("slack").catch((e) => setError(errorMessage(e)));
   };
   return (
     <form onSubmit={(e) => void submit(e)} className="space-y-3">
       <ol className="list-decimal space-y-1.5 pl-4 text-[13px]">
-        {google ? (
-          <>
-            <li>
-              Open Google's setup page and follow it to create a <b>Desktop app</b> client for yourself. Gmail
-              and Calendar can share one.
-            </li>
-            <li>Copy its client ID and client secret here.</li>
-            <li>Sign in with Google in your browser and allow what Goni asks for.</li>
-          </>
-        ) : (
-          <>
-            <li>Open Slack's setup page, pick your workspace and create the app: everything is filled in.</li>
-            <li>
-              Copy the <b>Client ID</b> from its Basic Information page. Goni doesn't need the secret.
-            </li>
-            <li>
-              Sign in to Slack in your browser. Your workspace's admin may have to approve the app first.
-            </li>
-          </>
-        )}
+        <li>Open Slack's setup page, pick your workspace and create the app: everything is filled in.</li>
+        <li>
+          Copy the <b>Client ID</b> from its Basic Information page. Goni doesn't need the secret.
+        </li>
+        <li>Sign in to Slack in your browser. Your workspace's admin may have to approve the app first.</li>
       </ol>
       <Button type="button" variant="secondary" size="sm" onClick={openPage}>
-        <ExternalLink /> Open {google ? "Google's" : "Slack's"} setup page
+        <ExternalLink /> Open Slack's setup page
       </Button>
       <div>
         <Label htmlFor="client-id">Client ID</Label>
@@ -284,42 +312,44 @@ function SignInForm({ app, onDone }: { app: App; onDone: () => void }) {
           id="client-id"
           value={clientId}
           onChange={(e) => setClientId(e.target.value)}
-          placeholder={google ? "…apps.googleusercontent.com" : "1234567890.1234567890"}
+          placeholder="1234567890.1234567890"
           autoComplete="off"
           spellCheck={false}
         />
       </div>
-      {google && (
-        <div>
-          <Label htmlFor="client-secret">Client secret</Label>
-          <Input
-            id="client-secret"
-            type="password"
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-            placeholder={(saved ?? shared) ? "Leave empty to use the saved one" : ""}
-            autoComplete="off"
-          />
-          <p className="mt-1 text-[12px] text-muted-foreground">Kept in your Mac's Keychain.</p>
-        </div>
-      )}
       <FormError error={error} />
-      <div className="flex items-center justify-end gap-2">
-        {waiting && (
-          <>
-            <p role="status" className="mr-auto text-[12px] text-muted-foreground">
-              Finish signing in in your browser…
-            </p>
-            <Button type="button" variant="secondary" onClick={() => void cancel(app)}>
-              Cancel
-            </Button>
-          </>
-        )}
-        <Button type="submit" disabled={waiting || !clientId.trim()}>
-          Sign in
-        </Button>
-      </div>
+      <SignInButtons app="slack" waiting={waiting} label="Sign in" disabled={!clientId.trim()} />
     </form>
+  );
+}
+
+function SignInButtons({
+  app,
+  waiting,
+  label,
+  disabled = false,
+}: {
+  app: App;
+  waiting: boolean;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-2">
+      {waiting && (
+        <>
+          <p role="status" className="mr-auto text-[12px] text-muted-foreground">
+            Finish signing in in your browser…
+          </p>
+          <Button type="button" variant="secondary" onClick={() => void useConnectors.getState().cancel(app)}>
+            Cancel
+          </Button>
+        </>
+      )}
+      <Button type="submit" disabled={waiting || disabled}>
+        {label}
+      </Button>
+    </div>
   );
 }
 

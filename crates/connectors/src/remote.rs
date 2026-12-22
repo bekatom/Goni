@@ -255,30 +255,67 @@ fn parse_answer(text: &str) -> Value {
         .unwrap_or_default()
 }
 
-/// Tools agents are not offered: rules that keep forwarding or deleting mail long after the
-/// approval, and uploads that need an agent to send files somewhere itself.
-const LEFT_OUT: &[&str] = &["create_filter", "slack_get_file_upload_url", "slack_complete_file_upload"];
+/// Google's tools agents get, and whether each changes something. A list of what is allowed, so a
+/// tool Google adds later stays off until it is looked at. Left out on purpose: everything that
+/// sends (Goni sends a draft itself, once I press Send), and rules that go on working after I
+/// allowed them.
+const GMAIL_TOOLS: &[(&str, bool)] = &[
+    ("search_threads", false),
+    ("get_thread", false),
+    ("get_message", false),
+    ("list_labels", false),
+    ("list_drafts", false),
+    ("get_draft", false),
+    ("create_draft", true),
+    ("update_draft", true),
+    ("create_label", true),
+    ("update_label", true),
+    ("label_message", true),
+    ("label_thread", true),
+    ("unlabel_message", true),
+    ("unlabel_thread", true),
+    ("update_message_labels", true),
+    ("trash_message", true),
+    ("trash_thread", true),
+    ("untrash_message", true),
+    ("untrash_thread", true),
+];
+const CALENDAR_TOOLS: &[(&str, bool)] = &[
+    ("list_calendars", false),
+    ("list_events", false),
+    ("search_events", false),
+    ("get_event", false),
+    ("suggest_time", false),
+];
+/// Slack uploads need an agent to send files somewhere itself.
+const SLACK_LEFT_OUT: &[&str] = &["slack_get_file_upload_url", "slack_complete_file_upload"];
+
+/// Whether agents may use a tool at all, and whether it changes something. `reads` is what the
+/// app says about it.
+pub(crate) fn permitted(app: App, name: &str, reads: Option<bool>) -> Option<bool> {
+    let listed = |tools: &[(&str, bool)]| tools.iter().find(|(tool, _)| *tool == name).map(|(_, writes)| *writes);
+    match app {
+        App::Gmail => listed(GMAIL_TOOLS).map(|writes| writes || reads == Some(false)),
+        App::Calendar => listed(CALENDAR_TOOLS).map(|writes| writes || reads == Some(false)),
+        App::Slack if SLACK_LEFT_OUT.contains(&name) => None,
+        // Not said: only names that plainly read count as reading; the rest asks.
+        App::Slack => Some(!reads.unwrap_or_else(|| {
+            ["slack_read_", "slack_search_", "slack_list_", "slack_get_reactions"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })),
+        App::Obsidian => None,
+    }
+}
 
 fn read_tool(app: App, tool: &Value) -> Option<Tool> {
     let name = tool["name"].as_str()?;
-    if LEFT_OUT.contains(&name) {
-        return None;
-    }
-    let reads = match tool["annotations"]["readOnlyHint"].as_bool() {
-        Some(reads) => reads,
-        // Not said: only names that plainly read count as reading; the rest asks.
-        None => {
-            app == App::Slack
-                && ["slack_read_", "slack_search_", "slack_list_", "slack_get_reactions"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-        }
-    };
+    let writes = permitted(app, name, tool["annotations"]["readOnlyHint"].as_bool())?;
     Some(Tool {
         name: name.to_owned(),
         description: tool["description"].as_str().unwrap_or_default().to_owned(),
         schema: tool["inputSchema"].clone(),
-        writes: !reads,
+        writes,
     })
 }
 
@@ -350,8 +387,25 @@ mod tests {
         assert!(!tool("slack_read_channel", json!({})).unwrap().writes);
         assert!(tool("slack_send_message", json!({})).unwrap().writes);
         assert!(tool("slack_read_channel", json!({ "readOnlyHint": false })).unwrap().writes);
-        assert!(read_tool(App::Gmail, &json!({ "name": "slack_read_x" })).unwrap().writes);
-        assert!(read_tool(App::Gmail, &json!({ "name": "create_filter" })).is_none());
+        assert!(read_tool(App::Slack, &json!({ "name": "slack_get_file_upload_url" })).is_none());
+    }
+
+    #[test]
+    fn google_tools_are_only_the_listed_ones_and_none_sends() {
+        let read_only = json!({ "readOnlyHint": true });
+        let tool = |app: App, name: &str| read_tool(app, &json!({ "name": name, "annotations": read_only }));
+        for name in ["send_message", "reply", "forward", "create_filter", "send_draft", "a_new_tool"] {
+            assert!(tool(App::Gmail, name).is_none(), "{name}");
+        }
+        for name in ["create_event", "update_event", "delete_event", "respond_to_event"] {
+            assert!(tool(App::Calendar, name).is_none(), "{name}");
+        }
+        // Google can't turn a change into reading, only the other way round.
+        assert!(tool(App::Gmail, "trash_thread").unwrap().writes);
+        assert!(!tool(App::Gmail, "search_threads").unwrap().writes);
+        assert!(!read_tool(App::Calendar, &json!({ "name": "list_events" })).unwrap().writes);
+        let hint = json!({ "name": "get_thread", "annotations": { "readOnlyHint": false } });
+        assert!(read_tool(App::Gmail, &hint).unwrap().writes);
     }
 
     #[test]

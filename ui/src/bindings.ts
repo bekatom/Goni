@@ -168,14 +168,13 @@ export const commands = {
 	listConnectors: (options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize[]>("list_connectors", undefined, options),
 	/**  The vaults Obsidian knows. */
 	listVaults: (options?: InvokeOptions) => __TAURI_INVOKE<VaultChoice[]>("list_vaults", undefined, options),
-	/**  Opens the page where I register Goni with Google or Slack. */
+	/**  Opens the page where I register Goni with Slack. */
 	openConnectorPage: (which: App, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_connector_page", { which }, options),
 	/**
-	 *  Signs in to Gmail, Calendar or Slack in my browser; answers when I am done there. A blank
-	 *  Google secret means the one saved with the same client ID. The secret is not kept anywhere
-	 *  but the Keychain.
+	 *  Signs in to Gmail, Calendar or Slack in my browser; answers when I am done there. Google uses
+	 *  the client Goni was built with; Slack needs the ID of the app I registered.
 	 */
-	connectApp: (which: App, clientId: string, clientSecret: string, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("connect_app", { which, clientId, clientSecret }, options),
+	connectApp: (which: App, clientId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("connect_app", { which, clientId }, options),
 	cancelConnect: (which: App, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_connect", { which }, options),
 	connectObsidian: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Connector_Serialize>("connect_obsidian", { path }, options),
 	/**  Forgets the sign-in (or the vault). Agents keep their settings for when I connect it again. */

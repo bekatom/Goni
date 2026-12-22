@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goni_connectors::{Answer, Approval, ConnectError, Connectors, Outcome, Tool, obsidian};
+use goni_connectors::{Answer, Approval, Client, ConnectError, Connectors, Outcome, SEND_DRAFT, Tool, obsidian};
 use goni_core::{App, AppLevel, Connector, PermissionDetail, PermissionOption, PermissionRequest};
 use goni_mcp::Session;
 use goni_store::ConnectorRow;
@@ -165,9 +165,10 @@ async fn access(app: &AppHandle, agent_id: &str, which: App) -> Result<(AppLevel
 }
 
 fn parse_app(text: &str) -> Result<App, String> {
-    App::parse(text)
-        .filter(|app| app.offered())
-        .ok_or_else(|| format!("There is no app called {text}: use {}.", App::OFFERED.map(App::as_str).join(" or ")))
+    App::parse(text).filter(|app| app.offered()).ok_or_else(|| {
+        let offered: Vec<_> = App::all_offered().map(App::as_str).collect();
+        format!("There is no app called {text}: use {}.", offered.join(" or "))
+    })
 }
 
 /// The app's tools this agent may use.
@@ -204,7 +205,7 @@ pub async fn agent_tools(
     crate::artifacts::check_member(app, session).await?;
     let Some(which) = which.filter(|w| !w.trim().is_empty()) else {
         let mut lines = Vec::new();
-        for which in App::OFFERED {
+        for which in App::all_offered() {
             // An app that is off for the agent is not mentioned.
             match access(app, &session.agent_id, which).await {
                 Ok((AppLevel::Write, _)) => {
@@ -376,12 +377,12 @@ fn plain_name(tool: &str) -> String {
 
 /// Does the whole call: asks me if it changes something, runs it, and asks what the app asks.
 async fn run(app: &AppHandle, work: &Work) -> CallResult {
+    if work.app == App::Gmail && work.tool.name == SEND_DRAFT {
+        return send_draft(app, work).await;
+    }
     let state = app.state::<AppState>();
     if work.tool.writes {
-        let mut details: Vec<PermissionDetail> = Vec::new();
-        if let Some(reason) = &work.reason {
-            details.push(detail("The agent says", reason));
-        }
+        let mut details = reason(work);
         let about = state.apps.connectors.describe(work.app, &work.arguments).await;
         details.extend(about.iter().map(|(label, value)| detail(label, value)));
         details.extend(argument_details(&work.arguments));
@@ -415,15 +416,54 @@ async fn run(app: &AppHandle, work: &Work) -> CallResult {
                 Some(given) => answer = Some(given),
                 None => return Err(DENIED.to_owned()),
             },
-            Err(error @ ConnectError::Network { .. }) if work.tool.writes => {
-                return Err(format!(
-                    "{error}. It may or may not have been done: check before you try again, and tell the person."
-                ));
-            }
+            Err(error @ ConnectError::Network { .. }) if work.tool.writes => return Err(unsure(&error)),
             Err(error) => return Err(explain(app, work.app, error).await),
         }
     }
     Err(format!("{} kept asking for approval.", work.app.name()))
+}
+
+fn reason(work: &Work) -> Vec<PermissionDetail> {
+    work.reason.iter().map(|reason| detail("The agent says", reason)).collect()
+}
+
+fn unsure(error: &ConnectError) -> String {
+    format!("{error}. It may or may not have been done: check before you try again, and tell the person.")
+}
+
+/// Shows me a draft as Gmail has it and sends it when I press Send: the only way email goes out.
+async fn send_draft(app: &AppHandle, work: &Work) -> CallResult {
+    let state = app.state::<AppState>();
+    let connectors = &state.apps.connectors;
+    let id = work.arguments["draftId"].as_str().ok_or("Give the draft's id as \"draftId\".")?;
+    let draft = match connectors.draft(id.trim()).await {
+        Ok(draft) => draft,
+        Err(error) => return Err(explain(app, work.app, error).await),
+    };
+    if !draft.has_recipient() {
+        return Err("The draft has no recipient yet. Add one with update_draft first.".to_owned());
+    }
+    let mut details = reason(work);
+    details.extend(draft.details().iter().map(|(label, value)| detail(label, value)));
+    let options = vec![
+        PermissionOption { id: ALLOW.into(), name: "Send".into(), kind: "allow_once".into() },
+        PermissionOption { id: DENY.into(), name: "Don't send".into(), kind: "reject_once".into() },
+    ];
+    match ask(app, work, "Gmail: send this email?".to_owned(), details, options).await {
+        Some(Some(choice)) if choice == ALLOW => {}
+        Some(_) => return Err(DENIED.to_owned()),
+        None => return Err(WITHDRAWN.to_owned()),
+    }
+    // Read again: I may have changed the agent or the connection while it waited.
+    let (level, _) = access(app, &work.session.agent_id, work.app).await?;
+    if level != AppLevel::Write {
+        return Err("You may no longer send email.".to_owned());
+    }
+    match connectors.send_draft(&draft).await {
+        Ok(()) => Ok("The person pressed Send, and the email was sent.".to_owned()),
+        Err(error @ ConnectError::Network { .. }) => Err(unsure(&error)),
+        Err(error) => Err(explain(app, work.app, error).await),
+    }
 }
 
 /// Shows me the app's own question about this call. `None` when I say no.
@@ -622,7 +662,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not open the browser: {e}"))
 }
 
-/// Opens the page where I register Goni with Google or Slack.
+/// Opens the page where I register Goni with Slack.
 #[tauri::command]
 #[specta::specta]
 pub async fn open_connector_page(which: App) -> Result<(), CommandError> {
@@ -630,21 +670,22 @@ pub async fn open_connector_page(which: App) -> Result<(), CommandError> {
     open_in_browser(&url).map_err(CommandError::internal)
 }
 
-/// Signs in to Gmail, Calendar or Slack in my browser; answers when I am done there. A blank
-/// Google secret means the one saved with the same client ID. The secret is not kept anywhere
-/// but the Keychain.
+/// Signs in to Gmail, Calendar or Slack in my browser; answers when I am done there. Google uses
+/// the client Goni was built with; Slack needs the ID of the app I registered.
 #[tauri::command]
 #[specta::specta]
 pub async fn connect_app(
     app: AppHandle,
     state: State<'_, AppState>,
     which: App,
-    client_id: String,
-    client_secret: String,
+    client_id: Option<String>,
 ) -> Result<Connector, CommandError> {
     if !which.offered() {
         return Err(CommandError::invalid(format!("{} can't be connected yet.", which.name())));
     }
+    let client_id = client_id.filter(|_| !which.is_google()).map(|id| id.trim().to_owned());
+    let client = if which.is_google() { Client::google() } else { Client::slack(client_id.as_deref().unwrap_or("")) };
+    let client = client.map_err(|e| CommandError::invalid(e.to_string()))?;
     let cancel = Arc::new(Notify::new());
     if let Ok(mut going) = state.apps.signing_in.lock()
         && let Some(before) = going.insert(which, Arc::clone(&cancel))
@@ -655,7 +696,7 @@ pub async fn connect_app(
     // Slack's sign-in uses a fixed port, which the one that gives way still has for a moment.
     tokio::task::yield_now().await;
     let result = tokio::select! {
-        result = state.apps.connectors.sign_in(which, &client_id, &client_secret, open_in_browser) => {
+        result = state.apps.connectors.sign_in(which, client, open_in_browser) => {
             result.map_err(|e| CommandError::invalid(e.to_string()))
         }
         () = cancel.notified() => Err(CommandError::invalid("The sign-in was cancelled.")),
@@ -666,12 +707,7 @@ pub async fn connect_app(
         going.remove(&which);
     }
     let label = result?;
-    let row = ConnectorRow {
-        label,
-        client_id: Some(client_id.trim().to_owned()),
-        connected: true,
-        ..ConnectorRow::empty(which)
-    };
+    let row = ConnectorRow { label, client_id, connected: true, ..ConnectorRow::empty(which) };
     save(&app, &state, row).await
 }
 
@@ -710,7 +746,8 @@ mod tests {
     #[test]
     fn apps_not_offered_yet_do_not_exist_for_agents() {
         assert_eq!(parse_app("Slack"), Ok(App::Slack));
-        assert_eq!(parse_app("gmail"), Err("There is no app called gmail: use obsidian or slack.".to_owned()));
+        assert_eq!(parse_app("gmail").is_ok(), App::Gmail.offered());
+        assert!(parse_app("teams").unwrap_err().ends_with("obsidian or slack."));
     }
 
     #[test]

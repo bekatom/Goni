@@ -116,7 +116,7 @@ pub struct TodosShowArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AppToolsArgs {
-    /// The app: obsidian or slack. Leave out to list the apps you may use.
+    /// The app, for example slack. Leave out to list the apps you may use.
     pub app: Option<String>,
     /// One of the app's tools, to see everything about it: what it does and its arguments' JSON Schema.
     pub tool: Option<String>,
@@ -124,7 +124,7 @@ pub struct AppToolsArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AppCallArgs {
-    /// The app: obsidian or slack.
+    /// The app's id, from app_tools.
     pub app: String,
     /// The tool's name, from app_tools.
     pub tool: String,
@@ -302,7 +302,7 @@ impl RoomServer {
     }
 
     #[tool(
-        description = "See what you can do in the person's connected apps (Obsidian, Slack). Without arguments: the apps you may use. With an app: its tools. With an app and a \
+        description = "See what you can do in the person's connected apps (their email, calendar, notes or chat, if connected). Without arguments: the apps you may use. With an app: its tools. With an app and a \
                        tool: that tool in full, with its arguments. Look a tool up before you first use it."
     )]
     async fn app_tools(
@@ -341,7 +341,7 @@ impl ServerHandler for RoomServer {
                  for the memory Goni shares between all agents (search, add, update, forget), and for the \
                  room's artifacts (create, update, read and list documents, code, websites and diagrams), \
                  for showing todos from Markdown files as a list the person can tick, and for the person's \
-                 connected apps (Obsidian, Slack) if you may use any.",
+                 connected apps if you may use any.",
             )
     }
 }

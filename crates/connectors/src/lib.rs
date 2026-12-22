@@ -5,6 +5,7 @@
 //! arguments; what they may do, and what waits for my approval, is decided by the app.
 
 mod hub;
+mod mail;
 mod oauth;
 pub mod obsidian;
 mod remote;
@@ -14,6 +15,7 @@ use goni_core::App;
 use serde_json::Value;
 
 pub use hub::{Connectors, setup_page};
+pub use mail::{Draft, SEND_DRAFT};
 pub use oauth::Client;
 pub use remote::{Answer, Approval, Choice, Outcome};
 pub use secrets::Secrets;

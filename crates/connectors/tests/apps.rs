@@ -4,7 +4,7 @@
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use goni_connectors::{Answer, ConnectError, Connectors, Outcome, Secrets};
+    use goni_connectors::{Answer, Client, ConnectError, Connectors, Outcome, SEND_DRAFT, Secrets};
     use goni_core::App;
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,6 +17,8 @@ mod tests {
         refreshes: u32,
         /// Refuse to renew.
         ended: bool,
+        /// The draft's message id: another one means it was edited.
+        draft: u32,
         /// Every request: path, bearer token, session, body.
         seen: Vec<(String, String, String, String)>,
     }
@@ -105,6 +107,18 @@ mod tests {
         if path.starts_with("/slack-api/conversations.info?channel=C1") {
             return (OK, none, json!({ "ok": true, "channel": { "name": "general" } }));
         }
+        if path == "/gmail-api/drafts/r-1?format=full" {
+            let payload = json!({ "mimeType": "text/plain", "body": { "data": "SGk" },
+                                  "headers": [{ "name": "To", "value": "ana@example.com" }] });
+            let id = format!("m{}", fake.draft);
+            return (OK, none, json!({ "id": "r-1", "message": { "id": id, "payload": payload } }));
+        }
+        if path == "/gmail-api/drafts/send" {
+            return (OK, none, json!({ "id": "sent" }));
+        }
+        if path.starts_with("/gmail-api/") {
+            return ("404 Not Found", none, json!({ "error": { "message": "Requested entity was not found." } }));
+        }
         let request: Value = serde_json::from_str(body).unwrap();
         let result = |value: Value| json!({ "jsonrpc": "2.0", "id": request["id"], "result": value });
         let text = |t: &str| result(json!({ "content": [{ "type": "text", "text": t }] }));
@@ -116,16 +130,17 @@ mod tests {
                 let tools = json!([
                     { "name": "search_threads", "description": "Search.", "inputSchema": {}, "annotations": { "readOnlyHint": true } },
                     { "name": "send_message", "description": "Send.", "inputSchema": {}, "annotations": { "readOnlyHint": false } },
+                    { "name": "create_draft", "description": "Draft.", "inputSchema": {}, "annotations": { "readOnlyHint": false } },
                     { "name": "create_filter", "inputSchema": {} },
                 ]);
                 (OK, none, result(json!({ "tools": tools })))
             }
             "tools/call" => match request["params"]["name"].as_str().unwrap() {
-                "send_message" => {
+                "create_draft" => {
                     let params = &request["params"];
                     let choice = &params["inputResponses"]["approval_choice"]["content"]["approval_choice"];
                     if choice == "ALLOW_ONCE" && params["requestState"] == "bound" {
-                        return (OK, none, text("sent"));
+                        return (OK, none, text("drafted"));
                     }
                     let schema = json!({ "properties": { "approval_choice": { "title": "Allow?",
                     "enum": ["ALLOW_ONCE", "DENY_ONCE"], "enumNames": ["Allow once", "Don't allow"] } } });
@@ -140,7 +155,9 @@ mod tests {
         }
     }
 
-    const GOOGLE_ID: &str = "1-a.apps.googleusercontent.com";
+    fn google() -> Client {
+        Client { id: "1-a.apps.googleusercontent.com".into(), secret: Some("shh".into()) }
+    }
 
     /// Plays the browser: goes back to Goni with a code for the sign-in page's `state`.
     fn browser(url: &str) -> Result<(), String> {
@@ -183,24 +200,22 @@ mod tests {
         let hub = Connectors::for_tests(secrets.clone(), &base).unwrap();
 
         assert!(matches!(hub.tools(App::Gmail).await, Err(ConnectError::SignInAgain(_))));
-        assert!(hub.sign_in(App::Gmail, "nonsense", "s", browser).await.is_err());
-        assert!(hub.sign_in(App::Gmail, GOOGLE_ID, "", browser).await.is_err(), "no secret saved yet");
-        hub.sign_in(App::Gmail, GOOGLE_ID, "shh", browser).await.unwrap();
+        hub.sign_in(App::Gmail, google(), browser).await.unwrap();
 
         let tools = hub.tools(App::Gmail).await.unwrap();
         assert_eq!(
             tools.iter().map(|t| (t.name.as_str(), t.writes)).collect::<Vec<_>>(),
-            [("search_threads", false), ("send_message", true)]
+            [("search_threads", false), ("create_draft", true), (SEND_DRAFT, true)]
         );
         let args = json!({ "to": ["ana@example.com"] });
         assert_eq!(done(hub.call(App::Gmail, None, "search_threads", &args, None).await.unwrap()), "found 2");
 
-        let Outcome::Ask(approval) = hub.call(App::Gmail, None, "send_message", &args, None).await.unwrap() else {
+        let Outcome::Ask(approval) = hub.call(App::Gmail, None, "create_draft", &args, None).await.unwrap() else {
             panic!("it should ask")
         };
         assert_eq!((approval.message.as_str(), approval.choices.len()), ("To: ana", 2));
         let answer = Answer { approval, choice: "ALLOW_ONCE".into() };
-        assert_eq!(done(hub.call(App::Gmail, None, "send_message", &args, Some(&answer)).await.unwrap()), "sent");
+        assert_eq!(done(hub.call(App::Gmail, None, "create_draft", &args, Some(&answer)).await.unwrap()), "drafted");
 
         let about = hub.describe(App::Gmail, &json!({ "messageId": "m1" })).await;
         assert_eq!(
@@ -231,10 +246,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft_is_sent_only_as_it_was_seen() {
+        let (base, fake) = start().await;
+        let hub = Connectors::for_tests(Secrets::memory(), &base).unwrap();
+        hub.sign_in(App::Gmail, google(), browser).await.unwrap();
+        let sent = || fake.lock().unwrap().seen.iter().filter(|(path, ..)| path.ends_with("/drafts/send")).count();
+
+        // No tool call sends, not even Goni's own: only `send_draft` with a draft I saw.
+        for tool in [SEND_DRAFT, "send_message", "reply", "forward"] {
+            assert!(hub.call(App::Gmail, None, tool, &json!({ "draftId": "r-1" }), None).await.is_err(), "{tool}");
+        }
+        assert!(hub.draft("../messages/send").await.is_err());
+        assert!(matches!(hub.draft("r-2").await, Err(ConnectError::Refused { .. })));
+
+        let seen = hub.draft("r-1").await.unwrap();
+        assert_eq!((seen.to.as_str(), seen.text.as_str()), ("ana@example.com", "Hi"));
+        fake.lock().unwrap().draft = 1;
+        assert!(hub.send_draft(&seen).await.unwrap_err().to_string().contains("changed after"));
+        assert_eq!(sent(), 0);
+
+        // An ended token is renewed on the way, and the email goes out once.
+        fake.lock().unwrap().access = "other".into();
+        let seen = hub.draft("r-1").await.unwrap();
+        hub.send_draft(&seen).await.unwrap();
+        assert_eq!(sent(), 1);
+        assert_eq!(fake.lock().unwrap().refreshes, 1);
+    }
+
+    #[tokio::test]
     async fn slack_keeps_a_session_and_names_channels() {
         let (base, fake) = start().await;
         let hub = Connectors::for_tests(Secrets::memory(), &base).unwrap();
-        let label = hub.sign_in(App::Slack, "123.456", "", browser).await.unwrap();
+        let label = hub.sign_in(App::Slack, Client::slack(" 123.456 ").unwrap(), browser).await.unwrap();
         assert_eq!(label.as_deref(), Some("Acme"));
         assert_eq!(done(hub.call(App::Slack, None, "slack_read_channel", &json!({}), None).await.unwrap()), "found 2");
         assert_eq!(done(hub.call(App::Slack, None, "slack_read_channel", &json!({}), None).await.unwrap()), "found 2");

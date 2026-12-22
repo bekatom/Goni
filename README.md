@@ -106,7 +106,8 @@ over the [Agent Client Protocol](https://agentclientprotocol.com) and gives them
 crates/core/     types and validation, @mentions (no I/O)
 crates/store/    SQLite: rooms, messages, memory, artifacts, search
 crates/agents/   runs agents over ACP; sign-in and adapters per provider
-crates/connectors/ Obsidian and Slack (Gmail and Calendar later): sign-in and tools
+crates/connectors/ Obsidian, Slack, and Gmail and Calendar (in testing): sign-in and tools
+google-client/   how to build Goni with Gmail and Calendar
 crates/mcp/      the tools Goni gives agents: rooms, memory, artifacts, todos
 src-tauri/       the Tauri app: commands, runs, schedule
 ui/              React, TypeScript and Tailwind

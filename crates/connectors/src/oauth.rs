@@ -26,6 +26,24 @@ pub struct Client {
     pub secret: Option<String>,
 }
 
+impl Client {
+    /// The Google client this build of Goni has.
+    pub fn google() -> Result<Self, ConnectError> {
+        let (id, secret) = goni_core::google_client()
+            .ok_or_else(|| ConnectError::Invalid("This build of Goni has no Google client.".into()))?;
+        Ok(Self { id: id.to_owned(), secret: Some(secret.to_owned()) })
+    }
+
+    /// A Slack app I registered.
+    pub fn slack(id: &str) -> Result<Self, ConnectError> {
+        let id = id.trim();
+        if id.is_empty() || id.len() > 300 || !id.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(ConnectError::Invalid("Paste the client ID as it is on the app's page.".into()));
+        }
+        Ok(Self { id: id.to_owned(), secret: None })
+    }
+}
+
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client").field("id", &self.id).finish_non_exhaustive()
@@ -54,7 +72,6 @@ const CALENDAR_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     "https://www.googleapis.com/auth/calendar.events.freebusy",
     "https://www.googleapis.com/auth/calendar.events.readonly",
-    "https://www.googleapis.com/auth/calendar.events",
 ];
 pub(crate) const SLACK_SCOPES: &[&str] = &[
     "search:read.public",
@@ -107,6 +124,10 @@ fn random() -> String {
 
 fn base64url(bytes: &[u8]) -> String {
     goni_core::base64_encode(bytes).replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned()
+}
+
+pub(crate) fn from_base64url(text: &str) -> Option<Vec<u8>> {
+    goni_core::base64_decode(&text.replace('-', "+").replace('_', "/"))
 }
 
 fn challenge(verifier: &str) -> String {
@@ -174,6 +195,7 @@ pub(crate) async fn sign_in(
     })?;
     if !slack && let Some(granted) = answer["scope"].as_str() {
         // Google lets people untick single permissions.
+        let granted: Vec<&str> = granted.split_whitespace().collect();
         let missing = provider.scopes.iter().any(|s| s.starts_with("https://") && !granted.contains(s));
         if missing {
             return Err(ConnectError::SignIn(
@@ -220,7 +242,11 @@ pub(crate) async fn token_request(
 fn refused(app: App, code: &str) -> String {
     let hint = match code {
         "invalid_client" | "invalid_client_id" | "bad_client_secret" | "unauthorized_client" => {
-            " Check the client ID and secret you pasted."
+            if app == App::Slack {
+                " Check the client ID you pasted."
+            } else {
+                " This build of Goni has a Google client that no longer works."
+            }
         }
         _ => "",
     };
@@ -246,11 +272,7 @@ fn label(app: App, answer: &Value) -> Option<String> {
     }
     // The answer came straight from Google over HTTPS, so its signature needs no check.
     let payload = answer["id_token"].as_str()?.split('.').nth(1)?;
-    let mut standard = payload.replace('-', "+").replace('_', "/");
-    while standard.len() % 4 != 0 {
-        standard.push('=');
-    }
-    let claims: Value = serde_json::from_slice(&goni_core::base64_decode(&standard)?).ok()?;
+    let claims: Value = serde_json::from_slice(&from_base64url(payload)?).ok()?;
     claims["email"].as_str().map(str::to_owned)
 }
 
