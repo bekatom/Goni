@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { memo } from "react";
 import { ActivityIndicator, View } from "react-native";
+import { Approvals } from "@/components/Approval";
 import { Markdown } from "@/components/Markdown";
 import { Avatar, Label, TextButton, Tile } from "@/components/ui";
 import { isRunning } from "@/lib/messages";
@@ -21,7 +22,10 @@ type Props = {
 function Steps({ message }: { message: Message }) {
   const { steps } = message;
   const running = isRunning(message);
+  const waits = useGoni((s) => s.waiting.some((r) => r.messageId === message.id));
   const now = steps.findLast((s) => s.status === "inProgress");
+  // The card below says it.
+  if (running && waits) return null;
   if (running) {
     return (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
@@ -95,7 +99,6 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom }: P
   const agent = useGoni((s) =>
     author.kind === "agent" ? s.agents.find((a) => a.id === author.id) : undefined,
   );
-  const waits = useGoni((s) => s.waiting.some((r) => r.messageId === message.id));
   const unread = useGoni((s) => (inRoom ? s.unread.filter((m) => m.threadId === message.id).length : 0));
   const openThread = () =>
     router.push({ pathname: "/thread/[id]", params: { id: message.id, room: message.roomId } });
@@ -128,11 +131,7 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom }: P
         )}
         {message.body !== "" && <Markdown text={message.body} streaming={isRunning(message)} />}
         <Steps message={message} />
-        {waits && (
-          <Label size={14} bold color={colors.primary}>
-            Waits for your OK on your Mac
-          </Label>
-        )}
+        <Approvals messageId={message.id} />
         <Failure message={message} />
         <OnTheMac message={message} />
         {inRoom && !isRunning(message) && (

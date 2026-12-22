@@ -86,12 +86,18 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted }: Prop
   // Follows a reply as it grows, unless I scrolled up to read.
   const list = useRef<FlashListRef<Row>>(null);
   const atEnd = useRef(true);
+  const later = useRef<ReturnType<typeof setTimeout>>(undefined);
   const follow = useCallback(() => {
-    // Once the new size is known everywhere.
-    requestAnimationFrame(() => {
+    const toEnd = () => {
       if (atEnd.current) list.current?.scrollToEnd({ animated: false });
-    });
+    };
+    // Once the new size is known everywhere, and again when the list has moved its rows: after a tall
+    // card closes it would otherwise stay far from the end.
+    requestAnimationFrame(toEnd);
+    clearTimeout(later.current);
+    later.current = setTimeout(toEnd, 150);
   }, []);
+  useEffect(() => () => clearTimeout(later.current), []);
   useEffect(() => {
     const shown = Keyboard.addListener("keyboardDidShow", follow);
     return () => shown.remove();

@@ -239,6 +239,43 @@ describe("live changes", () => {
     expect(goni().unread).toEqual([]);
   });
 
+  it("answers a request once, and shows what still waits when the Mac says no", async () => {
+    const request = (id: string) => ({
+      id,
+      messageId: "7",
+      roomId: "r",
+      agentId: "a",
+      threadId: null,
+      title: "Run ls",
+      details: [],
+      options: [],
+    });
+    mac.home = home({ waiting: [request("p"), request("q")] });
+    await online();
+    await goni().respond("p", true);
+    expect(mac.asked).toEqual([{ op: "respond", permissionId: "p", allow: true }]);
+    expect(goni().waiting.map((r) => r.id)).toEqual(["q"]);
+
+    mac.home = home();
+    mac.answers.respond = () => {
+      throw new Refused("This was already answered.");
+    };
+    await goni().respond("q", false);
+    expect(goni()).toMatchObject({ waiting: [], notice: "This was already answered." });
+  });
+
+  it("does not repeat an approval after a lost connection", async () => {
+    await online();
+    mac.answers.respond = () => {
+      mac.drop();
+      throw new Problem("unreachable");
+    };
+    await goni().respond("p", true);
+    await settle();
+    expect(goni().status).toBe("online");
+    expect(mac.ops().filter((op) => op === "respond")).toHaveLength(1);
+  });
+
   it("stops only the agents in this place", async () => {
     await online();
     const run = (messageId: string, threadId: string | null) => ({

@@ -77,6 +77,7 @@ function ChatLine({ chat }: { chat: Chat }) {
   const colors = useColors();
   const unread = useGoni((s) => s.unread.filter((m) => (m.threadId ?? m.messageId) === chat.id).length);
   const working = useGoni((s) => s.active.some((run) => run.threadId === chat.id));
+  const waits = useGoni((s) => s.waiting.some((r) => r.threadId === chat.id));
   return (
     <Pressable
       accessibilityRole="button"
@@ -94,8 +95,12 @@ function ChatLine({ chat }: { chat: Chat }) {
         <Label bold={unread > 0} numberOfLines={1}>
           {chat.title}
         </Label>
-        <Label size={13} muted>
-          {working ? "Working…" : `${chat.pinnedAt ? "Pinned · " : ""}${formatWhen(chat.lastActivityAt)}`}
+        <Label size={13} muted={!waits} color={waits ? colors.primary : undefined}>
+          {waits
+            ? "Needs your OK"
+            : working
+              ? "Working…"
+              : `${chat.pinnedAt ? "Pinned · " : ""}${formatWhen(chat.lastActivityAt)}`}
         </Label>
       </View>
       <Badge count={unread} />

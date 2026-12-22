@@ -528,8 +528,13 @@ The list is fixed in Rust and refuses everything else; a new Mac command is not 
    text; release builds do neither.
    Then on an iPhone 15 with the real Goni: paired, connected, and a message posted from the phone; the Mac's key is in
    the real Keychain. Not confirmed one by one there: Face ID after a minute away, and losing the Mac.
-4. [ ] **Approvals.** Everything waiting for me in one list and under its message, showing all the details the Mac
+4. [x] **Approvals.** Everything waiting for me in one list and under its message, showing all the details the Mac
    shows, including the whole email before Send. Face ID to approve.
+   Built, and tried on 22 Dec 2026 in the simulator against the real Mac app with a pretend agent: allow and decline
+   from the list and from the chat, a request only the Mac may allow, a text of 700 lines shown whole, Stop taking a
+   request back, light and dark. An answer lost with the connection is never sent again by itself, and a new card
+   ignores taps for a moment, so that a double tap can't answer it unread.
+   Approving with Face ID works on the iPhone 15. Not confirmed yet: sending a real email from the phone.
 5. [ ] **The rest of chat.** Photos and files both ways, artifacts in a locked-down web view (no network, no access to
    the app), search, todos.
 6. [ ] **Away from home.** Ask Apple about 4.2.7 first. A small relay that passes on encrypted messages it cannot

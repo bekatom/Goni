@@ -84,6 +84,8 @@ type Goni = Data & {
   discard: (postId: string) => void;
   stop: (place: Place) => Promise<void>;
   retry: (messageId: string) => Promise<void>;
+  /** Allows once, or declines. Never sent again by itself: after a lost connection I look again. */
+  respond: (permissionId: string, allow: boolean) => Promise<void>;
   say: (notice: string | null) => void;
 };
 
@@ -540,6 +542,17 @@ export const useGoni = create<Goni>()((set, get) => {
 
     async retry(messageId) {
       await ask({ op: "retry", messageId }, "done").catch(tell);
+    },
+
+    async respond(permissionId, allow) {
+      try {
+        await ask({ op: "respond", permissionId, allow }, "done");
+        on({ kind: "askClosed", id: permissionId });
+      } catch (error) {
+        tell(error);
+        // Answered elsewhere, or taken back: show what waits now.
+        if (error instanceof Refused) await loadHome();
+      }
     },
 
     say: (notice) => set({ notice }),

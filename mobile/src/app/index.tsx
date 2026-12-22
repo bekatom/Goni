@@ -38,19 +38,26 @@ function Rooms() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ paddingBottom: 32 }}>
       {waiting > 0 && (
-        <View
-          style={{
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push("/waiting")}
+          style={({ pressed }) => ({
+            flexDirection: "row",
             margin: 16,
             marginBottom: 0,
             padding: 14,
             borderRadius: 12,
             backgroundColor: colors.primarySoft,
-          }}
+            opacity: pressed ? 0.7 : 1,
+          })}
         >
-          <Label size={15} bold color={colors.primary}>
-            {waiting === 1 ? "1 request waits" : `${waiting} requests wait`} for your OK on your Mac
+          <Label size={15} bold color={colors.primary} style={{ flex: 1 }}>
+            {waiting === 1 ? "1 request waits for your OK" : `${waiting} requests wait for your OK`}
           </Label>
-        </View>
+          <Label size={15} bold color={colors.primary}>
+            ›
+          </Label>
+        </Pressable>
       )}
       <Section title="Rooms" empty={rooms.length === 0 ? "No rooms yet. Make one on your Mac." : null}>
         {rooms.map((room) => (
@@ -116,6 +123,7 @@ function Line({ name, roomId, icon, onPress }: LineProps) {
   const colors = useColors();
   const unread = useGoni((s) => s.unread.filter((m) => m.roomId === roomId).length);
   const working = useGoni((s) => s.active.some((run) => run.roomId === roomId));
+  const waits = useGoni((s) => s.waiting.some((r) => r.roomId === roomId));
   return (
     <Pressable
       accessibilityRole="button"
@@ -133,9 +141,9 @@ function Line({ name, roomId, icon, onPress }: LineProps) {
       <Label bold={unread > 0} numberOfLines={1} style={{ flex: 1 }}>
         {name}
       </Label>
-      {working && (
-        <Label size={13} color={colors.working}>
-          Working…
+      {(waits || working) && (
+        <Label size={13} color={waits ? colors.primary : colors.working}>
+          {waits ? "Needs your OK" : "Working…"}
         </Label>
       )}
       <Badge count={unread} />

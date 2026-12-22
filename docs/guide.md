@@ -306,7 +306,7 @@ beside it. It is kept in Goni's database on this Mac and never sent to agents.
 ## Goni on your phone
 
 The iPhone app is a remote for Goni on your Mac: read your rooms, direct messages and threads, watch replies as they
-are written, answer with @mentions, and stop an agent. Agents, files and sign-ins stay on the Mac, which must be on,
+are written, answer with @mentions, approve what an agent asks for, and stop it. Agents, files and sign-ins stay on the Mac, which must be on,
 awake, running Goni and on the same network as the phone. The app isn't in the App Store yet; to try it, build it
 from source (see the README).
 
@@ -324,7 +324,12 @@ passcode has nothing to ask for. Pictures in replies are not loaded.
 **A phone can do a lot.** An agent that may run commands without asking also does so when the message comes from your
 phone. If you lose the phone, remove it in Settings → Phones: it is cut off at once.
 
-The phone can't yet approve what an agent asks for, send files, open artifacts, search or notify you.
+**Approving.** When an agent asks for permission, the phone's first screen says so; tap it to see everything that
+waits, or answer under the agent's message. The card shows all that the Mac shows, such as the whole email before
+Send. Allowing asks for Face ID or the passcode; declining doesn't. The phone allows one time only: "always" stays on
+the Mac, and so do requests from temporary chats.
+
+The phone can't yet send files, open artifacts, search or notify you.
 
 ## When something fails
 

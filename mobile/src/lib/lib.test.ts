@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buttons, pieces } from "@/lib/approvals";
 import { mentionAt } from "@/lib/mention";
 import { startsGroup, upsert } from "@/lib/messages";
 import { readCode } from "@/lib/pairing";
@@ -52,4 +53,37 @@ it("names the author again after a while or when someone else writes", () => {
   expect(startsGroup(message({ id: "2", createdAt: 1, author: { kind: "agent", id: "a" } }), first)).toBe(
     true,
   );
+});
+
+describe("approval cards", () => {
+  const request = (kinds: string[]) => ({
+    id: "p",
+    messageId: "m",
+    roomId: "r",
+    agentId: null,
+    threadId: null,
+    title: "Run ls",
+    details: [],
+    options: kinds.map((kind) => ({ id: kind, name: `name of ${kind}`, kind })),
+  });
+
+  it("offers what the Mac takes from a phone, and never always", () => {
+    expect(buttons(request(["allow_always", "allow_once", "reject_once"]))).toEqual({
+      allow: "name of allow_once",
+      decline: "name of reject_once",
+    });
+    expect(buttons(request(["allow_always"]))).toEqual({ allow: null, decline: "Decline" });
+  });
+
+  it("cuts long texts into pieces without losing anything", () => {
+    expect(pieces("one\n\ntwo")).toEqual(["one\n\ntwo"]);
+    expect(pieces("")).toEqual([""]);
+    const lines = Array.from({ length: 500 }, (_, i) => `Line ${i}`).join("\n");
+    expect(pieces(lines).length).toBeGreaterThan(10);
+    expect(pieces(lines).join("\n")).toBe(lines);
+    const words = "word 😀 ".repeat(3000);
+    expect(pieces(words).length).toBeGreaterThan(5);
+    expect(pieces(words).join("")).toBe(words);
+    expect(pieces("x".repeat(10_000)).join("")).toBe("x".repeat(10_000));
+  });
 });
