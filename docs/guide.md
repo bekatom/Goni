@@ -324,7 +324,12 @@ passcode has nothing to ask for. Pictures that a reply links to on the internet 
 **A phone can do a lot.** An agent that may run commands without asking also does so when the message comes from your
 phone. If you lose the phone, remove it in Settings → Phones: it is cut off at once.
 
-**Approving.** When an agent asks for permission, the phone's first screen says so; tap it to see everything that
+**Getting around.** Home has your rooms and agents; tap a section's title to close it, and it then shows only what is
+new. DMs has the last thing you and each agent said. Activity has what waits for your OK, what you didn't read and who
+is working. More has your Mac. The round + starts a message, and "Jump to or search" finds rooms, agents and messages.
+In a chat, tap a message to open its thread, or hold it to copy or share it.
+
+**Approving.** When an agent asks for permission, Home and Activity say so; open Activity to see everything that
 waits, or answer under the agent's message. The card shows all that the Mac shows, such as the whole email before
 Send. Allowing asks for Face ID or the passcode; declining doesn't. The phone allows one time only: "always" stays on
 the Mac, and so do requests from temporary chats.

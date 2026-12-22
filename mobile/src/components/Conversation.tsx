@@ -18,6 +18,7 @@ import { MessageRow, OutgoingRow } from "@/components/MessageRow";
 import { Empty, Label } from "@/components/ui";
 import type { Photo } from "@/lib/files";
 import { startsGroup } from "@/lib/messages";
+import { useColors } from "@/lib/theme";
 import { formatDay, isSameDay } from "@/lib/time";
 import type { Message } from "@/lib/types";
 import { type Outgoing, type Place, useGoni } from "@/state/goni";
@@ -181,9 +182,7 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted, target
             ) : row.kind === "outgoing" ? (
               <OutgoingRow item={row.item} />
             ) : (
-              <Label size={12} bold muted style={{ textAlign: "center", paddingTop: 18 }}>
-                {formatDay(row.at)}
-              </Label>
+              <Day at={row.at} />
             )
           }
           contentContainerStyle={{ paddingBottom: 16 }}
@@ -207,5 +206,31 @@ export function Conversation({ roomId, threadId, isNew = false, onPosted, target
         />
       </View>
     </KeyboardAvoidingView>
+  );
+}
+
+/** A line across, with the day on it. */
+function Day({ at }: { at: number }) {
+  const colors = useColors();
+  const line = <View style={{ flex: 1, height: 0.5, backgroundColor: colors.border }} />;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", paddingTop: 18, paddingBottom: 2 }}>
+      {line}
+      <Label
+        size={12}
+        bold
+        style={{
+          overflow: "hidden",
+          paddingHorizontal: 12,
+          paddingVertical: 4,
+          borderRadius: 12,
+          borderWidth: 0.5,
+          borderColor: colors.border,
+        }}
+      >
+        {formatDay(at)}
+      </Label>
+      {line}
+    </View>
   );
 }

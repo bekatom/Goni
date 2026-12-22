@@ -552,6 +552,11 @@ The list is fixed in Rust and refuses everything else; a new Mac command is not 
    - `injectedJavaScript` runs only for pages with a bridge to the app, so diagrams start from the script that runs first.
    - Search opens the chat at the message. The list has to start there: once shown at its end it goes back to it.
    - A Mac that hangs up late was busy; only one that hangs up at once has removed the phone.
+   Then made to feel like Slack's phone app, and tried on the iPhone: tabs (Home, DMs, Activity, More), closable sections, "Jump to or search",
+   and a message menu on holding. Phone code only. Learned on the way:
+   - The icons are the Mac app's Lucide ones as pictures (`node scripts/icons.mjs`), so no package was needed.
+   - Hermes has no `toSorted`, though the types and the tests in Node do.
+   - Live reload of the store leaves the old copy connected, and the two push each other off: restart the app.
 6. [ ] **Away from home.** Ask Apple about 4.2.7 first. A small relay that passes on encrypted messages it cannot
    read, and push that says only "An agent needs you". The relay still sees addresses, times and sizes. It costs
    money every month and must be looked after; choose where it runs then.

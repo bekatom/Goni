@@ -64,7 +64,8 @@ export function Markdown({ text, streaming = false }: { text: string; streaming?
       markdownStyle={style}
       flavor="github"
       streamingAnimation={streaming}
-      selectable
+      // Holding a message opens its menu, which can copy it.
+      selectable={false}
       allowTrailingMargin={false}
       enableLinkPreview={false}
       resolveImageSource={noImages}

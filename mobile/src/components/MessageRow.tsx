@@ -1,14 +1,15 @@
 import { useRouter } from "expo-router";
-import { memo } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { memo, useEffect, useState } from "react";
+import { AccessibilityInfo, ActivityIndicator, Pressable, Share, View } from "react-native";
 import { Approvals } from "@/components/Approval";
 import { Artifacts, Files, PhotoRow } from "@/components/Files";
 import { Markdown } from "@/components/Markdown";
 import { Todos } from "@/components/Todos";
 import { Avatar, Label, TextButton, Tile } from "@/components/ui";
+import { openMenu } from "@/lib/menu";
 import { isRunning } from "@/lib/messages";
 import { useColors } from "@/lib/theme";
-import { formatTime } from "@/lib/time";
+import { formatTime, formatWhen } from "@/lib/time";
 import type { Message } from "@/lib/types";
 import { type Outgoing, useGoni } from "@/state/goni";
 
@@ -71,6 +72,27 @@ function Failure({ message }: { message: Message }) {
   );
 }
 
+/** What I can do with a message, after holding it. */
+function showMenu({ body }: Message, reply: (() => void) | undefined) {
+  openMenu([
+    ...(reply ? [{ title: "Reply in thread", run: reply }] : []),
+    ...(body !== ""
+      ? [{ title: "Copy or share", run: () => void Share.share({ message: body }).catch(() => {}) }]
+      : []),
+  ]);
+}
+
+/** VoiceOver can't find what only a tap on the whole message does. */
+function useScreenReader() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    void AccessibilityInfo.isScreenReaderEnabled().then(setOn);
+    const changed = AccessibilityInfo.addEventListener("screenReaderChanged", setOn);
+    return () => changed.remove();
+  }, []);
+  return on;
+}
+
 export const MessageRow = memo(function MessageRow({ message, named, inRoom, found }: Props) {
   const router = useRouter();
   const colors = useColors();
@@ -82,34 +104,40 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom, fou
   const openThread = () =>
     router.push({ pathname: "/thread/[id]", params: { id: message.id, room: message.roomId } });
   const replies = message.replyCount;
+  const spoken = useScreenReader();
+  const reply = inRoom && !isRunning(message) ? openThread : undefined;
 
   return (
-    <View
-      style={{
+    <Pressable
+      accessible={false}
+      onPress={reply}
+      onLongPress={() => showMenu(message, reply)}
+      style={({ pressed }) => ({
         flexDirection: "row",
         gap: 10,
         paddingHorizontal: 16,
-        paddingTop: named ? 14 : 4,
-        backgroundColor: found ? colors.primarySoft : undefined,
-      }}
+        paddingTop: named ? 12 : 3,
+        paddingBottom: 3,
+        backgroundColor: found ? colors.primarySoft : pressed ? colors.muted : undefined,
+      })}
     >
-      <View style={{ width: 32 }}>
+      <View style={{ width: 36 }}>
         {named &&
           (author.kind === "me" ? (
-            <Tile size={32} color={colors.primarySoft}>
+            <Tile size={36} color={colors.primarySoft}>
               <Label size={13} bold color={colors.primary}>
                 Me
               </Label>
             </Tile>
           ) : (
-            <Avatar agent={agent} />
+            <Avatar agent={agent} size={36} />
           ))}
       </View>
       <View style={{ flex: 1 }}>
         {named && (
           <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: 2 }}>
             <Label size={15} bold numberOfLines={1} style={{ flexShrink: 1 }}>
-              {author.kind === "me" ? "You" : agent ? `@${agent.name}` : "Deleted agent"}
+              {author.kind === "me" ? "You" : (agent?.name ?? "Deleted agent")}
             </Label>
             <Label size={12} muted>
               {formatTime(message.createdAt)}
@@ -123,21 +151,25 @@ export const MessageRow = memo(function MessageRow({ message, named, inRoom, fou
         <Files files={message.attachments} />
         <Artifacts artifacts={message.artifacts} />
         <Todos lists={message.todos} />
-        {inRoom && !isRunning(message) && (
-          <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4, minHeight: 22 }}>
+        {reply && (replies > 0 || spoken) && (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32 }}>
             <TextButton
               title={
                 replies === 0
                   ? "Reply in thread"
                   : `${replies === 1 ? "1 reply" : `${replies} replies`}${unread ? ` · ${unread} new` : ""}`
               }
-              color={replies === 0 ? colors.mutedForeground : colors.primary}
-              onPress={openThread}
+              onPress={reply}
             />
+            {message.lastReplyAt !== null && (
+              <Label size={13} muted numberOfLines={1} style={{ flexShrink: 1 }}>
+                {formatWhen(message.lastReplyAt)}
+              </Label>
+            )}
           </View>
         )}
       </View>
-    </View>
+    </Pressable>
   );
 });
 
@@ -147,7 +179,7 @@ export function OutgoingRow({ item }: { item: Outgoing }) {
   const postAgain = useGoni((s) => s.postAgain);
   const discard = useGoni((s) => s.discard);
   return (
-    <View style={{ paddingLeft: 58, paddingRight: 16, paddingTop: 10, gap: 4 }}>
+    <View style={{ paddingLeft: 62, paddingRight: 16, paddingTop: 10, gap: 4 }}>
       {item.body !== "" && <Label style={{ opacity: 0.6 }}>{item.body}</Label>}
       <PhotoRow photos={item.photos} />
       {item.failed ? (

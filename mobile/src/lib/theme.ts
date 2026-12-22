@@ -3,6 +3,10 @@ import { useColorScheme } from "react-native";
 /** The Mac app's colours (ui/src/styles.css). */
 const light = {
   background: "#ffffff",
+  /** Behind the title and the search box. */
+  header: "#ecebfa",
+  /** Fields and cards on the header. */
+  field: "#ffffff",
   foreground: "#161619",
   muted: "#f3f3f5",
   mutedForeground: "#6b6b74",
@@ -16,6 +20,8 @@ const light = {
 
 const dark: typeof light = {
   background: "#17171a",
+  header: "#24242b",
+  field: "#3a3a43",
   foreground: "#eeeef0",
   muted: "#222226",
   mutedForeground: "#9d9da6",

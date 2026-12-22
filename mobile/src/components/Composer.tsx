@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
 import { PhotoRow } from "@/components/Files";
+import { Icon } from "@/components/Icon";
 import { Avatar, Label } from "@/components/ui";
 import { PHOTOS_PER_MESSAGE, type Photo } from "@/lib/files";
 import { mentionAt } from "@/lib/mention";
@@ -29,6 +30,7 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
   const [{ text, photos }, setDraft] = useState(drafts.get(key) ?? { text: "", photos: [] });
   const [picking, setPicking] = useState(false);
   const [caret, setCaret] = useState(text.length);
+  const [focused, setFocused] = useState(false);
   const runs = useGoni(useShallow((s) => runsIn(s.active, place)));
   const stop = useGoni((s) => s.stop);
 
@@ -69,11 +71,74 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
     change({ text: "", photos: [] });
     setCaret(0);
   };
+  const mentionSomeone = () => {
+    const before = text.slice(0, caret);
+    const added = before === "" || /\s$/.test(before) ? "@" : " @";
+    change({ text: before + added + text.slice(caret) });
+    setCaret(caret + added.length);
+  };
+
   // With nothing written, the button stops who is working here.
   const stops = !ready && runs.length > 0;
+  // One line until I write; then the buttons get their own.
+  const open = focused || text !== "" || photos.length > 0;
+
+  const add = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Add photos"
+      disabled={picking || photos.length >= PHOTOS_PER_MESSAGE}
+      hitSlop={6}
+      onPress={() => void pick()}
+      style={({ pressed }) => ({
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: colors.muted,
+        opacity: photos.length >= PHOTOS_PER_MESSAGE ? 0.35 : pressed ? 0.5 : 1,
+      })}
+    >
+      {picking ? <ActivityIndicator size="small" /> : <Icon name="plus" size={20} />}
+    </Pressable>
+  );
+  const go = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={stops ? "Stop" : "Send"}
+      disabled={!ready && !stops}
+      hitSlop={6}
+      onPress={() => (stops ? void stop(place) : send())}
+      style={({ pressed }) => ({
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: stops ? colors.foreground : ready ? colors.primary : colors.muted,
+        opacity: pressed ? 0.7 : 1,
+      })}
+    >
+      {stops ? (
+        <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: colors.background }} />
+      ) : (
+        <Icon name="arrow-up" size={20} color={ready ? colors.onPrimary : colors.mutedForeground} />
+      )}
+    </Pressable>
+  );
 
   return (
-    <View style={{ borderTopWidth: 0.5, borderColor: colors.border, paddingBottom: Math.max(bottom, 8) }}>
+    <View
+      style={{
+        borderWidth: 0.5,
+        borderBottomWidth: 0,
+        borderColor: colors.border,
+        borderTopLeftRadius: 18,
+        borderTopRightRadius: 18,
+        paddingBottom: Math.max(bottom, 8),
+      }}
+    >
       {(found.length > 0 || (mention && all)) && (
         <View
           accessibilityLabel="Agents to mention"
@@ -94,30 +159,9 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
         </View>
       )}
       <View
-        style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingHorizontal: 12, paddingTop: 8 }}
+        style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingTop: 6 }}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Add photos"
-          disabled={picking || photos.length >= PHOTOS_PER_MESSAGE}
-          hitSlop={6}
-          onPress={() => void pick()}
-          style={({ pressed }) => ({
-            width: 32,
-            height: 40,
-            alignItems: "center",
-            justifyContent: "center",
-            opacity: photos.length >= PHOTOS_PER_MESSAGE ? 0.35 : pressed ? 0.5 : 1,
-          })}
-        >
-          {picking ? (
-            <ActivityIndicator size="small" />
-          ) : (
-            <Label size={28} color={colors.primary} allowFontScaling={false} style={{ lineHeight: 32 }}>
-              +
-            </Label>
-          )}
-        </Pressable>
+        {!open && add}
         <TextInput
           // While it is empty, the placeholder is read out.
           accessibilityLabel={text ? placeholder : undefined}
@@ -125,46 +169,55 @@ export function Composer({ place, agents, placeholder, onSend }: Props) {
           value={text}
           onChangeText={(next) => change({ text: next })}
           onSelectionChange={(e) => setCaret(e.nativeEvent.selection.end)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           placeholder={placeholder}
           placeholderTextColor={colors.mutedForeground}
           style={{
             flex: 1,
             maxHeight: 140,
             minHeight: 40,
-            paddingHorizontal: 14,
+            paddingHorizontal: 4,
             paddingTop: 10,
             paddingBottom: 10,
-            borderRadius: 20,
             fontSize: 16,
             color: colors.foreground,
-            backgroundColor: colors.muted,
           }}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={stops ? "Stop" : "Send"}
-          disabled={!ready && !stops}
-          hitSlop={6}
-          onPress={() => (stops ? void stop(place) : send())}
-          style={({ pressed }) => ({
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: stops ? colors.foreground : colors.primary,
-            opacity: !ready && !stops ? 0.35 : pressed ? 0.7 : 1,
-          })}
-        >
-          {stops ? (
-            <View style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: colors.background }} />
-          ) : (
-            <Label size={20} bold color={colors.onPrimary} allowFontScaling={false}>
-              ↑
-            </Label>
-          )}
-        </Pressable>
+        {!open && stops && go}
       </View>
+      {open && (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 12,
+            paddingTop: 2,
+          }}
+        >
+          {add}
+          {agents.length > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Mention an agent"
+              hitSlop={6}
+              onPress={mentionSomeone}
+              style={({ pressed }) => ({
+                width: 34,
+                height: 34,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.5 : 1,
+              })}
+            >
+              <Icon name="at-sign" color={colors.mutedForeground} />
+            </Pressable>
+          )}
+          <View style={{ flex: 1 }} />
+          {go}
+        </View>
+      )}
     </View>
   );
 }

@@ -60,6 +60,8 @@ type Data = {
   threads: Record<string, Message[]>;
   /** By room, for agents with separate chats. */
   chats: Record<string, Chat[]>;
+  /** The newest message of a room outside threads, for lists; `null` when it has none. */
+  latest: Record<string, Message | null>;
 };
 
 type Goni = Data & {
@@ -87,6 +89,7 @@ type Goni = Data & {
   loadOlder: (roomId: string) => Promise<void>;
   loadThread: (threadId: string) => Promise<void>;
   loadChats: (roomId: string) => Promise<void>;
+  loadLatest: (roomId: string) => Promise<void>;
   openDm: (agentId: string) => Promise<string | null>;
   /** The message once the Mac has it; `null` if it can't be sent now. */
   post: (place: Place, body: string, photos?: Photo[]) => Promise<Message | null>;
@@ -129,6 +132,7 @@ const nothing = (): Data => {
     timelines: {},
     threads: {},
     chats: {},
+    latest: {},
   };
 };
 
@@ -160,6 +164,22 @@ let sending: Promise<unknown> = Promise.resolve();
 const inPlace = (place: Place) => (m: UnreadMessage) =>
   m.roomId === place.roomId &&
   (place.threadId === null ? m.threadId === null : (m.threadId ?? m.messageId) === place.threadId);
+
+export type UnreadPlace = Place & { messageId: string; count: number };
+
+/** Where I have unread messages, the newest first, each with its newest one. */
+export function unreadPlaces(unread: UnreadMessage[]): UnreadPlace[] {
+  const places = new Map<string, UnreadPlace>();
+  // Ids sort by time.
+  const newestFirst = [...unread].sort((a, b) => (a.messageId < b.messageId ? 1 : -1));
+  for (const { roomId, threadId, messageId } of newestFirst) {
+    const key = `${roomId}/${threadId}`;
+    const place = places.get(key);
+    if (place) place.count++;
+    else places.set(key, { roomId, threadId, messageId, count: 1 });
+  }
+  return [...places.values()];
+}
 
 export const runsIn = (active: ActiveRun[], { roomId, threadId }: Place) =>
   active.filter((run) => run.roomId === roomId && run.threadId === threadId);
@@ -246,6 +266,7 @@ export const useGoni = create<Goni>()((set, get) => {
       const next: Partial<Goni> = {};
       const timeline = s.timelines[roomId];
       if (threadId === null) {
+        if ((s.latest[roomId]?.id ?? "") <= id) next.latest = { ...s.latest, [roomId]: message };
         // Older than the oldest one here: it comes with its page.
         const first = timeline?.messages[0];
         if (timeline && !(timeline.more && first && id < first.id)) {
@@ -312,6 +333,7 @@ export const useGoni = create<Goni>()((set, get) => {
       };
     });
     loadHomeSoon();
+    if (get().latest[roomId]?.id === id) void get().loadLatest(roomId);
   }
 
   function on(event: Event) {
@@ -549,6 +571,18 @@ export const useGoni = create<Goni>()((set, get) => {
         tell(error);
       }
     },
+
+    loadLatest: (roomId) =>
+      load(
+        () => ask({ op: "messages", roomId, before: null, limit: 1 }, "messages"),
+        ({ messages }) =>
+          set((s) => ({
+            latest: {
+              ...s.latest,
+              [roomId]: current(messages, (m) => m.roomId === roomId && m.threadId === null).at(-1) ?? null,
+            },
+          })),
+      ),
 
     async openDm(agentId) {
       try {

@@ -40,11 +40,11 @@ export default function Layout() {
         ) : (
           <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
             <Stack.Protected guard={status !== "unpaired"}>
-              <Stack.Screen name="index" options={{ title: "Goni" }} />
+              <Stack.Screen name="(tabs)" options={{ title: "Home", headerShown: false }} />
               <Stack.Screen name="room/[id]" />
               <Stack.Screen name="thread/[id]" />
-              <Stack.Screen name="waiting" options={{ title: "Waiting for you" }} />
-              <Stack.Screen name="search" options={{ title: "Search" }} />
+              <Stack.Screen name="search" options={{ headerShown: false, animation: "fade" }} />
+              <Stack.Screen name="new-message" options={{ title: "New message", presentation: "modal" }} />
               <Stack.Screen name="file/[id]" options={{ title: "" }} />
               <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
               <Stack.Screen name="new-chat/[room]" options={{ title: "New chat" }} />

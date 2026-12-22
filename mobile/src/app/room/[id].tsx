@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { ActivityIndicator, FlatList, Pressable, View } from "react-native";
 import { Connected } from "@/components/Connected";
 import { Conversation } from "@/components/Conversation";
+import { PlaceTitle } from "@/components/PlaceTitle";
 import { Badge, Button, Empty, Label } from "@/components/ui";
 import { useColors } from "@/lib/theme";
 import { formatWhen } from "@/lib/time";
@@ -15,7 +16,7 @@ export default function RoomScreen() {
   const agent = useGoni((s) => s.agents.find((a) => a.id === room?.dmAgentId));
   return (
     <>
-      <Stack.Screen options={{ title: agent ? `@${agent.name}` : room ? `#${room.name}` : "" }} />
+      <Stack.Screen options={{ headerTitle: () => <PlaceTitle roomId={id} /> }} />
       <Connected>
         {!room ? (
           <Empty title="This room is no longer here" />

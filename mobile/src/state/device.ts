@@ -33,6 +33,12 @@ export async function savePairing(mac: SavedMac, key: Uint8Array, me: string) {
   await Store.setItemAsync(MAC, JSON.stringify({ ...mac, key: toHex(mac.key), me }), HERE_ONLY);
 }
 
+const CLOSED = "closed-sections";
+
+/** The sections I closed on the home screen. */
+export const loadClosed = async () => ((await Store.getItemAsync(CLOSED)) ?? "").split(",").filter(Boolean);
+export const saveClosed = (sections: string[]) => Store.setItemAsync(CLOSED, sections.join(","), HERE_ONLY);
+
 export async function forgetPairing() {
   await Store.deleteItemAsync(MAC);
   await Store.deleteItemAsync(KEY);

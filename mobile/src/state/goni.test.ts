@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { connect, Problem, Refused } from "@/lib/line";
 import type { Answer, Ask, Event, Home } from "@/lib/types";
 import * as device from "@/state/device";
-import { useGoni } from "@/state/goni";
+import { unreadPlaces, useGoni } from "@/state/goni";
 import { message } from "@/state/testing";
 
 vi.mock("@/state/device", () => {
@@ -377,5 +377,42 @@ describe("the rest of chat", () => {
     };
     await goni().tick("l", 0, false);
     expect(goni().notice).toBe("The file changed.");
+  });
+});
+
+describe("lists", () => {
+  it("keeps the newest message of a room", async () => {
+    await online();
+    mac.answers.messages = () => ({ kind: "messages", messages: [reply("5", { roomId: "r" })] });
+    await goni().loadLatest("r");
+    expect(goni().latest.r?.id).toBe("5");
+    // A reply in a thread is not one of them.
+    mac.send({ kind: "message", message: reply("7", { roomId: "r", threadId: "5" }) });
+    mac.send({ kind: "message", message: reply("6", { roomId: "r" }) });
+    mac.send({ kind: "message", message: reply("4", { roomId: "r", body: "changed" }) });
+    expect(goni().latest.r?.id).toBe("6");
+    mac.send({ kind: "messageDeleted", id: "6", roomId: "r", threadId: null });
+    await settle();
+    expect(goni().latest.r?.id).toBe("5");
+  });
+
+  it("puts unread messages together by place, the newest first", () => {
+    const unread = (messageId: string, roomId: string, threadId: string | null) => ({
+      messageId,
+      roomId,
+      threadId,
+    });
+    expect(
+      unreadPlaces([
+        unread("1", "a", null),
+        unread("3", "b", "t"),
+        unread("4", "a", null),
+        unread("2", "b", null),
+      ]),
+    ).toEqual([
+      { roomId: "a", threadId: null, messageId: "4", count: 2 },
+      { roomId: "b", threadId: "t", messageId: "3", count: 1 },
+      { roomId: "b", threadId: null, messageId: "2", count: 1 },
+    ]);
   });
 });

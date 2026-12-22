@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { formatSize, jpegName, readText, shownAs, showsItself } from "@/lib/files";
 import { mayOpen, websitePage } from "@/lib/sandbox";
-import { excerpt, readableLinks } from "@/lib/text";
+import { excerpt, plain, preview, readableLinks } from "@/lib/text";
+import type { Message } from "@/lib/types";
 
 const file = (mime: string, size = 1000) => ({ id: "1", name: "x", mime, size });
 
@@ -70,5 +71,35 @@ describe("text", () => {
 
   it("shows links to notes as words", () => {
     expect(readableLinks("Read [[Plans.md]] and [[Plans#Q1|the plan]]")).toBe("Read Plans and the plan");
+  });
+});
+
+describe("previews", () => {
+  it("leaves out the formatting, not the words", () => {
+    expect(plain("## Plan\n\n- [x] **Buy** _milk_\n- see [the list](https://x.y/z)")).toBe(
+      "Plan Buy milk see the list",
+    );
+    expect(plain("Run `npm_run_all` in 2 * 3 places\n```sh\nls\n```")).toBe(
+      "Run npm_run_all in 2 * 3 places ls",
+    );
+    expect(plain("| Room | Unread |\n|---|---:|\n| Ideas | 2 |")).toBe("Room | Unread Ideas | 2");
+    expect(plain("1. One\n2. [[Plans#Q1|the plan]]")).toBe("One the plan");
+  });
+
+  it("says something for a message without words", () => {
+    const message = (more: Partial<Message>) =>
+      ({
+        body: "",
+        attachments: [],
+        artifacts: [],
+        status: "complete",
+        author: { kind: "me" },
+        ...more,
+      }) as unknown as Message;
+    expect(preview(message({ body: "Hi" }))).toBe("You: Hi");
+    expect(preview(message({ attachments: [{ id: "1", name: "a.jpg", mime: "image/jpeg", size: 1 }] }))).toBe(
+      "You: a.jpg",
+    );
+    expect(preview(message({ status: "streaming" }))).toBe("Writing…");
   });
 });

@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { ActivityIndicator, Alert, View } from "react-native";
+import { type ReactNode, useEffect, useState } from "react";
+import { ActivityIndicator, Alert, Animated, useWindowDimensions, View } from "react-native";
 import { Button, Empty, Label } from "@/components/ui";
 import type { ProblemKind } from "@/lib/line";
 import { useColors } from "@/lib/theme";
@@ -33,13 +33,52 @@ export function askToForget() {
   );
 }
 
-/** Shows a screen only with the Mac; without it, says why. */
-export function Connected({ children }: { children: ReactNode }) {
+/** How wide the moving part of the line is. */
+const PART = 0.25;
+
+/** A thin line that moves while the phone finds its Mac again. Takes no room, so nothing jumps. */
+export function Connecting() {
+  const colors = useColors();
+  const { width } = useWindowDimensions();
+  const connecting = useGoni((s) => s.status === "connecting");
+  const [at] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!connecting) return;
+    const moves = Animated.loop(
+      Animated.timing(at, { toValue: 1, duration: 1100, useNativeDriver: true, isInteraction: false }),
+    );
+    moves.start();
+    return () => moves.stop();
+  }, [connecting, at]);
+  if (!connecting) return null;
+  return (
+    <View
+      accessible
+      accessibilityLabel="Connecting to your Mac"
+      accessibilityLiveRegion="polite"
+      style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, overflow: "hidden", zIndex: 1 }}
+    >
+      <Animated.View
+        style={{
+          width: width * PART,
+          height: 3,
+          borderRadius: 2,
+          backgroundColor: colors.primary,
+          transform: [
+            { translateX: at.interpolate({ inputRange: [0, 1], outputRange: [-width * PART, width] }) },
+          ],
+        }}
+      />
+    </View>
+  );
+}
+
+/** Shows a screen only with the Mac; without it, says why. Without `line`, it shows `Connecting` itself. */
+export function Connected({ line = true, children }: { line?: boolean; children: ReactNode }) {
   const status = useGoni((s) => s.status);
   const problem = useGoni((s) => s.problem);
   const loaded = useGoni((s) => s.rooms !== null);
   const resume = useGoni((s) => s.resume);
-  const colors = useColors();
 
   if (status === "offline") {
     const { title, text } = problems[problem ?? "unreachable"];
@@ -63,13 +102,7 @@ export function Connected({ children }: { children: ReactNode }) {
   }
   return (
     <View style={{ flex: 1 }}>
-      {status === "connecting" && (
-        <View style={{ padding: 8, alignItems: "center", backgroundColor: colors.muted }}>
-          <Label size={13} muted accessibilityLiveRegion="polite">
-            Connecting to your Mac…
-          </Label>
-        </View>
-      )}
+      {line && <Connecting />}
       {children}
     </View>
   );
