@@ -17,6 +17,7 @@ mod schedules;
 mod state;
 mod temporary;
 mod todos;
+mod window;
 
 use goni_store::Store;
 use tauri::Manager;
@@ -190,6 +191,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
+        .plugin(window::stay_here())
         // Websites run on an origin of their own: no cookies, storage or IPC of the app's.
         .register_asynchronous_uri_scheme_protocol(artifacts::SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -220,6 +222,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             schedules::start(app.handle().clone());
             phones::start(app.handle().clone());
+            window::open(app)?;
             Ok(())
         })
         .build(tauri::generate_context!())?

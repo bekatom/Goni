@@ -16,6 +16,7 @@ goni-agents = { path = "crates/agents" }
 goni-mcp = { path = "crates/mcp" }
 goni-connectors = { path = "crates/connectors" }
 goni-remote = { path = "crates/remote" }
+goni-webview = { path = "crates/webview" }
 rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,13 +33,18 @@ snow = { version = "0.10", default-features = false, features = ["std", "use-cha
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# WebKit itself, in the versions Tauri uses; only for crates/webview.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController"] }
 uuid = { version = "1", features = ["v7"] }
 tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt", "macros", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "0.0.15"
 specta-serde = "0.0.15"
-tauri = { version = "2" }
+tauri = { version = "2", features = ["macos-proxy"] }
 tauri-build = { version = "2" }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 

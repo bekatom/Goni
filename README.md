@@ -112,6 +112,7 @@ crates/agents/   runs agents over ACP; sign-in and adapters per provider
 crates/connectors/ Obsidian, Slack, and Gmail and Calendar (in testing): sign-in and tools
 google-client/   how to build Goni with Gmail and Calendar
 crates/remote/   what a phone may ask for, pairing and encryption
+crates/webview/  takes the network from the window; the only crate with unsafe code
 crates/mcp/      the tools Goni gives agents: rooms, memory, artifacts, todos
 src-tauri/       the Tauri app: commands, runs, schedule
 ui/              React, TypeScript and Tailwind

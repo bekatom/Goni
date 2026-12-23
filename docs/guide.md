@@ -218,8 +218,10 @@ artifacts in their prompt, may only touch artifacts in their own room while answ
 at most 20 changes per reply; documents and code are limited to 512 KB, websites to 1 MB and diagrams to
 128 KB. Websites run in an iframe sandboxed without same-origin access, served from their own
 `goni-artifact://` origin with a policy that allows no network, so they cannot reach the internet, Goni's
-data or its commands; diagrams are drawn by Mermaid in strict mode and shown as an image. The Agents page has
-an Artifacts switch to turn the tools off for an agent.
+data or its commands. The window they run in has no network either. This was checked on macOS 26; on
+older versions a website may still be able to look up a name, and before macOS 14 to open a bare connection,
+which can tell someone that you opened it. Diagrams are drawn by Mermaid in strict mode and shown as an
+image. The Agents page has an Artifacts switch to turn the tools off for an agent.
 
 ## Todo lists
 

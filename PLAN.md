@@ -549,6 +549,14 @@ The list is fixed in Rust and refuses everything else; a new Mac command is not 
      `mobile/patches`: hints such as `rel="preconnect"` ignore the page's rules and opened connections, so
      all its traffic goes to a proxy that isn't there (iOS 17 and later; the phone's own address is still reachable);
      and every page could send messages to the package. Check the patch again when updating the package.
+   - 23 Dec 2026: the Mac app had the same gap, also in 0.2.0: hints, video calls and name lookups (`dns-prefetch`) got out
+     of a website. Closed with three layers in `src-tauri/src/window.rs` and `crates/webview`: a WebKit content rule
+     list that blocks every web address, a proxy that isn't there (macOS 14), and a script that removes video calls. A
+     website is refused until the list is in place. The phone has the list too. Checked with a hostile page: nothing
+     gets out on macOS 26 and iOS 27. The engine of iOS 18.3 doesn't hold hints against the list; the proxy stops
+     those, except to the device itself. Not checked: name lookups on engines between.
+   - After switching between a debug and a release build of the phone app, build twice: React Native and Expo swap
+     their ready-made parts one build late, and the first app crashes at start.
    - `injectedJavaScript` runs only for pages with a bridge to the app, so diagrams start from the script that runs first.
    - Search opens the chat at the message. The list has to start there: once shown at its end it goes back to it.
    - A Mac that hangs up late was busy; only one that hangs up at once has removed the phone.

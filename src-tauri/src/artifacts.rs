@@ -485,13 +485,19 @@ pub fn parse_website_path(path: &str) -> Option<(String, u32)> {
 
 /// Serves a website artifact's version with its own locked-down policy. Anything else is 404.
 pub async fn serve_website(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let not_found = || {
+    let refuse = |status, why: &str| {
         Response::builder()
-            .status(StatusCode::NOT_FOUND)
+            .status(status)
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(b"Not found".to_vec())
+            .body(why.as_bytes().to_vec())
             .unwrap_or_default()
     };
+    let not_found = || refuse(StatusCode::NOT_FOUND, "Not found");
+    if !crate::window::is_offline() {
+        let why =
+            "Goni could not cut websites off from the network, so it does not show them. Reload, or restart Goni.";
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, why);
+    }
     let Some((id, version)) = parse_website_path(request.uri().path()) else { return not_found() };
     let state = app.state::<AppState>();
     let Ok(content) = with_store(&state.store, move |s| s.artifact_content(&id, Some(version))).await else {

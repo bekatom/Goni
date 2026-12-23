@@ -26,6 +26,7 @@ goni-agents.workspace = true
 goni-mcp.workspace = true
 goni-connectors.workspace = true
 goni-remote.workspace = true
+goni-webview.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

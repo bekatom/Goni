@@ -1,5 +1,5 @@
 diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
-index 38904266dc37b006274104f4680778ffbfece369..19b5ded8a75417d2564274a8ee7d0785f3bffc3e 100644
+index 38904266dc37b006274104f4680778ffbfece369..d4ae5c6fbd222d7f5135e8864d345fb8582b3228 100644
 --- a/apple/RNCWebViewImpl.m
 +++ b/apple/RNCWebViewImpl.m
 @@ -9,6 +9,7 @@
@@ -40,3 +40,41 @@ index 38904266dc37b006274104f4680778ffbfece369..19b5ded8a75417d2564274a8ee7d0785
    [self resetupScripts:wkWebViewConfig];
  
    if(@available(macos 10.11, ios 9.0, *)) {
+@@ -847,6 +860,26 @@ - (void)refreshContentInset
+ }
+ 
+ 
++// Goni: the page loads only once every web address is blocked, and not at all if that fails. This stops
++// what neither its Content-Security-Policy nor the proxy does, such as looking up names (rel="dns-prefetch").
++- (void)visitWithoutNetwork:(NSString *)html baseURL:(NSURL *)baseURL
++{
++  NSString *rules = @"[{\"trigger\":{\"url-filter\":\"^https?:\"},\"action\":{\"type\":\"block\"}},"
++                     "{\"trigger\":{\"url-filter\":\"^wss?:\"},\"action\":{\"type\":\"block\"}}]";
++  __weak RNCWebViewImpl *weakSelf = self;
++  __weak WKWebView *weakWebView = _webView;
++  [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:@"goni-no-network"
++                                                      encodedContentRuleList:rules
++                                                           completionHandler:^(WKContentRuleList *list, NSError *error) {
++    WKWebView *webView = weakWebView;
++    if (list == nil || webView == nil || ![weakSelf.source[@"html"] isEqual:html]) {
++      return;
++    }
++    [webView.configuration.userContentController addContentRuleList:list];
++    [webView loadHTMLString:html baseURL:baseURL];
++  }];
++}
++
+ - (void)visitSource
+ {
+   // Check for a static html source first
+@@ -856,6 +889,10 @@ - (void)visitSource
+     if (!baseURL) {
+       baseURL = [NSURL URLWithString:@"about:blank"];
+     }
++    if (_incognito) {
++      [self visitWithoutNetwork:html baseURL:baseURL];
++      return;
++    }
+     [_webView loadHTMLString:html baseURL:baseURL];
+     return;
+   }

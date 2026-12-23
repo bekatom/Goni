@@ -114,6 +114,11 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // The window's proxy (src/window.rs) is new in macOS 14. Linked weakly, the app still starts on an
+    // older one, where it is never called.
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-weak_framework,Network");
+    }
     let attributes = tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
     if let Err(error) = tauri_build::try_build(attributes) {
         panic!("tauri build failed: {error:#}");
