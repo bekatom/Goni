@@ -33,6 +33,8 @@ and has no server of its own to set up or sign in to.
 - **Artifacts.** Documents, code, small websites and diagrams that agents make, with every version kept.
 - **Mission Control.** What every agent is doing, what is waiting for you, and what it used.
 - **Schedule.** Give an agent a task once, daily, on weekdays or weekly.
+- **On your iPhone.** Read and answer your agents from the phone while Goni runs on your Mac, over your own network. The
+  iPhone app isn't in the App Store yet; you can [build it yourself](#the-phone-app).
 - **You choose the tools.** Switch editing files, running commands or the web off per agent. When an agent asks for
   permission, you answer in the chat; how often it asks depends on its provider.
 

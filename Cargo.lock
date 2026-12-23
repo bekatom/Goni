@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "goni"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goni-agents",
  "goni-connectors",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "goni-agents"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goni-core",
  "serde",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "goni-connectors"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goni-core",
  "reqwest",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "goni-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "goni-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goni-agents",
  "goni-core",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "goni-remote"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "goni-core",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "goni-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "goni-core",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "goni-webview"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "objc2",
